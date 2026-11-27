@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Public Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-navy-950: #03045E;
+  --color-navy-900: #03045E;
+  --color-navy-800: #0077B6;
+  --color-navy-700: #00B4D8;
+  --color-navy-600: #0077B6;
+  --color-navy-100: #90E0EF;
+  --color-navy-50: #CAF0F8;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    scroll-behavior: smooth;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #E6ECF2;
+    background-image: linear-gradient(180deg, #E6ECF2 0%, #EEF2F6 55%, #DFE7F0 100%);
+    color: #0F172A;
+    letter-spacing: 0.004em;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    touch-action: manipulation;
+  }
+
+  select option {
+    background-color: #FFFFFF;
+    color: #0F172A;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.oceanic-page-bg {
+  background-color: #E6ECF2;
+  background-image: linear-gradient(180deg, #E6ECF2 0%, #EEF2F6 55%, #DFE7F0 100%);
+}
+
+.portal-header-gradient {
+  background: linear-gradient(135deg, #0B1F3A 0%, #16325C 52%, #1E3F72 100%);
+}
+
+.btn-accent-gradient {
+  background-color: #1D4ED8;
+}
+
+.btn-accent-gradient:hover {
+  background-color: #1E40AF;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+@media print {
+  @page {
+    size: landscape;
+    margin: 12mm;
+  }
+
+  html {
+    color-scheme: light;
+  }
+
+  body {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-table-wrapper {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+    border: 1.5px solid #CBD5E1 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  .print-table-wrapper th {
+    background: #0F294A !important;
+    color: #FFFFFF !important;
+    border-color: #1E3F72 !important;
+  }
+
+  .print-table-wrapper td {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+    border-color: #CBD5E1 !important;
+  }
+
+  .print-table-wrapper td * {
+    color: #0F172A !important;
+  }
+}

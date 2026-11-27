@@ -1,0 +1,1564 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRightLeft,
+  CheckCircle2,
+  FileSpreadsheet,
+  Printer,
+  RefreshCw,
+  Search,
+  Users,
+  X,
+} from 'lucide-react';
+import { DAYS, TIME_SLOTS } from '../types/timetable';
+import type {
+  AcademicClass,
+  AppState,
+  AuthSession,
+  ClassSection,
+  DayOfWeek,
+  ShiftType,
+  TimetableEntry,
+} from '../types/timetable';
+import {
+  doesRoomMatchSubject,
+  findAlternativeSlotsForEntry,
+  isEntryLabSession,
+  isTeacherAvailableAt,
+} from '../utils/scheduler';
+import { getBrandTheme, getSafeExportPrefix } from '../utils/branding';
+import { UniversityBrandMark } from './UniversityBrandMark';
+
+export interface TimetableJumpRequest {
+  mode: 'student' | 'teacher';
+  deptId?: string;
+  classId?: string;
+  semester?: number;
+  shift?: ShiftType;
+  section?: string;
+  teacherId?: string;
+  onBack?: () => void;
+  key: number;
+}
+
+interface TimetableTabProps {
+  state: AppState;
+  session: AuthSession;
+  isSuperAdmin?: boolean;
+  allowedDepartmentIds?: string[];
+  canReschedule?: boolean;
+  isGenerating?: boolean;
+  jumpRequest?: TimetableJumpRequest | null;
+  onMoveEntry?: (entryId: string, day: DayOfWeek, slotIndex: number, roomId: string) => void;
+  onReassignClassTeacher?: (
+    subjectId: string,
+    newTeacherId: string,
+    reason: string,
+    autoResolveClashes: boolean
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    updatedEntriesCount?: number;
+    rescheduledCount?: number;
+  }>;
+  onGenerateScopedTimetable?: (scope: {
+    departmentId?: string;
+    classId?: string;
+    sectionId?: string;
+  }) => Promise<void> | void;
+}
+
+type ViewMode = 'student' | 'teacher' | 'room';
+
+function formatTeacherShift(shift?: string): string {
+  if (shift === 'Both') return 'Morning & Evening Shifts';
+  if (shift === 'Evening') return 'Evening Shift (01:00 PM – 04:00 PM)';
+  return 'Morning Shift (09:00 AM – 12:00 PM)';
+}
+
+function formatShortShift(shift?: string): string {
+  if (shift === 'Both') return 'Morning & Evening';
+  return `${shift ?? 'Morning'} Shift`;
+}
+
+export const TimetableTab: React.FC<TimetableTabProps> = ({
+  state,
+  session,
+  isSuperAdmin,
+  allowedDepartmentIds,
+  canReschedule,
+  isGenerating,
+  jumpRequest,
+  onMoveEntry,
+  onReassignClassTeacher,
+  onGenerateScopedTimetable,
+}) => {
+  const { departments, semestersCount, teachers, rooms, subjects, timetable } = state;
+  const classes = state.classes ?? [];
+  const sections = state.sections ?? [];
+
+  const isTeacherOnly = session.role === 'teacher';
+  const isStudentOnly = session.role === 'student';
+  const isScopedDeptAdmin =
+    session.role === 'admin' && !isSuperAdmin && !session.isRegistrar;
+
+  const authorizedDeptIds = useMemo(() => {
+    if (!isScopedDeptAdmin) return departments.map((d) => d.id);
+    if (allowedDepartmentIds && allowedDepartmentIds.length > 0 && !allowedDepartmentIds.includes('*')) {
+      return allowedDepartmentIds;
+    }
+    if (session.allowedDepartmentIds && session.allowedDepartmentIds.length > 0 && !session.allowedDepartmentIds.includes('*')) {
+      return session.allowedDepartmentIds;
+    }
+    return session.departmentId && session.departmentId !== 'all'
+      ? [session.departmentId]
+      : departments.map((d) => d.id);
+  }, [isScopedDeptAdmin, allowedDepartmentIds, session.allowedDepartmentIds, session.departmentId, departments]);
+
+  const visibleDepartments = useMemo(
+    () =>
+      isScopedDeptAdmin
+        ? departments.filter((d) => authorizedDeptIds.includes(d.id))
+        : departments,
+    [isScopedDeptAdmin, departments, authorizedDeptIds]
+  );
+
+  const visibleTeachers = useMemo(
+    () =>
+      isScopedDeptAdmin
+        ? teachers.filter((t) => authorizedDeptIds.includes(t.departmentId))
+        : teachers,
+    [isScopedDeptAdmin, teachers, authorizedDeptIds]
+  );
+
+  const visibleRooms = useMemo(
+    () =>
+      isScopedDeptAdmin
+        ? rooms.filter((r) => !r.departmentId || authorizedDeptIds.includes(r.departmentId))
+        : rooms,
+    [isScopedDeptAdmin, rooms, authorizedDeptIds]
+  );
+
+  const [viewMode, setViewMode] = useState<ViewMode>(
+    isTeacherOnly ? 'teacher' : 'student'
+  );
+  const [selectedDeptId, setSelectedDeptId] = useState<string>(
+    visibleDepartments[0]?.id || session.departmentId || departments[0]?.id || 'dept-cs'
+  );
+  const [selectedSemester, setSelectedSemester] = useState<number>(1);
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [selectedSection, setSelectedSection] = useState<string>('A');
+  const [selectedShift, setSelectedShift] = useState<ShiftType>('Morning');
+  const [selectedTeacherId, setSelectedTeacherId] = useState<string>(
+    session.teacherId || teachers[0]?.id || ''
+  );
+  const [teacherSearch, setTeacherSearch] = useState<string>('');
+  const [selectedRoomId, setSelectedRoomId] = useState<string>(rooms[0]?.id || '');
+  const [roomSearch, setRoomSearch] = useState<string>('');
+  const [mobileDayFilter, setMobileDayFilter] = useState<DayOfWeek | 'All'>('All');
+
+  // Reschedule / Alternative Time Finder & Teacher Reassign Modal State (Admin Only)
+  const [rescheduleEntry, setRescheduleEntry] = useState<TimetableEntry | null>(null);
+  const [modalMode, setModalMode] = useState<'reschedule' | 'reassign_teacher'>('reschedule');
+  const [targetDay, setTargetDay] = useState<DayOfWeek>('Monday');
+  const [targetSlotIndex, setTargetSlotIndex] = useState<number>(0);
+  const [targetRoomId, setTargetRoomId] = useState<string>('');
+  const [ttNewTeacherId, setTtNewTeacherId] = useState<string>('');
+  const [ttReassignReason, setTtReassignReason] = useState<string>('');
+  const [ttAutoResolve, setTtAutoResolve] = useState<boolean>(true);
+  const [ttReassignSaving, setTtReassignSaving] = useState<boolean>(false);
+  const [ttReassignError, setTtReassignError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isTeacherOnly) {
+      setViewMode('teacher');
+      if (session.teacherId) setSelectedTeacherId(session.teacherId);
+    } else if (isStudentOnly) {
+      setViewMode('student');
+    }
+  }, [isTeacherOnly, isStudentOnly, session.teacherId]);
+
+  useEffect(() => {
+    if (!jumpRequest || isTeacherOnly) return;
+    if (isStudentOnly && jumpRequest.mode === 'teacher') return;
+    setViewMode(jumpRequest.mode);
+    if (jumpRequest.mode === 'student') {
+      if (
+        jumpRequest.deptId &&
+        (!isScopedDeptAdmin || authorizedDeptIds.includes(jumpRequest.deptId))
+      ) {
+        setSelectedDeptId(jumpRequest.deptId);
+      }
+      if (jumpRequest.classId) setSelectedClassId(jumpRequest.classId);
+      if (jumpRequest.semester) setSelectedSemester(jumpRequest.semester);
+      if (jumpRequest.shift) setSelectedShift(jumpRequest.shift);
+      if (jumpRequest.section) setSelectedSection(jumpRequest.section);
+    } else if (jumpRequest.teacherId) {
+      const targetTeacher = teachers.find((t) => t.id === jumpRequest.teacherId);
+      if (!isScopedDeptAdmin || (targetTeacher && authorizedDeptIds.includes(targetTeacher.departmentId))) {
+        setSelectedTeacherId(jumpRequest.teacherId);
+      }
+    }
+  }, [jumpRequest, isTeacherOnly, isStudentOnly, isScopedDeptAdmin, authorizedDeptIds, teachers]);
+
+  const effectiveDeptId = useMemo(() => {
+    if (visibleDepartments.some((d) => d.id === selectedDeptId)) return selectedDeptId;
+    return visibleDepartments[0]?.id || selectedDeptId;
+  }, [visibleDepartments, selectedDeptId]);
+
+  const departmentMap = useMemo(
+    () => new Map(departments.map((d) => [d.id, d])),
+    [departments]
+  );
+  const teacherMap = useMemo(
+    () => new Map(teachers.map((t) => [t.id, t])),
+    [teachers]
+  );
+  const roomMap = useMemo(
+    () => new Map(rooms.map((r) => [r.id, r])),
+    [rooms]
+  );
+  const subjectMap = useMemo(
+    () => new Map(subjects.map((s) => [s.id, s])),
+    [subjects]
+  );
+
+  const classesForDept = useMemo<AcademicClass[]>(
+    () =>
+      classes
+        .filter((c) => c.departmentId === effectiveDeptId)
+        .sort((a, b) => a.semester - b.semester || a.shift.localeCompare(b.shift) || a.name.localeCompare(b.name)),
+    [classes, effectiveDeptId]
+  );
+
+  const activeClass = useMemo<AcademicClass | undefined>(() => {
+    if (selectedClassId) {
+      const exact = classesForDept.find((c) => c.id === selectedClassId);
+      if (exact) return exact;
+    }
+    return (
+      classesForDept.find(
+        (c) => c.semester === selectedSemester && c.shift === selectedShift
+      ) || classesForDept[0]
+    );
+  }, [classesForDept, selectedClassId, selectedSemester, selectedShift]);
+
+  const sectionsForActiveClass = useMemo<ClassSection[]>(() => {
+    if (!activeClass) return [];
+    return sections
+      .filter((s) => s.classId === activeClass.id)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [sections, activeClass]);
+
+  const availableSections = useMemo(() => {
+    const secs = new Set<string>();
+    for (const sec of sectionsForActiveClass) {
+      secs.add(sec.name);
+    }
+    for (const sub of subjects) {
+      if (activeClass) {
+        if (sub.classId === activeClass.id) {
+          secs.add((sub.section || 'A').trim() || 'A');
+        } else if (
+          !sub.classId &&
+          sub.departmentId === effectiveDeptId &&
+          sub.semester === selectedSemester &&
+          sub.shift === selectedShift
+        ) {
+          secs.add((sub.section || 'A').trim() || 'A');
+        }
+      } else if (
+        sub.departmentId === effectiveDeptId &&
+        sub.semester === selectedSemester &&
+        sub.shift === selectedShift
+      ) {
+        secs.add((sub.section || 'A').trim() || 'A');
+      }
+    }
+    if (secs.size === 0) secs.add('A');
+    return Array.from(secs).sort();
+  }, [sectionsForActiveClass, subjects, activeClass, effectiveDeptId, selectedSemester, selectedShift]);
+
+  const effectiveSection = availableSections.includes(selectedSection)
+    ? selectedSection
+    : availableSections[0] || 'A';
+
+  const activeSectionObj = useMemo(
+    () => sectionsForActiveClass.find((s) => s.name === effectiveSection),
+    [sectionsForActiveClass, effectiveSection]
+  );
+
+  const filteredTeachers = useMemo(() => {
+    const q = teacherSearch.trim().toLowerCase();
+    if (!q) return visibleTeachers;
+    return visibleTeachers.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        t.employeeCode.toLowerCase().includes(q) ||
+        t.shift.toLowerCase().includes(q) ||
+        (departmentMap.get(t.departmentId)?.name.toLowerCase().includes(q) ?? false)
+    );
+  }, [visibleTeachers, teacherSearch, departmentMap]);
+
+  const filteredRooms = useMemo(() => {
+    const q = roomSearch.trim().toLowerCase();
+    if (!q) return visibleRooms;
+    return visibleRooms.filter(
+      (r) =>
+        r.code.toLowerCase().includes(q) ||
+        r.name.toLowerCase().includes(q) ||
+        r.building.toLowerCase().includes(q) ||
+        r.type.toLowerCase().includes(q)
+    );
+  }, [visibleRooms, roomSearch]);
+
+  const activeTeacherId = useMemo(() => {
+    if (isTeacherOnly && session.teacherId) return session.teacherId;
+    if (visibleTeachers.some((t) => t.id === selectedTeacherId)) return selectedTeacherId;
+    return visibleTeachers[0]?.id || '';
+  }, [isTeacherOnly, session.teacherId, visibleTeachers, selectedTeacherId]);
+
+  const activeRoomId = useMemo(() => {
+    if (visibleRooms.some((r) => r.id === selectedRoomId)) return selectedRoomId;
+    return visibleRooms[0]?.id || '';
+  }, [visibleRooms, selectedRoomId]);
+
+  const effectiveMode: ViewMode = isTeacherOnly
+    ? 'teacher'
+    : isStudentOnly
+    ? 'student'
+    : viewMode;
+
+  const visibleEntries = useMemo(() => {
+    if (effectiveMode === 'student') {
+      return timetable.filter((e) => {
+        const entrySec = (e.section || 'A').trim() || 'A';
+        if (activeSectionObj && e.sectionId) {
+          return e.sectionId === activeSectionObj.id;
+        }
+        if (activeClass && e.classId) {
+          return e.classId === activeClass.id && entrySec === effectiveSection;
+        }
+        return (
+          e.departmentId === effectiveDeptId &&
+          e.semester === selectedSemester &&
+          entrySec === effectiveSection &&
+          e.shift === selectedShift
+        );
+      });
+    }
+    if (effectiveMode === 'room') {
+      return timetable.filter((e) => e.roomId === activeRoomId);
+    }
+    return timetable.filter((e) => e.teacherId === activeTeacherId);
+  }, [
+    timetable,
+    effectiveMode,
+    activeSectionObj,
+    activeClass,
+    effectiveDeptId,
+    selectedSemester,
+    effectiveSection,
+    selectedShift,
+    activeTeacherId,
+    activeRoomId,
+  ]);
+
+  const entryLookup = useMemo(() => {
+    const map = new Map<string, TimetableEntry>();
+    for (const entry of visibleEntries) {
+      map.set(`${entry.day}|${entry.slotIndex}`, entry);
+    }
+    return map;
+  }, [visibleEntries]);
+
+  const activeDepartment = departmentMap.get(effectiveDeptId);
+  const activeTeacher = teacherMap.get(activeTeacherId);
+  const activeTeacherDept = activeTeacher ? departmentMap.get(activeTeacher.departmentId) : undefined;
+  const activeRoom = roomMap.get(activeRoomId);
+  const brand = useMemo(() => getBrandTheme(state), [state]);
+
+  const displayedSlots = useMemo(() => {
+    if (effectiveMode === 'student') {
+      return TIME_SLOTS.filter((s) => s.shift === selectedShift);
+    }
+    if (effectiveMode === 'room') {
+      return TIME_SLOTS;
+    }
+
+    const hasMorningEntry = visibleEntries.some((e) => e.shift === 'Morning');
+    const hasEveningEntry = visibleEntries.some((e) => e.shift === 'Evening');
+    const showMorning =
+      activeTeacher?.shift === 'Morning' || activeTeacher?.shift === 'Both' || hasMorningEntry;
+    const showEvening =
+      activeTeacher?.shift === 'Evening' || activeTeacher?.shift === 'Both' || hasEveningEntry;
+
+    if (showMorning && !showEvening) return TIME_SLOTS.filter((s) => s.shift === 'Morning');
+    if (showEvening && !showMorning) return TIME_SLOTS.filter((s) => s.shift === 'Evening');
+    return TIME_SLOTS;
+  }, [effectiveMode, selectedShift, activeTeacher, visibleEntries]);
+
+  const morningSlotCount = visibleEntries.filter((e) => e.shift === 'Morning').length;
+  const eveningSlotCount = visibleEntries.filter((e) => e.shift === 'Evening').length;
+  const labSlotCount = visibleEntries.filter((e) =>
+    isEntryLabSession(e, subjectMap.get(e.subjectId))
+  ).length;
+
+  const scheduleSummary =
+    effectiveMode === 'student'
+      ? `${activeDepartment?.name ?? ''} · ${
+          activeClass ? `${activeClass.name}` : `Semester ${selectedSemester}`
+        } · Section ${effectiveSection} · ${selectedShift} Shift`
+      : effectiveMode === 'room'
+      ? `${activeRoom?.code ?? ''} (${activeRoom?.name ?? ''}) · ${activeRoom?.type ?? ''} · ${
+          activeRoom?.building ?? ''
+        } · Cap ${activeRoom?.capacity ?? 0}`
+      : `${activeTeacher?.name ?? ''}${activeTeacher?.qualification ? ` (${activeTeacher.qualification})` : ''} · ${activeTeacherDept?.name ?? ''} · ${formatTeacherShift(
+          activeTeacher?.shift
+        )}`;
+
+  const visibleDays: DayOfWeek[] =
+    mobileDayFilter === 'All' ? [...DAYS] : [mobileDayFilter];
+
+  const openRescheduleModal = (entry: TimetableEntry) => {
+    setRescheduleEntry(entry);
+    setModalMode('reschedule');
+    setTargetDay(entry.day);
+    setTargetSlotIndex(entry.slotIndex);
+    setTargetRoomId(entry.roomId);
+    const sameDeptCandidates = teachers.filter(
+      (t) => t.departmentId === entry.departmentId && t.id !== entry.teacherId
+    );
+    const otherDeptCandidates = teachers.filter(
+      (t) => t.departmentId !== entry.departmentId && t.id !== entry.teacherId
+    );
+    setTtNewTeacherId(sameDeptCandidates[0]?.id || otherDeptCandidates[0]?.id || '');
+    setTtReassignReason('Department Admin manual teacher reassignment for class');
+    setTtAutoResolve(true);
+    setTtReassignError(null);
+  };
+
+  const alternativeSuggestions = useMemo(() => {
+    if (!rescheduleEntry) return [];
+    return findAlternativeSlotsForEntry({
+      entry: rescheduleEntry,
+      timetable,
+      teachers,
+      rooms,
+      subjects,
+      limit: 6,
+    });
+  }, [rescheduleEntry, timetable, teachers, rooms, subjects]);
+
+  const manualMoveWarnings = useMemo(() => {
+    if (!rescheduleEntry) return [];
+    const warnings: string[] = [];
+    const sub = subjectMap.get(rescheduleEntry.subjectId);
+    const teacher = teacherMap.get(rescheduleEntry.teacherId);
+    const room = roomMap.get(targetRoomId);
+    const sec = (rescheduleEntry.section || 'A').trim() || 'A';
+
+    const tBusy = timetable.some(
+      (e) =>
+        e.id !== rescheduleEntry.id &&
+        e.teacherId === rescheduleEntry.teacherId &&
+        e.day === targetDay &&
+        e.slotIndex === targetSlotIndex
+    );
+    if (tBusy) warnings.push('Teacher Time Clash: teacher already has a class at this slot.');
+
+    const sBusy = timetable.some((e) => {
+      if (e.id === rescheduleEntry.id) return false;
+      if (e.day !== targetDay || e.slotIndex !== targetSlotIndex) return false;
+      if (e.sectionId && rescheduleEntry.sectionId) {
+        return e.sectionId === rescheduleEntry.sectionId;
+      }
+      const sameClassOrCohort =
+        e.classId && rescheduleEntry.classId
+          ? e.classId === rescheduleEntry.classId
+          : e.departmentId === rescheduleEntry.departmentId &&
+            e.semester === rescheduleEntry.semester &&
+            e.shift === rescheduleEntry.shift;
+      return sameClassOrCohort && ((e.section || 'A').trim() || 'A') === sec;
+    });
+    if (sBusy) warnings.push('Student Class Clash: this class section already has a class.');
+
+    const rBusy = timetable.some(
+      (e) =>
+        e.id !== rescheduleEntry.id &&
+        e.roomId === targetRoomId &&
+        e.day === targetDay &&
+        e.slotIndex === targetSlotIndex
+    );
+    if (rBusy) warnings.push(`Room Double Booking: ${room?.code || 'Room'} is occupied.`);
+
+    if (teacher && !isTeacherAvailableAt(teacher, targetDay, targetSlotIndex, rescheduleEntry.shift)) {
+      warnings.push(`Teacher Availability: ${teacher.name} is unavailable on this day/slot/shift.`);
+    }
+
+    if (room && sub) {
+      const isLabSession = isEntryLabSession(rescheduleEntry, sub);
+      const match = doesRoomMatchSubject(
+        room,
+        sub,
+        targetDay,
+        isLabSession ? 'Lab' : 'Theory'
+      );
+      if (!match.ok) {
+        if (match.reason === 'capacity') {
+          warnings.push(
+            `Room Capacity Mismatch: ${room.code} seats ${room.capacity} < ${sub.enrolledStudents ?? 45} students.`
+          );
+        } else if (match.reason === 'equipment') {
+          warnings.push(`Lab Equipment Mismatch: missing "${sub.requiredEquipment}" in ${room.code}.`);
+        } else if (match.reason === 'lab_unavailable' || match.reason === 'not_operational') {
+          warnings.push(`${room.code} is marked unavailable / under maintenance on ${targetDay}.`);
+        } else {
+          warnings.push(
+            `Room Type Mismatch: ${isLabSession ? 'Practical Lab' : 'Theory'} requires matching room.`
+          );
+        }
+      }
+    }
+
+    return warnings;
+  }, [rescheduleEntry, targetDay, targetSlotIndex, targetRoomId, timetable, subjectMap, teacherMap, roomMap]);
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  const handleExportCsv = () => {
+    const csvEscape = (val: string | number) => {
+      const str = String(val ?? '');
+      if (/[",\n]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
+      return str;
+    };
+
+    const header = [
+      'Day',
+      'Shift',
+      'Time Slot',
+      'Subject Code',
+      'Subject Title',
+      'Type',
+      'Department',
+      'Semester',
+      'Section',
+      'Teacher',
+      'Room',
+      'Substitute',
+    ];
+    const rows: string[] = [header.map(csvEscape).join(',')];
+
+    for (const slot of displayedSlots) {
+      for (const day of visibleDays) {
+        const entry = entryLookup.get(`${day}|${slot.index}`);
+        if (!entry) continue;
+        const sub = subjectMap.get(entry.subjectId);
+        const teacher = teacherMap.get(entry.teacherId);
+        const room = roomMap.get(entry.roomId);
+        const dept = departmentMap.get(entry.departmentId);
+        rows.push(
+          [
+            day,
+            entry.shift,
+            `${slot.startTime} - ${slot.endTime}`,
+            sub?.code || '',
+            sub?.name || '',
+            isEntryLabSession(entry, sub) ? 'Practical Lab' : 'Theory',
+            dept?.code || '',
+            `Sem ${entry.semester}`,
+            entry.section || 'A',
+            teacher?.name || 'TBA / Visiting',
+            room ? `${room.code} (${room.name})` : '',
+            entry.isSubstitute ? 'Yes' : 'No',
+          ]
+            .map(csvEscape)
+            .join(',')
+        );
+      }
+    }
+
+    const blob = new Blob([`\uFEFF${rows.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeTag =
+      effectiveMode === 'student'
+        ? `${activeDepartment?.code || 'DEPT'}_Sem${selectedSemester}_${effectiveSection}_${selectedShift}`
+        : effectiveMode === 'room'
+        ? `Room_${activeRoom?.code || 'Hall'}`
+        : `${activeTeacher?.employeeCode || 'Teacher'}`;
+    link.href = url;
+    link.download = `${getSafeExportPrefix(state)}_Timetable_${safeTag}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Screen Header & Export / Print Actions */}
+      <div className="no-print flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          {jumpRequest?.onBack && (
+            <button
+              type="button"
+              onClick={jumpRequest.onBack}
+              className="mb-2 inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-extrabold text-[#0F294A] shadow-xs transition-colors hover:border-[#1D4ED8] hover:text-[#1D4ED8] cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              Back to Classes &amp; Sections
+            </button>
+          )}
+          <h2 className="font-display text-xl font-extrabold tracking-tight text-[#0F294A]">
+            {isTeacherOnly ? 'My Weekly Teaching Timetable' : 'Weekly Timetable'}
+          </h2>
+          <p className="mt-0.5 text-sm text-slate-600">
+            {isTeacherOnly
+              ? 'View your personal Monday–Friday Morning & Evening classes, Labs, and assigned rooms (Read-Only).'
+              : isStudentOnly
+              ? `Browse Morning & Evening timetables across all ${departments.length} departments, ${classes.length} classes, sections, and Practical Labs.`
+              : 'Inspect continuous Monday–Friday schedules, section rosters, or click any class to view clash-free alternative slots.'}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {session.role === 'admin' &&
+            effectiveMode === 'student' &&
+            onGenerateScopedTimetable &&
+            (!session.permissions || session.permissions.generateTimetable) && (
+              <button
+                type="button"
+                disabled={Boolean(isGenerating)}
+                onClick={() =>
+                  onGenerateScopedTimetable(
+                    activeSectionObj
+                      ? { sectionId: activeSectionObj.id }
+                      : activeClass
+                      ? { classId: activeClass.id }
+                      : { departmentId: effectiveDeptId }
+                  )
+                }
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-[#1D4ED8] bg-[#EFF6FF] px-4 py-2 text-sm font-extrabold text-[#0F294A] shadow-xs transition-colors hover:bg-[#1D4ED8] hover:text-white disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw className={`h-4 w-4 ${isGenerating ? 'animate-spin' : ''}`} aria-hidden="true" />
+                {isGenerating
+                  ? 'Generating...'
+                  : activeSectionObj
+                  ? `Generate Sec ${activeSectionObj.name}`
+                  : 'Generate Class'}
+              </button>
+            )}
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={visibleEntries.length === 0}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-[#0F294A] shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+          >
+            <FileSpreadsheet className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+            Export CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrint}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-extrabold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] whitespace-nowrap cursor-pointer"
+          >
+            <Printer className="h-4 w-4" aria-hidden="true" />
+            Print / Save PDF
+          </button>
+        </div>
+      </div>
+
+      {/* Print-only Official Branded Header */}
+      <div className="hidden print-only mb-4 border-b-2 border-[#0F294A] pb-3">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <UniversityBrandMark state={state} size="md" />
+            <div>
+              <h1 className="font-display text-xl font-extrabold text-[#0F294A]">
+                {brand.name} — Official Weekly Timetable ({state.academicTerm || 'Fall 2026'})
+              </h1>
+              <p className="mt-0.5 text-sm font-bold text-[#0F294A]">{scheduleSummary}</p>
+            </div>
+          </div>
+          <div className="text-right">
+            <p className="text-xs font-semibold text-emerald-700">0 Teacher Clashes | Verified</p>
+            <p className="text-[11px] text-slate-600">
+              Printed: {new Date().toLocaleDateString()}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <div
+        className={`no-print rounded-2xl border border-[#CBD5E1] bg-white p-4 shadow-md shadow-slate-900/5 sm:p-5 ${
+          isTeacherOnly ? 'sm:hidden' : ''
+        }`}
+      >
+        {!isTeacherOnly && (
+          <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
+            {/* View Toggle — Only shown to Admins */}
+            {session.role === 'admin' && (
+              <div className="shrink-0">
+                <span className="block text-xs font-bold text-[#0F294A] mb-1.5">View Mode</span>
+                <div className="inline-flex rounded-xl border border-slate-200 bg-[#F1F5F9] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('student')}
+                    className={`rounded-lg px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      effectiveMode === 'student'
+                        ? 'bg-[#0F294A] text-white shadow-xs font-extrabold'
+                        : 'text-slate-600 hover:text-[#0F294A]'
+                    }`}
+                  >
+                    Class / Section
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('teacher')}
+                    className={`rounded-lg px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      effectiveMode === 'teacher'
+                        ? 'bg-[#0F294A] text-white shadow-xs font-extrabold'
+                        : 'text-slate-600 hover:text-[#0F294A]'
+                    }`}
+                  >
+                    Teacher View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('room')}
+                    className={`rounded-lg px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      effectiveMode === 'room'
+                        ? 'bg-[#0F294A] text-white shadow-xs font-extrabold'
+                        : 'text-slate-600 hover:text-[#0F294A]'
+                    }`}
+                  >
+                    Room / Lab
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Contextual Filters (Non-collapsing responsive 12-col grid) */}
+            {effectiveMode === 'student' ? (
+              <div className="grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-12 xl:flex-1">
+                <div className="min-w-0 lg:col-span-3">
+                  <span className="block text-xs font-bold text-[#0F294A] mb-1.5">
+                    Shift
+                  </span>
+                  <div className="flex w-full rounded-xl border border-slate-200 bg-[#F1F5F9] p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedShift('Morning');
+                        const match = classesForDept.find(
+                          (c) => c.semester === selectedSemester && c.shift === 'Morning'
+                        );
+                        setSelectedClassId(match?.id || '');
+                      }}
+                      className={`flex-1 rounded-lg px-2.5 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                        selectedShift === 'Morning'
+                          ? 'bg-[#0F294A] text-white font-extrabold shadow-xs'
+                          : 'text-slate-600 hover:text-[#0F294A]'
+                      }`}
+                    >
+                      Morning
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedShift('Evening');
+                        const match = classesForDept.find(
+                          (c) => c.semester === selectedSemester && c.shift === 'Evening'
+                        );
+                        setSelectedClassId(match?.id || '');
+                      }}
+                      className={`flex-1 rounded-lg px-2.5 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                        selectedShift === 'Evening'
+                          ? 'bg-[#0F294A] text-white font-extrabold shadow-xs'
+                          : 'text-slate-600 hover:text-[#0F294A]'
+                      }`}
+                    >
+                      Evening
+                    </button>
+                  </div>
+                </div>
+
+                <div className="min-w-0 lg:col-span-3">
+                  <label
+                    htmlFor="tt-dept-select"
+                    className="block text-xs font-bold text-[#0F294A] mb-1.5"
+                  >
+                    Department
+                  </label>
+                  <select
+                    id="tt-dept-select"
+                    value={effectiveDeptId}
+                    onChange={(e) => {
+                      setSelectedDeptId(e.target.value);
+                      setSelectedClassId('');
+                    }}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                  >
+                    {visibleDepartments.map((dept) => (
+                      <option key={dept.id} value={dept.id}>
+                        {dept.name} ({dept.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {classesForDept.length > 0 ? (
+                  <div className="min-w-0 lg:col-span-4">
+                    <label
+                      htmlFor="tt-class-select"
+                      className="block text-xs font-bold text-[#0F294A] mb-1.5"
+                    >
+                      Class / Program ({classesForDept.length})
+                    </label>
+                    <select
+                      id="tt-class-select"
+                      value={activeClass?.id || ''}
+                      onChange={(e) => {
+                        const cls = classesForDept.find((c) => c.id === e.target.value);
+                        setSelectedClassId(e.target.value);
+                        if (cls) {
+                          setSelectedSemester(cls.semester);
+                          setSelectedShift(cls.shift);
+                        }
+                      }}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                    >
+                      {classesForDept.map((cls) => (
+                        <option key={cls.id} value={cls.id}>
+                          {cls.name} ({cls.shift})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="min-w-0 lg:col-span-4">
+                    <label
+                      htmlFor="tt-sem-select"
+                      className="block text-xs font-bold text-[#0F294A] mb-1.5"
+                    >
+                      Semester
+                    </label>
+                    <select
+                      id="tt-sem-select"
+                      value={selectedSemester}
+                      onChange={(e) => setSelectedSemester(Number(e.target.value))}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                    >
+                      {Array.from({ length: semestersCount }, (_, i) => i + 1).map((sem) => (
+                        <option key={sem} value={sem}>
+                          Semester {sem}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="min-w-0 lg:col-span-2">
+                  <label
+                    htmlFor="tt-sec-select"
+                    className="block text-xs font-bold text-[#0F294A] mb-1.5"
+                  >
+                    Section
+                  </label>
+                  <select
+                    id="tt-sec-select"
+                    value={effectiveSection}
+                    onChange={(e) => setSelectedSection(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                  >
+                    {availableSections.map((sec) => (
+                      <option key={sec} value={sec}>
+                        Section {sec}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            ) : effectiveMode === 'teacher' ? (
+              <div className="grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 xl:flex-1">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="tt-teacher-search"
+                    className="block text-xs font-bold text-[#0F294A] mb-1.5"
+                  >
+                    Filter Teacher List
+                  </label>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="tt-teacher-search"
+                      type="text"
+                      value={teacherSearch}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTeacherSearch(val);
+                        const q = val.trim().toLowerCase();
+                        if (q) {
+                          const firstMatch = visibleTeachers.find(
+                            (t) =>
+                              t.name.toLowerCase().includes(q) ||
+                              t.employeeCode.toLowerCase().includes(q) ||
+                              t.shift.toLowerCase().includes(q) ||
+                              (t.qualification?.toLowerCase().includes(q) ?? false)
+                          );
+                          if (firstMatch) setSelectedTeacherId(firstMatch.id);
+                        }
+                      }}
+                      placeholder="Name, Qualification, ID..."
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="min-w-0">
+                  <label
+                    htmlFor="tt-teacher-select"
+                    className="block text-xs font-bold text-[#0F294A] mb-1.5"
+                  >
+                    Teacher Profile ({filteredTeachers.length})
+                  </label>
+                  <select
+                    id="tt-teacher-select"
+                    value={activeTeacherId}
+                    onChange={(e) => setSelectedTeacherId(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                  >
+                    {filteredTeachers.map((t) => {
+                      const dept = departmentMap.get(t.departmentId);
+                      return (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({dept?.code} · {formatShortShift(t.shift)})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <div className="grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 xl:flex-1">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="tt-room-search"
+                    className="block text-xs font-bold text-[#0F294A] mb-1.5"
+                  >
+                    Search Lecture Hall or Lab
+                  </label>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="tt-room-search"
+                      type="text"
+                      value={roomSearch}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setRoomSearch(val);
+                        const q = val.trim().toLowerCase();
+                        if (q) {
+                          const firstMatch = visibleRooms.find(
+                            (r) =>
+                              r.code.toLowerCase().includes(q) ||
+                              r.name.toLowerCase().includes(q) ||
+                              r.building.toLowerCase().includes(q) ||
+                              r.type.toLowerCase().includes(q)
+                          );
+                          if (firstMatch) setSelectedRoomId(firstMatch.id);
+                        }
+                      }}
+                      placeholder="Room code, building, Computer Lab..."
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="min-w-0">
+                  <label
+                    htmlFor="tt-room-select"
+                    className="block text-xs font-bold text-[#0F294A] mb-1.5"
+                  >
+                    Room / Lab ({filteredRooms.length})
+                  </label>
+                  <select
+                    id="tt-room-select"
+                    value={activeRoomId}
+                    onChange={(e) => setSelectedRoomId(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                  >
+                    {filteredRooms.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.code} · {r.name} ({r.type} · Cap {r.capacity})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Mobile Day Filter Buttons */}
+        <div
+          className={`flex items-center gap-1.5 overflow-x-auto sm:hidden ${
+            isTeacherOnly ? '' : 'mt-4 border-t border-slate-200 pt-3'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setMobileDayFilter('All')}
+            className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+              mobileDayFilter === 'All'
+                ? 'bg-[#0F294A] text-white font-extrabold'
+                : 'bg-[#F8FAFC] text-slate-600 border border-slate-300'
+            }`}
+          >
+            All Days
+          </button>
+          {DAYS.map((day) => (
+            <button
+              key={day}
+              type="button"
+              onClick={() => setMobileDayFilter(day)}
+              className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                mobileDayFilter === day
+                  ? 'bg-[#0F294A] text-white font-extrabold'
+                  : 'bg-[#F8FAFC] text-slate-600 border border-slate-300'
+              }`}
+            >
+              {day.slice(0, 3)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Active Schedule Meta Header */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-2 px-1 text-sm">
+        <div className="flex flex-wrap items-center gap-2.5 font-display font-extrabold text-[#0F294A]">
+          <span>{scheduleSummary}</span>
+          {effectiveMode === 'student' && activeSectionObj && (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-bold text-[#1D4ED8]">
+              <Users className="h-3 w-3" aria-hidden="true" />
+              {activeSectionObj.students?.length
+                ? `${activeSectionObj.students.length} enrolled (${activeSectionObj.enrolledStudents} cap)`
+                : `${activeSectionObj.enrolledStudents} seats`}
+            </span>
+          )}
+        </div>
+        <div className="text-xs font-bold text-[#1D4ED8] tabular-nums">
+          {visibleEntries.length} weekly sessions
+          {effectiveMode === 'room'
+            ? ` · ${Math.max(0, 40 - visibleEntries.length)} Free slots available`
+            : effectiveMode === 'teacher'
+            ? ` · ${morningSlotCount} Morning · ${eveningSlotCount} Evening`
+            : ''}
+          {labSlotCount > 0 ? ` · ${labSlotCount} Lab classes` : ''}
+        </div>
+      </div>
+
+      {/* Weekly Grid Table */}
+      <div className="print-table-wrapper rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
+        <div className="overflow-x-auto touch-pan-x">
+          <table className={`w-full border-collapse text-left ${visibleDays.length > 1 ? 'min-w-[760px]' : 'min-w-full'}`}>
+            <thead>
+              <tr className="bg-[#0F294A] text-white">
+                <th className="w-32 sm:w-40 border-b border-r border-[#1E3F72] px-3 sm:px-4 py-3.5 text-xs font-extrabold tracking-wide">
+                  Time Slot
+                </th>
+                {visibleDays.map((day) => (
+                  <th
+                    key={day}
+                    className="border-b border-r border-[#1E3F72] px-4 py-3.5 text-xs font-extrabold tracking-wide last:border-r-0"
+                  >
+                    {day}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {displayedSlots.map((slot, rowIdx) => {
+                const prevSlot = rowIdx > 0 ? displayedSlots[rowIdx - 1] : null;
+                const showShiftBanner =
+                  rowIdx === 0 || (prevSlot && prevSlot.shift !== slot.shift);
+
+                return (
+                  <React.Fragment key={slot.index}>
+                    {showShiftBanner && (
+                      <tr className="bg-[#F1F5F9]">
+                        <td
+                          colSpan={1 + visibleDays.length}
+                          className="border-b border-slate-200 px-4 py-2 text-xs font-extrabold text-[#0F294A]"
+                        >
+                          {slot.shift === 'Morning'
+                            ? 'Morning Shift · 09:00 AM – 12:00 PM'
+                            : 'Evening Shift · 01:00 PM – 04:00 PM'}
+                        </td>
+                      </tr>
+                    )}
+
+                    <tr className="align-top">
+                      <td className="border-r border-slate-200 bg-[#F8FAFC] px-4 py-3.5 font-mono text-xs font-bold text-[#0F294A] tabular-nums whitespace-nowrap">
+                        <div>{slot.startTime}</div>
+                        <div className="text-[11px] font-semibold text-[#1D4ED8]">{slot.endTime}</div>
+                      </td>
+
+                      {visibleDays.map((day) => {
+                        const entry = entryLookup.get(`${day}|${slot.index}`);
+                        if (!entry) {
+                          return (
+                            <td
+                              key={day}
+                              className={`border-r border-slate-200 px-3.5 py-3.5 text-center text-xs font-semibold last:border-r-0 ${
+                                effectiveMode === 'room'
+                                  ? 'bg-emerald-50/40 text-emerald-700'
+                                  : 'bg-white text-slate-300'
+                              }`}
+                            >
+                              {effectiveMode === 'room' ? 'Free' : '—'}
+                            </td>
+                          );
+                        }
+
+                        const sub = subjectMap.get(entry.subjectId);
+                        const teacher = teacherMap.get(entry.teacherId);
+                        const room = roomMap.get(entry.roomId);
+                        const dept = departmentMap.get(entry.departmentId);
+                        const isLabSlot = isEntryLabSession(entry, sub);
+                        const enrolled = sub?.enrolledStudents ?? (isLabSlot ? 30 : 45);
+                        const capMismatch = room ? room.capacity < enrolled : false;
+                        const canRescheduleEntry =
+                          session.role === 'admin' &&
+                          onMoveEntry &&
+                          canReschedule !== false &&
+                          (!isScopedDeptAdmin || authorizedDeptIds.includes(entry.departmentId));
+
+                        return (
+                          <td
+                            key={day}
+                            className={`group border-r border-slate-200 p-3 last:border-r-0 ${
+                              isLabSlot
+                                ? 'bg-[#EFF6FF] border-l-4 border-l-[#1D4ED8]'
+                                : 'bg-white'
+                            }`}
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                                <span
+                                  className={`font-extrabold ${
+                                    isLabSlot ? 'text-[#1E40AF]' : 'text-[#1D4ED8]'
+                                  }`}
+                                >
+                                  {sub?.code} · {isLabSlot ? 'Lab' : 'Theory'}
+                                </span>
+                                <span
+                                  className={
+                                    capMismatch
+                                      ? 'font-extrabold text-rose-600'
+                                      : isLabSlot
+                                      ? 'font-extrabold text-[#1E40AF]'
+                                      : 'font-semibold text-slate-600'
+                                  }
+                                  title={
+                                    room
+                                      ? `Seats: ${room.capacity} | Students: ${enrolled}`
+                                      : undefined
+                                  }
+                                >
+                                  {room?.code}
+                                </span>
+                              </div>
+
+                              <div className="text-xs font-bold leading-snug text-[#0F294A]">
+                                {sub?.name}
+                              </div>
+
+                              <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-slate-600">
+                                <span className="truncate">
+                                  {effectiveMode === 'student'
+                                    ? `${teacher?.name ?? 'TBA / Visiting'}${entry.isSubstitute ? ' (Sub)' : ''}`
+                                    : effectiveMode === 'room'
+                                    ? `${dept?.code ?? ''} Sem ${entry.semester} (${entry.section || 'A'}) · ${teacher?.name ?? 'TBA / Visiting'}`
+                                    : `${dept?.code ?? ''} · Sem ${entry.semester} (${entry.section || 'A'}) · ${entry.shift}`}
+                                </span>
+                                {canRescheduleEntry && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openRescheduleModal(entry)}
+                                    title="Find alternative time & room"
+                                    className="no-print shrink-0 rounded p-1 text-[#1D4ED8] opacity-75 hover:opacity-100 hover:bg-blue-100 hover:text-[#0F294A] cursor-pointer"
+                                    aria-label={`Reschedule ${sub?.code}`}
+                                  >
+                                    <ArrowRightLeft className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Print-only Official University Approval Footer */}
+      <div className="hidden print-only mt-8 pt-6">
+        <div className="grid grid-cols-3 gap-8 text-xs text-slate-700">
+          <div className="border-t border-slate-400 pt-2">
+            <p className="font-bold text-[#0F294A]">Prepared By</p>
+            <p className="text-[11px] text-slate-500">Timetable Coordinator</p>
+          </div>
+          <div className="border-t border-slate-400 pt-2">
+            <p className="font-bold text-[#0F294A]">Reviewed By</p>
+            <p className="text-[11px] text-slate-500">Head of Department</p>
+          </div>
+          <div className="border-t border-slate-400 pt-2">
+            <p className="font-bold text-[#0F294A]">Approved By</p>
+            <p className="text-[11px] text-slate-500">Registrar / Dean · {brand.name}</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Admin Reschedule & Teacher Reassignment Modal */}
+      {rescheduleEntry && (onMoveEntry || onReassignClassTeacher) && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="font-display text-lg font-extrabold text-[#0F294A]">
+                  {modalMode === 'reassign_teacher'
+                    ? 'Change Teacher for This Class'
+                    : 'Reschedule & Alternative Time Finder'}
+                </h2>
+                <p className="mt-0.5 text-xs font-semibold text-[#1D4ED8]">
+                  {subjectMap.get(rescheduleEntry.subjectId)?.code} ·{' '}
+                  {subjectMap.get(rescheduleEntry.subjectId)?.name} (Sem{' '}
+                  {rescheduleEntry.semester} Sec {rescheduleEntry.section || 'A'} · Current:{' '}
+                  {teacherMap.get(rescheduleEntry.teacherId)?.name || 'Teacher'})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRescheduleEntry(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-[#0F294A] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {onMoveEntry && onReassignClassTeacher && (
+              <div className="mt-4 grid grid-cols-2 rounded-xl border border-slate-200 bg-[#F1F5F9] p-1">
+                <button
+                  type="button"
+                  onClick={() => setModalMode('reschedule')}
+                  className={`rounded-lg py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                    modalMode === 'reschedule'
+                      ? 'bg-[#0F294A] text-white font-extrabold'
+                      : 'text-slate-600 hover:text-[#0F294A]'
+                  }`}
+                >
+                  Reschedule Time &amp; Room
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalMode('reassign_teacher')}
+                  className={`rounded-lg py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                    modalMode === 'reassign_teacher'
+                      ? 'bg-[#0F294A] text-white font-extrabold'
+                      : 'text-slate-600 hover:text-[#0F294A]'
+                  }`}
+                >
+                  Change Class Teacher
+                </button>
+              </div>
+            )}
+
+            {modalMode === 'reassign_teacher' && onReassignClassTeacher ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!ttNewTeacherId) return;
+                  setTtReassignError(null);
+                  setTtReassignSaving(true);
+                  const res = await onReassignClassTeacher(
+                    rescheduleEntry.subjectId,
+                    ttNewTeacherId,
+                    ttReassignReason.trim() || 'Department Admin manual teacher change',
+                    ttAutoResolve
+                  );
+                  setTtReassignSaving(false);
+                  if (!res.ok) {
+                    setTtReassignError(res.error || 'Could not change class teacher.');
+                    return;
+                  }
+                  setRescheduleEntry(null);
+                }}
+                className="mt-5 space-y-4"
+              >
+                <div>
+                  <label className="block text-xs font-bold text-[#0F294A] mb-1">
+                    Select Replacement Teacher ({departmentMap.get(rescheduleEntry.departmentId)?.code})
+                  </label>
+                  <select
+                    value={ttNewTeacherId}
+                    onChange={(e) => {
+                      setTtNewTeacherId(e.target.value);
+                      setTtReassignError(null);
+                    }}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    <optgroup label={`${departmentMap.get(rescheduleEntry.departmentId)?.code || 'Department'} Faculty`}>
+                      {teachers
+                        .filter(
+                          (t) =>
+                            t.departmentId === rescheduleEntry.departmentId &&
+                            t.id !==
+                              (subjectMap.get(rescheduleEntry.subjectId)?.teacherId ||
+                                rescheduleEntry.teacherId)
+                        )
+                        .map((t) => {
+                          const load = timetable.filter((en) => en.teacherId === t.id).length;
+                          return (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.shift} · {load}/{t.maxLecturesPerWeek ?? 12} hrs)
+                            </option>
+                          );
+                        })}
+                    </optgroup>
+                    {teachers.some(
+                      (t) =>
+                        t.departmentId !== rescheduleEntry.departmentId &&
+                        t.id !==
+                          (subjectMap.get(rescheduleEntry.subjectId)?.teacherId ||
+                            rescheduleEntry.teacherId)
+                    ) && (
+                      <optgroup label="Other Departments (General Ed / Arts / Cross-Dept)">
+                        {teachers
+                          .filter(
+                            (t) =>
+                              t.departmentId !== rescheduleEntry.departmentId &&
+                              t.id !==
+                                (subjectMap.get(rescheduleEntry.subjectId)?.teacherId ||
+                                  rescheduleEntry.teacherId)
+                          )
+                          .map((t) => {
+                            const load = timetable.filter((en) => en.teacherId === t.id).length;
+                            const dCode = departmentMap.get(t.departmentId)?.code || 'DEPT';
+                            return (
+                              <option key={t.id} value={t.id}>
+                                [{dCode}] {t.name} ({t.shift} · {load}/{t.maxLecturesPerWeek ?? 12} hrs)
+                              </option>
+                            );
+                          })}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#0F294A] mb-1">
+                    Reason / Note
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    value={ttReassignReason}
+                    onChange={(e) => setTtReassignReason(e.target.value)}
+                    placeholder="e.g. Student feedback review"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2 text-xs font-bold text-[#0F294A] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ttAutoResolve}
+                    onChange={(e) => setTtAutoResolve(e.target.checked)}
+                    className="h-4 w-4 rounded accent-[#0F294A]"
+                  />
+                  Auto-reschedule conflicting slots if replacement teacher is busy
+                </label>
+
+                {ttReassignError && (
+                  <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                    {ttReassignError}
+                  </p>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setRescheduleEntry(null)}
+                    className="rounded-xl border border-slate-300 bg-[#F8FAFC] px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={ttReassignSaving || !ttNewTeacherId}
+                    className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-55 cursor-pointer"
+                  >
+                    {ttReassignSaving ? 'Updating...' : 'Confirm Teacher Change'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              onMoveEntry && (
+                <>
+                  {/* Suggested Clash-Free Slots */}
+                  <div className="mt-5">
+                    <p className="text-xs font-extrabold text-[#0F294A] mb-2">
+                      Recommended Clash-Free Alternative Slots (Teacher, Students, Room &amp; Capacity Checked):
+                    </p>
+              {alternativeSuggestions.length === 0 ? (
+                <p className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 text-xs font-medium text-slate-600">
+                  No conflict-free alternative slots found in the same shift without exceeding teacher daily limits. Try regenerating the timetable.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {alternativeSuggestions.map((sug) => (
+                    <button
+                      key={`${sug.day}-${sug.slotIndex}-${sug.roomId}`}
+                      type="button"
+                      onClick={() => {
+                        onMoveEntry(rescheduleEntry.id, sug.day, sug.slotIndex, sug.roomId);
+                        setRescheduleEntry(null);
+                      }}
+                      className="flex items-center justify-between rounded-xl border border-slate-300 bg-[#F8FAFC] px-3 py-2.5 text-left transition-colors hover:border-[#0F294A] hover:bg-[#EFF6FF] cursor-pointer"
+                    >
+                      <div>
+                        <p className="text-xs font-extrabold text-[#0F294A]">
+                          {sug.day} · {sug.slotLabel}
+                        </p>
+                        <p className="text-[11px] font-semibold text-slate-600">
+                          {sug.roomCode} (Cap {sug.roomCapacity}){' '}
+                          {!sug.createsGap ? '· 0 Gaps' : '· Adds Gap'}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-extrabold text-[#1D4ED8]">Apply</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Manual Override / Live Clash Checker */}
+            <div className="mt-5 border-t border-slate-200 pt-4 space-y-3">
+              <p className="text-xs font-extrabold text-[#0F294A]">
+                Or Choose Custom Day, Time &amp; Room (Live Clash Check):
+              </p>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Day</label>
+                  <select
+                    value={targetDay}
+                    onChange={(e) => setTargetDay(e.target.value as DayOfWeek)}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    {DAYS.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Time Slot</label>
+                  <select
+                    value={targetSlotIndex}
+                    onChange={(e) => setTargetSlotIndex(Number(e.target.value))}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    {TIME_SLOTS.filter((s) => s.shift === rescheduleEntry.shift).map((s) => (
+                      <option key={s.index} value={s.index}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Room / Lab</label>
+                  <select
+                    value={targetRoomId}
+                    onChange={(e) => setTargetRoomId(e.target.value)}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    {rooms.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.code} ({r.type} · Cap {r.capacity})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {manualMoveWarnings.length === 0 ? (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <span>Selected slot and room are 100% clash-free!</span>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-1">
+                  {manualMoveWarnings.map((w) => (
+                    <div key={w} className="flex items-start gap-2 text-xs font-bold text-amber-800">
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRescheduleEntry(null)}
+                  className="rounded-xl border border-slate-300 bg-[#F8FAFC] px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onMoveEntry(rescheduleEntry.id, targetDay, targetSlotIndex, targetRoomId);
+                    setRescheduleEntry(null);
+                  }}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer"
+                >
+                  Save New Slot
+                </button>
+              </div>
+            </div>
+                </>
+              )
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

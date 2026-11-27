@@ -1,0 +1,491 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Copy,
+  ExternalLink,
+  GraduationCap,
+  Send,
+  Share2,
+  Users,
+} from 'lucide-react';
+import { DAYS } from '../types/timetable';
+import type { AppState, DayOfWeek, Teacher, TeacherShift } from '../types/timetable';
+import { getBrandTheme, getHeaderGradientStyle } from '../utils/branding';
+import { submitPublicTeacherIntakeApi } from '../utils/api';
+import { UniversityBrandMark } from './UniversityBrandMark';
+
+interface TeacherIntakeFormProps {
+  state: AppState;
+  presetDepartmentId?: string;
+  onSubmitted: (updatedState: AppState, createdTeacher: Teacher) => void;
+  onExitForm: () => void;
+}
+
+const QUALIFICATION_PRESETS = [
+  'PhD',
+  'MPhil',
+  'MS / MSc',
+  'BS (Hons) / MA',
+  'Post-Doc',
+];
+
+export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
+  state,
+  presetDepartmentId,
+  onSubmitted,
+  onExitForm,
+}) => {
+  const { departments, teachers } = state;
+
+  const initialDeptId =
+    departments.find((d) => d.id === presetDepartmentId)?.id ||
+    departments[0]?.id ||
+    'dept-cs';
+
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [degreeLevel, setDegreeLevel] = useState('PhD');
+  const [qualification, setQualification] = useState('');
+  const [departmentId, setDepartmentId] = useState(initialDeptId);
+  const [shift, setShift] = useState<TeacherShift>('Morning');
+  const [unavailableDays, setUnavailableDays] = useState<DayOfWeek[]>([]);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submittedTeacher, setSubmittedTeacher] = useState<Teacher | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const shareUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?teacher-form=${encodeURIComponent(departmentId || 'all')}`
+      : '?teacher-form=all';
+  const savedGoogleFormUrl =
+    typeof window !== 'undefined'
+      ? localStorage.getItem(`campusgrid_google_form_url_${departmentId}`) ||
+        localStorage.getItem('campusgrid_google_form_url_all') ||
+        ''
+      : '';
+
+  const handleCopyShareLink = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2200);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleShareForm = async () => {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `${getBrandTheme(state).name} — Teacher Registration Form`,
+          text: 'Please fill out your faculty profile & teaching shift:',
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // Fallback to clipboard
+      }
+    }
+    await handleCopyShareLink();
+  };
+
+  const deptMap = new Map(departments.map((d) => [d.id, d]));
+
+  const toggleDay = (day: DayOfWeek) => {
+    setUnavailableDays((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+    );
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const trimmedName = name.trim();
+    const finalQual = qualification.trim() || degreeLevel;
+
+    if (!trimmedName) {
+      setErrorMsg('Please enter your full name.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const res = await submitPublicTeacherIntakeApi({
+        name: trimmedName,
+        email: email.trim() || undefined,
+        qualification: finalQual,
+        departmentId,
+        shift,
+        unavailableDays,
+      });
+      setSubmittedTeacher(res.teacher);
+      onSubmitted(res.state, res.teacher);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to submit registration.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetForNext = () => {
+    setName('');
+    setEmail('');
+    setQualification('');
+    setUnavailableDays([]);
+    setSubmittedTeacher(null);
+    setErrorMsg(null);
+  };
+
+  return (
+    <div className="min-h-[100dvh] oceanic-page-bg text-[#0F172A] flex flex-col">
+      {/* University Header */}
+      <header
+        style={{
+          ...getHeaderGradientStyle(getBrandTheme(state).primaryColor),
+          borderTopColor: getBrandTheme(state).accentColor,
+        }}
+        className="border-t-[4px] border-b border-white/15 py-5 shadow-md shadow-slate-900/15"
+      >
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex items-center gap-3">
+            <UniversityBrandMark state={state} size="md" />
+            <div>
+              <span className="font-display text-lg font-extrabold tracking-tight text-white">
+                {getBrandTheme(state).name}
+              </span>
+              <p className="text-xs font-medium text-slate-200">
+                Faculty Registration Form · Auto-Syncs to Teachers Directory
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onExitForm}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/20 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+            Open Portal
+          </button>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-2xl flex-1 px-4 py-8 sm:px-6">
+        {/* Form Title Card (Official University Google-Form style top rule) */}
+        <div className="overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5">
+          <div className="h-2.5 w-full bg-gradient-to-r from-[#0F294A] via-[#1D4ED8] to-[#D97706]" />
+          <div className="p-6 sm:p-7">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="font-display text-2xl font-extrabold text-[#0F294A]">
+                Teacher Onboarding &amp; Qualification Form
+              </h1>
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-bold text-[#1D4ED8] tabular-nums">
+                <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                {teachers.length} Active (100+ Capacity)
+              </span>
+            </div>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">
+              Submit your full name, academic qualification, department, and teaching shift. Your profile is automatically added to the university Teachers Directory in real time.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-rose-600">* Required fields</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyShareLink}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-300 bg-[#F8FAFC] px-3 py-1.5 text-xs font-bold text-[#0F294A] transition-colors hover:border-[#1D4ED8] hover:text-[#1D4ED8] cursor-pointer"
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                      Link Copied!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      Copy Form Link
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShareForm}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-[#1E40AF] cursor-pointer"
+                >
+                  <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Share
+                </button>
+                {savedGoogleFormUrl && (
+                  <a
+                    href={savedGoogleFormUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-[#4338CA] transition-colors hover:bg-indigo-100"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    Google Form
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {submittedTeacher ? (
+          <div className="mt-5 rounded-2xl border border-emerald-200 bg-white p-6 shadow-md shadow-slate-900/5 sm:p-8">
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-50 border border-emerald-200 text-emerald-600">
+                <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="font-display text-xl font-extrabold text-[#0F294A]">
+                  Registration Saved to CampusGrid Teachers!
+                </h2>
+                <p className="mt-1 text-sm text-slate-600">
+                  Your profile has been automatically added to the Teachers section and synced live with the Department Admin dashboard.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-[#F8FAFC] p-4 text-sm sm:grid-cols-2">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Assigned Faculty ID
+                </p>
+                <p className="mt-0.5 font-mono font-extrabold text-[#1D4ED8]">
+                  {submittedTeacher.employeeCode}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Teacher Name
+                </p>
+                <p className="mt-0.5 font-bold text-[#0F294A]">{submittedTeacher.name}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Qualification
+                </p>
+                <p className="mt-0.5 font-bold text-[#0F294A]">
+                  {submittedTeacher.qualification}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Department &amp; Shift
+                </p>
+                <p className="mt-0.5 font-bold text-[#0F294A]">
+                  {deptMap.get(submittedTeacher.departmentId)?.name} · {submittedTeacher.shift}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={handleResetForNext}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-[#1D4ED8] cursor-pointer"
+              >
+                <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
+                Submit Another Teacher
+              </button>
+              <button
+                type="button"
+                onClick={onExitForm}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-[#0F294A] transition-colors hover:bg-slate-50 cursor-pointer"
+              >
+                Go to Timetable Portal
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+            {/* Q1: Teacher Full Name */}
+            <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
+              <label
+                htmlFor="intake-name"
+                className="block text-sm font-extrabold text-[#0F294A]"
+              >
+                1. Teacher Full Name <span className="text-rose-600">*</span>
+              </label>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Include title if applicable (e.g. Dr. Ayesha Khan, Prof. Bilal Ahmed)
+              </p>
+              <input
+                id="intake-name"
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Enter full name"
+                className="mt-3 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+              />
+              <label
+                htmlFor="intake-email"
+                className="mt-4 block text-xs font-extrabold text-[#0F294A]"
+              >
+                University / Contact Email (Optional — for schedule &amp; substitute alerts)
+              </label>
+              <input
+                id="intake-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="e.g. ayesha.khan@campusgrid.edu"
+                className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+              />
+            </div>
+
+            {/* Q2: Qualification */}
+            <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
+              <label
+                htmlFor="intake-qual"
+                className="block text-sm font-extrabold text-[#0F294A]"
+              >
+                2. Highest Qualification &amp; Specialization <span className="text-rose-600">*</span>
+              </label>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Select degree level or write full qualification (e.g. PhD Computer Science, MPhil Physics)
+              </p>
+
+              <div className="mt-3 flex flex-wrap gap-2">
+                {QUALIFICATION_PRESETS.map((preset) => {
+                  const active = degreeLevel === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setDegreeLevel(preset);
+                        if (!qualification.trim() || QUALIFICATION_PRESETS.includes(qualification.trim())) {
+                          setQualification(preset);
+                        }
+                      }}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#0F294A] text-white'
+                          : 'border border-slate-300 bg-slate-50 text-slate-700 hover:border-[#1D4ED8]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <input
+                id="intake-qual"
+                type="text"
+                required
+                value={qualification}
+                onChange={(e) => setQualification(e.target.value)}
+                placeholder="e.g. PhD Computer Science / MS Data Science"
+                className="mt-3 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+              />
+            </div>
+
+            {/* Q3 & Q4: Department & Shift */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
+                <label
+                  htmlFor="intake-dept"
+                  className="block text-sm font-extrabold text-[#0F294A]"
+                >
+                  3. Department <span className="text-rose-600">*</span>
+                </label>
+                <select
+                  id="intake-dept"
+                  value={departmentId}
+                  onChange={(e) => setDepartmentId(e.target.value)}
+                  className="mt-3 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                >
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
+                <label
+                  htmlFor="intake-shift"
+                  className="block text-sm font-extrabold text-[#0F294A]"
+                >
+                  4. Teaching Shift <span className="text-rose-600">*</span>
+                </label>
+                <select
+                  id="intake-shift"
+                  value={shift}
+                  onChange={(e) => setShift(e.target.value as TeacherShift)}
+                  className="mt-3 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                >
+                  <option value="Morning">Morning (09:00 AM – 12:00 PM)</option>
+                  <option value="Evening">Evening (01:00 PM – 04:00 PM)</option>
+                  <option value="Both">Both Shifts (Morning &amp; Evening)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Q5: Availability */}
+            <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
+              <p className="text-sm font-extrabold text-[#0F294A]">
+                5. Unavailable Days (Optional)
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Tap any weekday if you are unavailable for classes on that day
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {DAYS.map((day) => {
+                  const blocked = unavailableDays.includes(day);
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => toggleDay(day)}
+                      className={`rounded-xl px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                        blocked
+                          ? 'bg-rose-600 text-white'
+                          : 'border border-slate-300 bg-slate-50 text-slate-700 hover:border-[#1D4ED8]'
+                      }`}
+                    >
+                      {day} {blocked ? '(Off)' : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {errorMsg && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-700"
+              >
+                {errorMsg}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <p className="text-xs font-semibold text-slate-600">
+                Instant auto-sync to CampusGrid Teachers ({teachers.length}+ capacity)
+              </p>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="inline-flex min-h-[46px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-6 py-2.5 text-sm font-bold text-white shadow-md transition-colors hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
+              >
+                <Send className="h-4 w-4" aria-hidden="true" />
+                {isSubmitting ? 'Submitting...' : 'Submit Registration'}
+              </button>
+            </div>
+          </form>
+        )}
+      </main>
+    </div>
+  );
+};

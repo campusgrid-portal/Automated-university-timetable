@@ -1,0 +1,6 @@
+{
+  "name": "CampusGrid",
+  "description": "University Timetable Management System with clash-free continuous auto-scheduling, department and teacher views, email notifications, backup recovery, and student feedback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

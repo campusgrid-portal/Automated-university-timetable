@@ -1,0 +1,2753 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  DEFAULT_DEPARTMENT_ADMIN_PERMISSIONS,
+  type AbsentRecord,
+  type AcademicClass,
+  type AdminAccountSummary,
+  type AppState,
+  type AuditLogEntry,
+  type BackupSnapshotMeta,
+  type ClassSection,
+  type DayOfWeek,
+  type Department,
+  type DepartmentAdminPermissions,
+  type NotificationDirectoryRecipient,
+  type NotificationLogEntry,
+  type NotificationRecipientRole,
+  type Room,
+  type RoomType,
+  type SectionStudent,
+  type ShiftType,
+  type Subject,
+  type SubjectCategory,
+  TIME_SLOTS,
+  type Teacher,
+  type TeacherFeedbackEntry,
+  type TeacherRatingSummary,
+  type TeacherShift,
+  type TimetableEntry,
+} from '../types/timetable.ts';
+import {
+  findAlternativeSlotsForEntry,
+  generateTimetable,
+  isTeacherAvailableAt,
+  verifyTimetable,
+} from '../utils/scheduler.ts';
+
+const SEMESTERS_COUNT = 8;
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_FILE_PATH = path.resolve(DATA_DIR, 'campusgrid-db.json');
+const DB_TMP_PATH = path.resolve(DATA_DIR, 'campusgrid-db.json.tmp');
+const BACKUPS_DIR = path.resolve(DATA_DIR, 'backups');
+const SAFE_BACKUP_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
+
+const DEFAULT_DEPARTMENTS: Department[] = [
+  { id: 'dept-cs', code: 'CS', name: 'Computer Science', faculty: 'Science' },
+  { id: 'dept-phy', code: 'PHY', name: 'Physics', faculty: 'Science' },
+  { id: 'dept-eng', code: 'ENG', name: 'English', faculty: 'Arts' },
+  { id: 'dept-eco', code: 'ECO', name: 'Economics', faculty: 'Arts' },
+];
+
+const DEFAULT_ROOMS: Room[] = [
+  {
+    id: 'rm-lh-101',
+    code: 'LH-101',
+    name: 'Main Lecture Hall 101',
+    type: 'Lecture Hall',
+    capacity: 70,
+    building: 'Academic Block A',
+    equipment: ['Projector', 'Smart Board'],
+    isOperational: true,
+  },
+  {
+    id: 'rm-lh-102',
+    code: 'LH-102',
+    name: 'Main Lecture Hall 102',
+    type: 'Lecture Hall',
+    capacity: 65,
+    building: 'Academic Block A',
+    equipment: ['Projector'],
+    isOperational: true,
+  },
+  {
+    id: 'rm-cs-lab1',
+    code: 'CS-LAB-1',
+    name: 'Computing Lab 1',
+    type: 'Computer Lab',
+    capacity: 45,
+    building: 'CS Block',
+    equipment: ['Workstations', 'Projector'],
+    isOperational: true,
+    departmentId: 'dept-cs',
+  },
+  {
+    id: 'rm-phy-lab1',
+    code: 'PHY-LAB-1',
+    name: 'Physics Lab 1',
+    type: 'Physics Lab',
+    capacity: 40,
+    building: 'Science Block',
+    equipment: ['Optics Bench', 'Oscilloscopes'],
+    isOperational: true,
+    departmentId: 'dept-phy',
+  },
+];
+
+const DEFAULT_PASSWORDS: Record<string, string> = {
+  'dept-cs': 'cs@1234',
+  'dept-phy': 'phy@1234',
+  'dept-eng': 'eng@1234',
+  'dept-eco': 'eco@1234',
+};
+
+interface StoredAdminUser {
+  id: string;
+  email: string;
+  fullName: string;
+  role: 'SUPER_ADMIN' | 'DEPARTMENT_ADMIN';
+  passwordHash: string;
+  assignedDepartmentIds: string[];
+  primaryDepartmentId?: string | null;
+  permissions: DepartmentAdminPermissions;
+  isActive: boolean;
+  lastLoginAt?: string | null;
+  createdAt?: string | null;
+  createdBy?: string | null;
+}
+
+interface StoredAdminSession {
+  token: string;
+  adminUserId?: string | null;
+  role: 'SUPER_ADMIN' | 'DEPARTMENT_ADMIN';
+  departmentId: string;
+  departmentName: string;
+  allowedDepartmentIds: string[];
+  email?: string | null;
+  fullName?: string | null;
+  isRegistrar: boolean;
+  createdAt: string;
+}
+
+interface StoredDepartmentRecord extends Department {
+  passwordHash: string;
+  createdAt: string;
+}
+
+interface StoredUniversitySettings {
+  universityName: string;
+  universityShortName: string;
+  universityTagline: string;
+  logoDataUrl: string;
+  brandPrimaryColor: string;
+  brandAccentColor: string;
+  academicTerm: string;
+  semestersCount: number;
+  stateVersion: number;
+  updatedAt: string;
+}
+
+interface CampusGridDatabase {
+  settings: StoredUniversitySettings;
+  departments: StoredDepartmentRecord[];
+  classes: AcademicClass[];
+  sections: ClassSection[];
+  teachers: Teacher[];
+  rooms: Room[];
+  subjects: Subject[];
+  timetable: TimetableEntry[];
+  absentRecords: AbsentRecord[];
+  adminUsers: StoredAdminUser[];
+  adminSessions: StoredAdminSession[];
+  auditLogs: AuditLogEntry[];
+  notificationLogs: NotificationLogEntry[];
+  teacherFeedback: TeacherFeedbackEntry[];
+}
+
+export function hashPasswordScrypt(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function hashLegacySha256(password: string): string {
+  return crypto.createHash('sha256').update(`campusgrid-salt:${password}`).digest('hex');
+}
+
+export function verifyPasswordHash(password: string, storedHash: string): boolean {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  try {
+    if (storedHash.startsWith('scrypt:')) {
+      const parts = storedHash.split(':');
+      if (parts.length !== 3) return false;
+      const [, salt, expectedHex] = parts;
+      const actualBuf = crypto.scryptSync(password, salt, 64);
+      const expectedBuf = Buffer.from(expectedHex, 'hex');
+      if (actualBuf.length !== expectedBuf.length) return false;
+      return crypto.timingSafeEqual(actualBuf, expectedBuf);
+    }
+    const legacyBuf = Buffer.from(hashLegacySha256(password), 'hex');
+    const storedBuf = Buffer.from(storedHash, 'hex');
+    if (legacyBuf.length !== storedBuf.length) return false;
+    return crypto.timingSafeEqual(legacyBuf, storedBuf);
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeTeacherShift(value: unknown): TeacherShift {
+  if (value === 'Morning' || value === 'Evening' || value === 'Both') return value;
+  return 'Both';
+}
+
+export function normalizeSubjectShift(value: unknown): ShiftType {
+  return value === 'Evening' ? 'Evening' : 'Morning';
+}
+
+function normalizePermissions(
+  input?: Partial<DepartmentAdminPermissions> | null
+): DepartmentAdminPermissions {
+  return {
+    manageTeachers: input?.manageTeachers ?? true,
+    manageSubjects: input?.manageSubjects ?? true,
+    manageRooms: input?.manageRooms ?? true,
+    generateTimetable: input?.generateTimetable ?? true,
+    rescheduleTimetable: input?.rescheduleTimetable ?? true,
+    manageSubstitutes: input?.manageSubstitutes ?? true,
+    viewReports: input?.viewReports ?? true,
+  };
+}
+
+function formatSemesterOrdinal(sem: number): string {
+  const mod100 = sem % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${sem}th`;
+  if (sem % 10 === 1) return `${sem}st`;
+  if (sem % 10 === 2) return `${sem}nd`;
+  if (sem % 10 === 3) return `${sem}rd`;
+  return `${sem}th`;
+}
+
+function normalizeSectionName(raw?: string | null): string {
+  const trimmed = (raw || 'A').trim();
+  if (!trimmed) return 'A';
+  if (/^[a-z]$/i.test(trimmed)) return trimmed.toUpperCase();
+  return trimmed;
+}
+
+function buildSeedDatabase(): CampusGridDatabase {
+  const now = new Date().toISOString();
+  const depts: StoredDepartmentRecord[] = DEFAULT_DEPARTMENTS.map((d) => ({
+    ...d,
+    passwordHash: hashPasswordScrypt(DEFAULT_PASSWORDS[d.id] || `${d.code.toLowerCase()}@1234`),
+    createdAt: now,
+  }));
+
+  const { timetable } = generateTimetable({
+    departments: DEFAULT_DEPARTMENTS,
+    semestersCount: SEMESTERS_COUNT,
+    teachers: [],
+    rooms: DEFAULT_ROOMS,
+    subjects: [],
+    seed: 202611,
+  });
+
+  const dbObj: CampusGridDatabase = {
+    settings: {
+      universityName: 'CampusGrid University',
+      universityShortName: 'CG',
+      universityTagline: 'University Academic Scheduling ERP',
+      logoDataUrl: '',
+      brandPrimaryColor: '#0F294A',
+      brandAccentColor: '#D97706',
+      academicTerm: 'Fall 2026',
+      semestersCount: SEMESTERS_COUNT,
+      stateVersion: 5,
+      updatedAt: now,
+    },
+    departments: depts,
+    classes: [],
+    sections: [],
+    teachers: [],
+    rooms: DEFAULT_ROOMS.map((r) => ({ ...r })),
+    subjects: [],
+    timetable,
+    absentRecords: [],
+    adminUsers: [],
+    adminSessions: [],
+    auditLogs: [],
+    notificationLogs: [],
+    teacherFeedback: [],
+  };
+
+  syncAdminAndCohortMigrations(dbObj);
+  return dbObj;
+}
+
+function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
+  let dirty = false;
+
+  if (!dbObj.settings) {
+    dbObj.settings = {
+      universityName: 'CampusGrid University',
+      universityShortName: 'CG',
+      universityTagline: 'University Academic Scheduling ERP',
+      logoDataUrl: '',
+      brandPrimaryColor: '#0F294A',
+      brandAccentColor: '#D97706',
+      academicTerm: 'Fall 2026',
+      semestersCount: SEMESTERS_COUNT,
+      stateVersion: 5,
+      updatedAt: new Date().toISOString(),
+    };
+    dirty = true;
+  }
+
+  if (!Array.isArray(dbObj.classes)) {
+    dbObj.classes = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.sections)) {
+    dbObj.sections = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.adminUsers)) {
+    dbObj.adminUsers = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.adminSessions)) {
+    dbObj.adminSessions = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.auditLogs)) {
+    dbObj.auditLogs = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.notificationLogs)) {
+    dbObj.notificationLogs = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.teacherFeedback)) {
+    dbObj.teacherFeedback = [];
+    dirty = true;
+  }
+
+  // 1. Sync Super Admin password if SUPER_ADMIN_PASSWORD env var is present
+  const envSuperPass = (process.env.SUPER_ADMIN_PASSWORD || '').trim();
+  if (envSuperPass) {
+    const existingSuper = dbObj.adminUsers.find((a) => a.role === 'SUPER_ADMIN');
+    if (!existingSuper) {
+      dbObj.adminUsers.push({
+        id: 'adm-super-chancellor',
+        email: 'superadmin@campusgrid.edu',
+        fullName: 'University Super Admin',
+        role: 'SUPER_ADMIN',
+        passwordHash: hashPasswordScrypt(envSuperPass),
+        assignedDepartmentIds: ['*'],
+        primaryDepartmentId: null,
+        permissions: DEFAULT_DEPARTMENT_ADMIN_PERMISSIONS,
+        isActive: true,
+        createdAt: new Date().toISOString(),
+        createdBy: 'system',
+      });
+      dirty = true;
+    } else if (!verifyPasswordHash(envSuperPass, existingSuper.passwordHash)) {
+      existingSuper.passwordHash = hashPasswordScrypt(envSuperPass);
+      existingSuper.isActive = true;
+      dirty = true;
+    }
+  }
+
+  // 2. Ensure every department has an adminUsers row
+  const usedEmails = new Set(dbObj.adminUsers.map((a) => a.email.toLowerCase()));
+  for (const dept of dbObj.departments) {
+    const alreadyMapped = dbObj.adminUsers.some(
+      (a) =>
+        a.role === 'DEPARTMENT_ADMIN' &&
+        (a.primaryDepartmentId === dept.id || a.assignedDepartmentIds.includes(dept.id))
+    );
+    if (alreadyMapped) continue;
+
+    let candidateEmail = `${dept.code.toLowerCase().replace(/[^a-z0-9]/g, '')}.admin@campusgrid.edu`;
+    if (usedEmails.has(candidateEmail)) {
+      candidateEmail = `${dept.id.toLowerCase()}.admin@campusgrid.edu`;
+    }
+    usedEmails.add(candidateEmail);
+
+    dbObj.adminUsers.push({
+      id: `adm-${dept.id}`,
+      email: candidateEmail,
+      fullName: `${dept.name} Admin`,
+      role: 'DEPARTMENT_ADMIN',
+      passwordHash:
+        dept.passwordHash ||
+        hashPasswordScrypt(DEFAULT_PASSWORDS[dept.id] || `${dept.code.toLowerCase()}@1234`),
+      assignedDepartmentIds: [dept.id],
+      primaryDepartmentId: dept.id,
+      permissions: DEFAULT_DEPARTMENT_ADMIN_PERMISSIONS,
+      isActive: true,
+      createdAt: new Date().toISOString(),
+      createdBy: 'migration',
+    });
+    dirty = true;
+  }
+
+  return dirty;
+}
+
+let loadedDb: CampusGridDatabase | null = null;
+let initPromise: Promise<CampusGridDatabase> | null = null;
+let writeQueue: Promise<void> = Promise.resolve();
+
+async function persistDatabase(dbObj: CampusGridDatabase): Promise<void> {
+  writeQueue = writeQueue.then(async () => {
+    await fs.promises.mkdir(DATA_DIR, { recursive: true });
+    await fs.promises.mkdir(BACKUPS_DIR, { recursive: true });
+    const serialized = JSON.stringify(dbObj, null, 2);
+    await fs.promises.writeFile(DB_TMP_PATH, serialized, 'utf8');
+    await fs.promises.rename(DB_TMP_PATH, DB_FILE_PATH);
+  });
+  await writeQueue;
+}
+
+async function getDb(): Promise<CampusGridDatabase> {
+  if (loadedDb) return loadedDb;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    await fs.promises.mkdir(DATA_DIR, { recursive: true });
+    await fs.promises.mkdir(BACKUPS_DIR, { recursive: true });
+
+    if (fs.existsSync(DB_FILE_PATH)) {
+      try {
+        const raw = await fs.promises.readFile(DB_FILE_PATH, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<CampusGridDatabase> & {
+          state?: AppState;
+          passwordHashes?: Record<string, string>;
+        };
+
+        if (parsed && Array.isArray(parsed.departments) && parsed.settings) {
+          const normalizedDb: CampusGridDatabase = {
+            settings: parsed.settings,
+            departments: parsed.departments as StoredDepartmentRecord[],
+            classes: Array.isArray(parsed.classes) ? parsed.classes : [],
+            sections: Array.isArray(parsed.sections) ? parsed.sections : [],
+            teachers: Array.isArray(parsed.teachers) ? parsed.teachers : [],
+            rooms: Array.isArray(parsed.rooms) ? parsed.rooms : [],
+            subjects: Array.isArray(parsed.subjects) ? parsed.subjects : [],
+            timetable: Array.isArray(parsed.timetable) ? parsed.timetable : [],
+            absentRecords: Array.isArray(parsed.absentRecords) ? parsed.absentRecords : [],
+            adminUsers: Array.isArray(parsed.adminUsers) ? parsed.adminUsers : [],
+            adminSessions: Array.isArray(parsed.adminSessions) ? parsed.adminSessions : [],
+            auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+            notificationLogs: Array.isArray(parsed.notificationLogs) ? parsed.notificationLogs : [],
+            teacherFeedback: Array.isArray(parsed.teacherFeedback) ? parsed.teacherFeedback : [],
+          };
+          const migrated = syncAdminAndCohortMigrations(normalizedDb);
+          loadedDb = normalizedDb;
+          if (migrated) {
+            await persistDatabase(loadedDb);
+          }
+          return loadedDb;
+        }
+
+        // Migrate legacy `{ state, passwordHashes }` JSON format if present
+        if (parsed?.state?.departments?.length) {
+          const now = new Date().toISOString();
+          const legacyDepts: StoredDepartmentRecord[] = parsed.state.departments.map((d) => ({
+            ...d,
+            passwordHash:
+              parsed.passwordHashes?.[d.id] ||
+              hashPasswordScrypt(DEFAULT_PASSWORDS[d.id] || `${d.code.toLowerCase()}@1234`),
+            createdAt: now,
+          }));
+          const migratedDb: CampusGridDatabase = {
+            settings: {
+              universityName: parsed.state.universityName || 'CampusGrid University',
+              universityShortName: parsed.state.universityShortName || 'CG',
+              universityTagline:
+                parsed.state.universityTagline || 'University Academic Scheduling ERP',
+              logoDataUrl: parsed.state.logoDataUrl || '',
+              brandPrimaryColor: parsed.state.brandPrimaryColor || '#0F294A',
+              brandAccentColor: parsed.state.brandAccentColor || '#D97706',
+              academicTerm: parsed.state.academicTerm || 'Fall 2026',
+              semestersCount: parsed.state.semestersCount || SEMESTERS_COUNT,
+              stateVersion: 5,
+              updatedAt: now,
+            },
+            departments: legacyDepts,
+            classes: Array.isArray(parsed.state.classes) ? parsed.state.classes : [],
+            sections: Array.isArray(parsed.state.sections) ? parsed.state.sections : [],
+            teachers: Array.isArray(parsed.state.teachers) ? parsed.state.teachers : [],
+            rooms: Array.isArray(parsed.state.rooms) ? parsed.state.rooms : [],
+            subjects: Array.isArray(parsed.state.subjects) ? parsed.state.subjects : [],
+            timetable: Array.isArray(parsed.state.timetable) ? parsed.state.timetable : [],
+            absentRecords: Array.isArray(parsed.state.absentRecords)
+              ? parsed.state.absentRecords
+              : [],
+            adminUsers: [],
+            adminSessions: [],
+            auditLogs: [],
+            notificationLogs: [],
+            teacherFeedback: [],
+          };
+          syncAdminAndCohortMigrations(migratedDb);
+          loadedDb = migratedDb;
+          await persistDatabase(loadedDb);
+          return loadedDb;
+        }
+      } catch (err) {
+        console.error('Could not parse existing JSON database, initializing fresh store:', err);
+      }
+    }
+
+    loadedDb = buildSeedDatabase();
+    await persistDatabase(loadedDb);
+    return loadedDb;
+  })();
+
+  try {
+    return await initPromise;
+  } finally {
+    initPromise = null;
+  }
+}
+
+function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; state: AppState } {
+  const mappedDepts: Department[] = dbObj.departments.map((d) => ({
+    id: d.id,
+    code: d.code,
+    name: d.name,
+    faculty: d.faculty === 'Arts' ? 'Arts' : 'Science',
+  }));
+
+  const mappedClasses: AcademicClass[] = [...dbObj.classes].sort(
+    (a, b) =>
+      a.departmentId.localeCompare(b.departmentId) ||
+      a.semester - b.semester ||
+      a.shift.localeCompare(b.shift) ||
+      a.name.localeCompare(b.name)
+  );
+
+  const mappedSections: ClassSection[] = [...dbObj.sections].sort(
+    (a, b) => a.classId.localeCompare(b.classId) || a.name.localeCompare(b.name)
+  );
+
+  const mappedTeachers: Teacher[] = [...dbObj.teachers]
+    .map((t) => ({
+      id: t.id,
+      employeeCode: t.employeeCode,
+      name: t.name,
+      email: t.email || undefined,
+      qualification: t.qualification || 'MS / MPhil',
+      departmentId: t.departmentId,
+      shift: normalizeTeacherShift(t.shift),
+      maxLecturesPerDay: t.maxLecturesPerDay,
+      maxLecturesPerWeek: t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12),
+      unavailableDays: Array.isArray(t.unavailableDays) ? t.unavailableDays : [],
+      unavailableSlots: Array.isArray(t.unavailableSlots) ? t.unavailableSlots : [],
+    }))
+    .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode));
+
+  const mappedRooms: Room[] = [...dbObj.rooms]
+    .map((r) => ({
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      type: (r.type as RoomType) || 'Lecture Hall',
+      capacity: r.capacity,
+      building: r.building,
+      departmentId: r.departmentId ?? null,
+      equipment: Array.isArray(r.equipment) ? r.equipment : [],
+      unavailableDays: Array.isArray(r.unavailableDays) ? r.unavailableDays : [],
+      isOperational: r.isOperational !== false,
+    }))
+    .sort((a, b) => a.code.localeCompare(b.code));
+
+  const mappedSubjects: Subject[] = [...dbObj.subjects]
+    .map((s) => ({
+      id: s.id,
+      code: s.code,
+      name: s.name,
+      departmentId: s.departmentId,
+      classId: s.classId || undefined,
+      sectionId: s.sectionId || undefined,
+      semester: s.semester,
+      section: s.section || 'A',
+      enrolledStudents: s.enrolledStudents,
+      shift: normalizeSubjectShift(s.shift),
+      subjectCategory: (s.subjectCategory as SubjectCategory) || 'Core',
+      isLab: Boolean(s.isLab),
+      labHoursPerWeek: s.isLab ? s.labHoursPerWeek : undefined,
+      preferredLabType:
+        s.preferredLabType === 'Physics Lab'
+          ? ('Physics Lab' as const)
+          : s.preferredLabType === 'Computer Lab'
+          ? ('Computer Lab' as const)
+          : undefined,
+      requiredEquipment: s.requiredEquipment || undefined,
+      lecturesPerWeek: s.lecturesPerWeek,
+      teacherId: s.teacherId || '',
+    }))
+    .sort((a, b) => a.code.localeCompare(b.code));
+
+  const mappedEntries: TimetableEntry[] = dbObj.timetable.map((e) => ({
+    id: e.id,
+    departmentId: e.departmentId,
+    classId: e.classId || undefined,
+    sectionId: e.sectionId || undefined,
+    semester: e.semester,
+    section: e.section || 'A',
+    shift: normalizeSubjectShift(e.shift),
+    day: e.day as DayOfWeek,
+    slotIndex: e.slotIndex,
+    subjectId: e.subjectId,
+    teacherId: e.teacherId || '',
+    roomId: e.roomId,
+    sessionType: e.sessionType,
+    isSubstitute: Boolean(e.isSubstitute),
+    originalTeacherId: e.originalTeacherId || undefined,
+  }));
+
+  const verification = verifyTimetable({
+    timetable: mappedEntries,
+    teachers: mappedTeachers,
+    rooms: mappedRooms,
+    subjects: mappedSubjects,
+  });
+
+  return {
+    version: dbObj.settings.stateVersion || 5,
+    state: {
+      universityName: dbObj.settings.universityName || 'CampusGrid University',
+      universityShortName: dbObj.settings.universityShortName || 'CG',
+      universityTagline: dbObj.settings.universityTagline || 'University Academic Scheduling ERP',
+      logoDataUrl: dbObj.settings.logoDataUrl || '',
+      brandPrimaryColor: dbObj.settings.brandPrimaryColor || '#0F294A',
+      brandAccentColor: dbObj.settings.brandAccentColor || '#D97706',
+      academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
+      semestersCount: dbObj.settings.semestersCount || 8,
+      departments: mappedDepts,
+      classes: mappedClasses,
+      sections: mappedSections,
+      teachers: mappedTeachers,
+      rooms: mappedRooms,
+      subjects: mappedSubjects,
+      timetable: mappedEntries,
+      verification,
+      absentRecords: [...dbObj.absentRecords],
+    },
+  };
+}
+
+function bumpVersion(dbObj: CampusGridDatabase) {
+  dbObj.settings.stateVersion = (dbObj.settings.stateVersion || 5) + 1;
+  dbObj.settings.updatedAt = new Date().toISOString();
+}
+
+function toAdminAccountSummary(user: StoredAdminUser): AdminAccountSummary {
+  return {
+    id: user.id,
+    email: user.email,
+    fullName: user.fullName,
+    role: user.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'DEPARTMENT_ADMIN',
+    assignedDepartmentIds: Array.isArray(user.assignedDepartmentIds)
+      ? user.assignedDepartmentIds
+      : [],
+    primaryDepartmentId: user.primaryDepartmentId ?? null,
+    permissions: normalizePermissions(user.permissions),
+    isActive: user.isActive,
+    lastLoginAt: user.lastLoginAt || null,
+    createdAt: user.createdAt || null,
+  };
+}
+
+export async function loadFullState(): Promise<{ version: number; state: AppState }> {
+  const dbObj = await getDb();
+  return buildPublicAppState(dbObj);
+}
+
+export async function findAdminSessionInDb(token: string) {
+  const dbObj = await getDb();
+  const sessionRow = dbObj.adminSessions.find((s) => s.token === token);
+  if (!sessionRow) return null;
+
+  if (sessionRow.adminUserId) {
+    const adminRow = dbObj.adminUsers.find((a) => a.id === sessionRow.adminUserId);
+    if (!adminRow || !adminRow.isActive) {
+      dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.token !== token);
+      await persistDatabase(dbObj);
+      return null;
+    }
+
+    const isSuper = adminRow.role === 'SUPER_ADMIN';
+    const allowed = isSuper
+      ? ['*']
+      : Array.isArray(adminRow.assignedDepartmentIds) && adminRow.assignedDepartmentIds.length > 0
+      ? adminRow.assignedDepartmentIds
+      : [sessionRow.departmentId];
+
+    const primaryDept = isSuper
+      ? 'all'
+      : adminRow.primaryDepartmentId && allowed.includes(adminRow.primaryDepartmentId)
+      ? adminRow.primaryDepartmentId
+      : allowed[0];
+
+    return {
+      token: sessionRow.token,
+      adminUserId: adminRow.id,
+      rbacRole: (isSuper ? 'SUPER_ADMIN' : 'DEPARTMENT_ADMIN') as
+        | 'SUPER_ADMIN'
+        | 'DEPARTMENT_ADMIN',
+      fullName: adminRow.fullName,
+      departmentId: primaryDept,
+      departmentName: sessionRow.departmentName,
+      allowedDepartmentIds: allowed,
+      permissions: isSuper
+        ? DEFAULT_DEPARTMENT_ADMIN_PERMISSIONS
+        : normalizePermissions(adminRow.permissions),
+      isRegistrar: isSuper,
+      email: adminRow.email,
+    };
+  }
+
+  const isSuper = sessionRow.isRegistrar || sessionRow.role === 'SUPER_ADMIN';
+  return {
+    token: sessionRow.token,
+    adminUserId: isSuper ? 'adm-super-chancellor' : `adm-${sessionRow.departmentId}`,
+    rbacRole: (isSuper ? 'SUPER_ADMIN' : 'DEPARTMENT_ADMIN') as
+      | 'SUPER_ADMIN'
+      | 'DEPARTMENT_ADMIN',
+    fullName: sessionRow.fullName || sessionRow.departmentName,
+    departmentId: sessionRow.departmentId,
+    departmentName: sessionRow.departmentName,
+    allowedDepartmentIds: isSuper
+      ? ['*']
+      : Array.isArray(sessionRow.allowedDepartmentIds) && sessionRow.allowedDepartmentIds.length > 0
+      ? sessionRow.allowedDepartmentIds
+      : [sessionRow.departmentId],
+    permissions: DEFAULT_DEPARTMENT_ADMIN_PERMISSIONS,
+    isRegistrar: isSuper,
+    email: sessionRow.email || undefined,
+  };
+}
+
+export async function recordAuditLogInDb(entry: {
+  actorId: string;
+  actorName: string;
+  actorEmail?: string | null;
+  actorRole: 'SUPER_ADMIN' | 'DEPARTMENT_ADMIN';
+  action: string;
+  targetType: string;
+  targetId?: string | null;
+  departmentId?: string | null;
+  details: string;
+}): Promise<void> {
+  try {
+    const dbObj = await getDb();
+    dbObj.auditLogs.unshift({
+      id: `log-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      actorId: entry.actorId,
+      actorName: entry.actorName,
+      actorEmail: entry.actorEmail || null,
+      actorRole: entry.actorRole,
+      action: entry.action,
+      targetType: entry.targetType,
+      targetId: entry.targetId || null,
+      departmentId: entry.departmentId || null,
+      details: entry.details,
+      createdAt: new Date().toISOString(),
+    });
+    if (dbObj.auditLogs.length > 1000) {
+      dbObj.auditLogs = dbObj.auditLogs.slice(0, 1000);
+    }
+    await persistDatabase(dbObj);
+  } catch (err) {
+    console.error('Audit log insert failed:', err);
+  }
+}
+
+export async function queryAuditLogsInDb(options?: {
+  departmentIds?: string[];
+  actorId?: string;
+  limit?: number;
+}): Promise<AuditLogEntry[]> {
+  const dbObj = await getDb();
+  const limit = Math.min(250, options?.limit || 150);
+  return dbObj.auditLogs
+    .filter((row) => {
+      if (options?.actorId && row.actorId !== options.actorId) return false;
+      if (options?.departmentIds && options.departmentIds.length > 0) {
+        return Boolean(row.departmentId && options.departmentIds.includes(row.departmentId));
+      }
+      return true;
+    })
+    .slice(0, limit);
+}
+
+export async function getSuperAdminStatusInDb(): Promise<{ configured: boolean }> {
+  const dbObj = await getDb();
+  if ((process.env.SUPER_ADMIN_PASSWORD || '').trim()) {
+    return { configured: true };
+  }
+  return {
+    configured: dbObj.adminUsers.some((a) => a.role === 'SUPER_ADMIN'),
+  };
+}
+
+export async function bootstrapSuperAdminInDb(payload: {
+  fullName: string;
+  email: string;
+  password: string;
+}) {
+  const dbObj = await getDb();
+  if ((process.env.SUPER_ADMIN_PASSWORD || '').trim()) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: 'Super Admin password is already managed by server configuration.',
+    };
+  }
+
+  if (dbObj.adminUsers.some((a) => a.role === 'SUPER_ADMIN')) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: 'Super Admin account is already claimed. Please sign in.',
+    };
+  }
+
+  const normalizedEmail = payload.email.trim().toLowerCase();
+  if (dbObj.adminUsers.some((a) => a.email.toLowerCase() === normalizedEmail)) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: 'That email is already assigned to another administrator account.',
+    };
+  }
+
+  const adminId = 'adm-super-chancellor';
+  const now = new Date().toISOString();
+  dbObj.adminUsers.push({
+    id: adminId,
+    email: normalizedEmail,
+    fullName: payload.fullName.trim(),
+    role: 'SUPER_ADMIN',
+    passwordHash: hashPasswordScrypt(payload.password),
+    assignedDepartmentIds: ['*'],
+    primaryDepartmentId: null,
+    permissions: DEFAULT_DEPARTMENT_ADMIN_PERMISSIONS,
+    isActive: true,
+    lastLoginAt: now,
+    createdAt: now,
+    createdBy: 'bootstrap',
+  });
+
+  const token = crypto.randomBytes(24).toString('hex');
+  dbObj.adminSessions.push({
+    token,
+    adminUserId: adminId,
+    role: 'SUPER_ADMIN',
+    departmentId: 'all',
+    departmentName: 'University Super Admin',
+    allowedDepartmentIds: ['*'],
+    email: normalizedEmail,
+    fullName: payload.fullName.trim(),
+    isRegistrar: true,
+    createdAt: now,
+  });
+
+  await persistDatabase(dbObj);
+  await recordAuditLogInDb({
+    actorId: adminId,
+    actorName: payload.fullName.trim(),
+    actorEmail: normalizedEmail,
+    actorRole: 'SUPER_ADMIN',
+    action: 'BOOTSTRAP_SUPER_ADMIN',
+    targetType: 'admin',
+    targetId: adminId,
+    details: `Initialized central Super Admin account (${normalizedEmail}).`,
+  });
+
+  return {
+    ok: true as const,
+    token,
+    adminUserId: adminId,
+    rbacRole: 'SUPER_ADMIN' as const,
+    fullName: payload.fullName.trim(),
+    email: normalizedEmail,
+    departmentId: 'all',
+    departmentName: 'University Super Admin',
+    allowedDepartmentIds: ['*'],
+    permissions: DEFAULT_DEPARTMENT_ADMIN_PERMISSIONS,
+    isRegistrar: true,
+  };
+}
+
+export async function loginAdminInDb(payload: {
+  email?: string;
+  departmentId?: string;
+  password: string;
+}) {
+  const dbObj = await getDb();
+  const deptNameMap = new Map(dbObj.departments.map((d) => [d.id, d.name]));
+  const now = new Date().toISOString();
+
+  if (payload.email?.trim()) {
+    const normalizedEmail = payload.email.trim().toLowerCase();
+    const user = dbObj.adminUsers.find((a) => a.email.toLowerCase() === normalizedEmail);
+    if (!user) {
+      return { ok: false as const, status: 401, error: 'Invalid administrator email or password.' };
+    }
+    if (!user.isActive) {
+      return {
+        ok: false as const,
+        status: 403,
+        error: 'This administrator account has been deactivated by the Super Admin.',
+      };
+    }
+    if (!verifyPasswordHash(payload.password, user.passwordHash)) {
+      return { ok: false as const, status: 401, error: 'Invalid administrator email or password.' };
+    }
+
+    if (!user.passwordHash.startsWith('scrypt:')) {
+      user.passwordHash = hashPasswordScrypt(payload.password);
+    }
+    user.lastLoginAt = now;
+
+    const isSuper = user.role === 'SUPER_ADMIN';
+    const allowedDepts = isSuper
+      ? ['*']
+      : (user.assignedDepartmentIds || []).filter((id) => deptNameMap.has(id));
+    if (!isSuper && allowedDepts.length === 0) {
+      return {
+        ok: false as const,
+        status: 403,
+        error: 'No active departments are assigned to this administrator account.',
+      };
+    }
+
+    const primaryDeptId = isSuper
+      ? 'all'
+      : user.primaryDepartmentId && allowedDepts.includes(user.primaryDepartmentId)
+      ? user.primaryDepartmentId
+      : allowedDepts[0];
+    const departmentName = isSuper
+      ? 'University Super Admin'
+      : allowedDepts.map((id) => deptNameMap.get(id) || id).join(', ');
+    const permissions = normalizePermissions(user.permissions);
+
+    const token = crypto.randomBytes(24).toString('hex');
+    dbObj.adminSessions.push({
+      token,
+      adminUserId: user.id,
+      role: isSuper ? 'SUPER_ADMIN' : 'DEPARTMENT_ADMIN',
+      departmentId: primaryDeptId,
+      departmentName,
+      allowedDepartmentIds: allowedDepts,
+      email: user.email,
+      fullName: user.fullName,
+      isRegistrar: isSuper,
+      createdAt: now,
+    });
+
+    await persistDatabase(dbObj);
+    await recordAuditLogInDb({
+      actorId: user.id,
+      actorName: user.fullName,
+      actorEmail: user.email,
+      actorRole: isSuper ? 'SUPER_ADMIN' : 'DEPARTMENT_ADMIN',
+      action: 'ADMIN_LOGIN',
+      targetType: 'auth',
+      targetId: user.id,
+      departmentId: isSuper ? null : primaryDeptId,
+      details: `${user.fullName} signed in (${isSuper ? 'Super Admin' : departmentName}).`,
+    });
+
+    return {
+      ok: true as const,
+      token,
+      adminUserId: user.id,
+      rbacRole: (isSuper ? 'SUPER_ADMIN' : 'DEPARTMENT_ADMIN') as
+        | 'SUPER_ADMIN'
+        | 'DEPARTMENT_ADMIN',
+      fullName: user.fullName,
+      email: user.email,
+      departmentId: primaryDeptId,
+      departmentName,
+      allowedDepartmentIds: allowedDepts,
+      permissions,
+      isRegistrar: isSuper,
+    };
+  }
+
+  const departmentId = payload.departmentId?.trim() || '';
+  if (!departmentId) {
+    return { ok: false as const, status: 400, error: 'Email or department selection is required.' };
+  }
+
+  const dept = dbObj.departments.find((d) => d.id === departmentId);
+  if (!dept) {
+    return { ok: false as const, status: 404, error: 'Department not found.' };
+  }
+
+  const allDeptAdmins = dbObj.adminUsers.filter(
+    (a) =>
+      a.role === 'DEPARTMENT_ADMIN' &&
+      (a.primaryDepartmentId === dept.id || a.assignedDepartmentIds.includes(dept.id))
+  );
+
+  const activeMatchingAdmin = allDeptAdmins.find(
+    (a) => a.isActive && verifyPasswordHash(payload.password, a.passwordHash)
+  );
+
+  if (!activeMatchingAdmin) {
+    const inactiveMatch = allDeptAdmins.find(
+      (a) => !a.isActive && verifyPasswordHash(payload.password, a.passwordHash)
+    );
+    if (inactiveMatch) {
+      return {
+        ok: false as const,
+        status: 403,
+        error: 'This department administrator account is currently deactivated.',
+      };
+    }
+    return {
+      ok: false as const,
+      status: 401,
+      error: 'Invalid password for this department admin.',
+    };
+  }
+
+  if (!activeMatchingAdmin.passwordHash.startsWith('scrypt:')) {
+    activeMatchingAdmin.passwordHash = hashPasswordScrypt(payload.password);
+  }
+  activeMatchingAdmin.lastLoginAt = now;
+
+  const allowedDepts = (activeMatchingAdmin.assignedDepartmentIds || [dept.id]).filter((id) =>
+    deptNameMap.has(id)
+  );
+  const effectiveAllowed = allowedDepts.includes(dept.id) ? allowedDepts : [dept.id];
+  const permissions = normalizePermissions(activeMatchingAdmin.permissions);
+
+  const token = crypto.randomBytes(24).toString('hex');
+  dbObj.adminSessions.push({
+    token,
+    adminUserId: activeMatchingAdmin.id,
+    role: 'DEPARTMENT_ADMIN',
+    departmentId: dept.id,
+    departmentName: dept.name,
+    allowedDepartmentIds: effectiveAllowed,
+    email: activeMatchingAdmin.email,
+    fullName: activeMatchingAdmin.fullName,
+    isRegistrar: false,
+    createdAt: now,
+  });
+
+  await persistDatabase(dbObj);
+  await recordAuditLogInDb({
+    actorId: activeMatchingAdmin.id,
+    actorName: activeMatchingAdmin.fullName,
+    actorEmail: activeMatchingAdmin.email,
+    actorRole: 'DEPARTMENT_ADMIN',
+    action: 'ADMIN_LOGIN',
+    targetType: 'auth',
+    targetId: activeMatchingAdmin.id,
+    departmentId: dept.id,
+    details: `${activeMatchingAdmin.fullName} signed in for ${dept.name}.`,
+  });
+
+  return {
+    ok: true as const,
+    token,
+    adminUserId: activeMatchingAdmin.id,
+    rbacRole: 'DEPARTMENT_ADMIN' as const,
+    fullName: activeMatchingAdmin.fullName,
+    email: activeMatchingAdmin.email,
+    departmentId: dept.id,
+    departmentName: dept.name,
+    allowedDepartmentIds: effectiveAllowed,
+    permissions,
+    isRegistrar: false,
+  };
+}
+
+export async function listAdminUsersInDb(): Promise<AdminAccountSummary[]> {
+  const dbObj = await getDb();
+  return [...dbObj.adminUsers]
+    .sort((a, b) => a.role.localeCompare(b.role) || a.fullName.localeCompare(b.fullName))
+    .map(toAdminAccountSummary);
+}
+
+export async function createDepartmentAdminUserInDb(payload: {
+  fullName: string;
+  email: string;
+  password: string;
+  assignedDepartmentIds: string[];
+  permissions?: Partial<DepartmentAdminPermissions>;
+  createdBy: string;
+}) {
+  const dbObj = await getDb();
+  const normalizedEmail = payload.email.trim().toLowerCase();
+  if (dbObj.adminUsers.some((a) => a.email.toLowerCase() === normalizedEmail)) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: 'An administrator account with this email already exists.',
+    };
+  }
+
+  const validDeptSet = new Set(dbObj.departments.map((d) => d.id));
+  const cleanedDepts = Array.from(
+    new Set(payload.assignedDepartmentIds.filter((id) => validDeptSet.has(id)))
+  );
+  if (cleanedDepts.length === 0) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: 'Assign at least one valid department to the administrator.',
+    };
+  }
+
+  const newUser: StoredAdminUser = {
+    id: `adm-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    email: normalizedEmail,
+    fullName: payload.fullName.trim(),
+    role: 'DEPARTMENT_ADMIN',
+    passwordHash: hashPasswordScrypt(payload.password),
+    assignedDepartmentIds: cleanedDepts,
+    primaryDepartmentId: cleanedDepts[0],
+    permissions: normalizePermissions(payload.permissions),
+    isActive: true,
+    createdAt: new Date().toISOString(),
+    createdBy: payload.createdBy,
+  };
+
+  dbObj.adminUsers.push(newUser);
+  await persistDatabase(dbObj);
+
+  return {
+    ok: true as const,
+    adminUser: toAdminAccountSummary(newUser),
+  };
+}
+
+export async function updateDepartmentAdminUserInDb(
+  id: string,
+  payload: {
+    fullName?: string;
+    email?: string;
+    assignedDepartmentIds?: string[];
+    permissions?: Partial<DepartmentAdminPermissions>;
+    isActive?: boolean;
+  }
+) {
+  const dbObj = await getDb();
+  const existing = dbObj.adminUsers.find((a) => a.id === id);
+  if (!existing) {
+    return { ok: false as const, status: 404, error: 'Administrator account not found.' };
+  }
+
+  if (existing.role === 'SUPER_ADMIN' && payload.isActive === false) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: 'The central Super Admin account cannot be deactivated.',
+    };
+  }
+
+  if (payload.email && payload.email.trim().toLowerCase() !== existing.email.toLowerCase()) {
+    const candidate = payload.email.trim().toLowerCase();
+    if (dbObj.adminUsers.some((a) => a.id !== id && a.email.toLowerCase() === candidate)) {
+      return {
+        ok: false as const,
+        status: 409,
+        error: 'Another administrator already uses this email.',
+      };
+    }
+    existing.email = candidate;
+  }
+
+  if (existing.role !== 'SUPER_ADMIN' && Array.isArray(payload.assignedDepartmentIds)) {
+    const validSet = new Set(dbObj.departments.map((d) => d.id));
+    const cleaned = Array.from(
+      new Set(payload.assignedDepartmentIds.filter((dId) => validSet.has(dId)))
+    );
+    if (cleaned.length === 0) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: 'Department Admin must remain assigned to at least one department.',
+      };
+    }
+    existing.assignedDepartmentIds = cleaned;
+    existing.primaryDepartmentId = cleaned.includes(existing.primaryDepartmentId || '')
+      ? existing.primaryDepartmentId
+      : cleaned[0];
+  }
+
+  if (payload.permissions) {
+    existing.permissions = normalizePermissions({ ...existing.permissions, ...payload.permissions });
+  }
+  if (typeof payload.isActive === 'boolean') {
+    existing.isActive = payload.isActive;
+  }
+  if (payload.fullName?.trim()) {
+    existing.fullName = payload.fullName.trim();
+  }
+
+  if (!existing.isActive) {
+    dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.adminUserId !== id);
+  } else if (existing.role !== 'SUPER_ADMIN') {
+    for (const s of dbObj.adminSessions) {
+      if (s.adminUserId === id) {
+        s.allowedDepartmentIds = existing.assignedDepartmentIds;
+        s.departmentId = existing.primaryDepartmentId || existing.assignedDepartmentIds[0] || s.departmentId;
+        s.fullName = existing.fullName;
+        s.email = existing.email;
+      }
+    }
+  }
+
+  await persistDatabase(dbObj);
+  return {
+    ok: true as const,
+    adminUser: toAdminAccountSummary(existing),
+  };
+}
+
+export async function resetAdminUserPasswordInDb(id: string, newPassword: string) {
+  const dbObj = await getDb();
+  const target = dbObj.adminUsers.find((a) => a.id === id);
+  if (!target) {
+    return { ok: false as const, status: 404, error: 'Administrator account not found.' };
+  }
+
+  const newHash = hashPasswordScrypt(newPassword);
+  target.passwordHash = newHash;
+
+  if (target.primaryDepartmentId && target.id === `adm-${target.primaryDepartmentId}`) {
+    const dept = dbObj.departments.find((d) => d.id === target.primaryDepartmentId);
+    if (dept) dept.passwordHash = newHash;
+  }
+
+  await persistDatabase(dbObj);
+  return { ok: true as const, adminUser: toAdminAccountSummary(target) };
+}
+
+export async function logoutSessionInDb(token: string) {
+  const dbObj = await getDb();
+  dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.token !== token);
+  await persistDatabase(dbObj);
+}
+
+export async function changeDepartmentPasswordInDb(
+  departmentId: string,
+  currentPassword: string,
+  newPassword: string,
+  bypassCurrentCheck = false,
+  adminUserId?: string
+) {
+  const dbObj = await getDb();
+
+  if (adminUserId) {
+    const user = dbObj.adminUsers.find((a) => a.id === adminUserId);
+    if (!user) {
+      return { ok: false as const, status: 404, error: 'Administrator account not found.' };
+    }
+    if (!bypassCurrentCheck && !verifyPasswordHash(currentPassword, user.passwordHash)) {
+      return { ok: false as const, status: 401, error: 'Current password is incorrect.' };
+    }
+    const nextHash = hashPasswordScrypt(newPassword);
+    user.passwordHash = nextHash;
+    if (user.primaryDepartmentId && user.id === `adm-${user.primaryDepartmentId}`) {
+      const dept = dbObj.departments.find((d) => d.id === user.primaryDepartmentId);
+      if (dept) dept.passwordHash = nextHash;
+    }
+    await persistDatabase(dbObj);
+    return { ok: true as const };
+  }
+
+  const dept = dbObj.departments.find((d) => d.id === departmentId);
+  if (!dept) {
+    return { ok: false as const, status: 404, error: 'Department not found.' };
+  }
+  if (!bypassCurrentCheck && !verifyPasswordHash(currentPassword, dept.passwordHash)) {
+    return { ok: false as const, status: 401, error: 'Current password is incorrect.' };
+  }
+
+  const nextHash = hashPasswordScrypt(newPassword);
+  dept.passwordHash = nextHash;
+  const legacyAdmin = dbObj.adminUsers.find((a) => a.id === `adm-${departmentId}`);
+  if (legacyAdmin) {
+    legacyAdmin.passwordHash = nextHash;
+  }
+
+  await persistDatabase(dbObj);
+  return { ok: true as const };
+}
+
+export async function updateUniversitySettingsInDb(payload: {
+  universityName: string;
+  universityShortName: string;
+  universityTagline: string;
+  logoDataUrl: string;
+  brandPrimaryColor: string;
+  brandAccentColor: string;
+  academicTerm: string;
+  semestersCount: number;
+}) {
+  const dbObj = await getDb();
+  dbObj.settings = {
+    ...dbObj.settings,
+    universityName: payload.universityName,
+    universityShortName: payload.universityShortName,
+    universityTagline: payload.universityTagline,
+    logoDataUrl: payload.logoDataUrl,
+    brandPrimaryColor: payload.brandPrimaryColor,
+    brandAccentColor: payload.brandAccentColor,
+    academicTerm: payload.academicTerm,
+    semestersCount: payload.semestersCount,
+  };
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function createDepartmentInDb(payload: {
+  code: string;
+  name: string;
+  faculty: 'Science' | 'Arts';
+  adminPassword: string;
+}) {
+  const dbObj = await getDb();
+  const duplicate = dbObj.departments.some(
+    (d) =>
+      d.code.toUpperCase() === payload.code ||
+      d.name.trim().toLowerCase() === payload.name.toLowerCase()
+  );
+  if (duplicate) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: 'A department with this name or code already exists.',
+    };
+  }
+
+  const baseId = `dept-${payload.code.toLowerCase()}`;
+  const deptId = dbObj.departments.some((d) => d.id === baseId)
+    ? `${baseId}-${Date.now().toString().slice(-4)}`
+    : baseId;
+
+  const newDept: Department = {
+    id: deptId,
+    code: payload.code,
+    name: payload.name,
+    faculty: payload.faculty,
+  };
+
+  const deptHash = hashPasswordScrypt(payload.adminPassword);
+  const now = new Date().toISOString();
+  dbObj.departments.push({
+    ...newDept,
+    passwordHash: deptHash,
+    createdAt: now,
+  });
+
+  if (!dbObj.adminUsers.some((a) => a.id === `adm-${deptId}`)) {
+    dbObj.adminUsers.push({
+      id: `adm-${deptId}`,
+      email: `${payload.code.toLowerCase()}.admin@campusgrid.edu`,
+      fullName: `${payload.name} Admin`,
+      role: 'DEPARTMENT_ADMIN',
+      passwordHash: deptHash,
+      assignedDepartmentIds: [deptId],
+      primaryDepartmentId: deptId,
+      permissions: DEFAULT_DEPARTMENT_ADMIN_PERMISSIONS,
+      isActive: true,
+      createdAt: now,
+      createdBy: 'system',
+    });
+  }
+
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, department: newDept, ...buildPublicAppState(dbObj) };
+}
+
+export async function updateDepartmentInDb(
+  id: string,
+  payload: { name: string; faculty: 'Science' | 'Arts' }
+) {
+  const dbObj = await getDb();
+  const target = dbObj.departments.find((d) => d.id === id);
+  if (!target) {
+    return { ok: false as const, status: 404, error: 'Department not found.' };
+  }
+  const duplicateName = dbObj.departments.some(
+    (d) => d.id !== id && d.name.trim().toLowerCase() === payload.name.toLowerCase()
+  );
+  if (duplicateName) {
+    return { ok: false as const, status: 409, error: 'Another department already uses this name.' };
+  }
+
+  target.name = payload.name;
+  target.faculty = payload.faculty;
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, ...buildPublicAppState(dbObj) };
+}
+
+export async function deleteDepartmentInDb(id: string, activeDeptId: string) {
+  const dbObj = await getDb();
+  const target = dbObj.departments.find((d) => d.id === id);
+  if (!target) {
+    return { ok: false as const, status: 404, error: 'Department not found.' };
+  }
+  if (dbObj.departments.length <= 1) {
+    return { ok: false as const, status: 400, error: 'At least one department must remain active.' };
+  }
+  if (activeDeptId === id) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: 'You cannot delete the department you are currently signed into.',
+    };
+  }
+  const hasLinked =
+    dbObj.teachers.some((t) => t.departmentId === id) ||
+    dbObj.subjects.some((s) => s.departmentId === id);
+  if (hasLinked) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: `Remove or reassign teachers and subjects in ${target.name} before deleting this department.`,
+    };
+  }
+
+  dbObj.departments = dbObj.departments.filter((d) => d.id !== id);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, ...buildPublicAppState(dbObj) };
+}
+
+export async function createClassInDb(payload: {
+  departmentId: string;
+  name: string;
+  program: string;
+  semester: number;
+  shift: ShiftType;
+  initialSections?: string[];
+}) {
+  const dbObj = await getDb();
+  const dept = dbObj.departments.find((d) => d.id === payload.departmentId);
+  if (!dept) {
+    return { ok: false as const, status: 404, error: 'Department not found.' };
+  }
+
+  const dup = dbObj.classes.some(
+    (c) =>
+      c.departmentId === payload.departmentId &&
+      c.name.trim().toLowerCase() === payload.name.trim().toLowerCase() &&
+      normalizeSubjectShift(c.shift) === payload.shift
+  );
+  if (dup) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: `A class named "${payload.name}" in ${payload.shift} shift already exists in ${dept.name}.`,
+    };
+  }
+
+  const now = new Date().toISOString();
+  const classId = `cls-${payload.departmentId}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const newClass: AcademicClass = {
+    id: classId,
+    departmentId: payload.departmentId,
+    name: payload.name.trim(),
+    program: payload.program.trim() || `BS ${dept.code}`,
+    semester: Math.max(1, Math.min(12, payload.semester)),
+    shift: payload.shift,
+    createdAt: now,
+  };
+
+  const sectionNames = Array.from(
+    new Set(
+      (payload.initialSections && payload.initialSections.length > 0
+        ? payload.initialSections
+        : ['A']
+      )
+        .map((n) => normalizeSectionName(n))
+        .filter(Boolean)
+    )
+  );
+
+  dbObj.classes.push(newClass);
+  sectionNames.forEach((secName, idx) => {
+    dbObj.sections.push({
+      id: `sec-${classId}-${idx + 1}-${crypto.randomBytes(2).toString('hex')}`,
+      classId,
+      departmentId: payload.departmentId,
+      name: secName,
+      enrolledStudents: 45,
+      students: [],
+      createdAt: now,
+    });
+  });
+
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, academicClass: newClass, ...buildPublicAppState(dbObj) };
+}
+
+export async function updateClassInDb(
+  id: string,
+  payload: { name: string; program: string; semester: number; shift: ShiftType }
+) {
+  const dbObj = await getDb();
+  const existing = dbObj.classes.find((c) => c.id === id);
+  if (!existing) {
+    return { ok: false as const, status: 404, error: 'Class not found.' };
+  }
+
+  const dup = dbObj.classes.some(
+    (c) =>
+      c.departmentId === existing.departmentId &&
+      c.id !== id &&
+      c.name.trim().toLowerCase() === payload.name.trim().toLowerCase() &&
+      normalizeSubjectShift(c.shift) === payload.shift
+  );
+  if (dup) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: `Another class in this department already uses "${payload.name}" (${payload.shift}).`,
+    };
+  }
+
+  const nextSem = Math.max(1, Math.min(12, payload.semester));
+  existing.name = payload.name.trim();
+  existing.program = payload.program.trim() || existing.program;
+  existing.semester = nextSem;
+  existing.shift = payload.shift;
+
+  for (const s of dbObj.subjects) {
+    if (s.classId === id) {
+      s.semester = nextSem;
+      s.shift = payload.shift;
+    }
+  }
+  for (const e of dbObj.timetable) {
+    if (e.classId === id) {
+      e.semester = nextSem;
+      e.shift = payload.shift;
+    }
+  }
+
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, ...buildPublicAppState(dbObj) };
+}
+
+export async function deleteClassInDb(id: string) {
+  const dbObj = await getDb();
+  if (!dbObj.classes.some((c) => c.id === id)) {
+    return { ok: false as const, status: 404, error: 'Class not found.' };
+  }
+
+  dbObj.timetable = dbObj.timetable.filter((e) => e.classId !== id);
+  dbObj.subjects = dbObj.subjects.filter((s) => s.classId !== id);
+  dbObj.sections = dbObj.sections.filter((sec) => sec.classId !== id);
+  dbObj.classes = dbObj.classes.filter((c) => c.id !== id);
+
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, ...buildPublicAppState(dbObj) };
+}
+
+export async function createSectionInDb(payload: {
+  classId: string;
+  name: string;
+  enrolledStudents?: number;
+  students?: SectionStudent[];
+}) {
+  const dbObj = await getDb();
+  const parentClass = dbObj.classes.find((c) => c.id === payload.classId);
+  if (!parentClass) {
+    return { ok: false as const, status: 404, error: 'Parent class not found.' };
+  }
+
+  const cleanName = normalizeSectionName(payload.name);
+  if (
+    dbObj.sections.some(
+      (s) => s.classId === payload.classId && s.name.trim().toLowerCase() === cleanName.toLowerCase()
+    )
+  ) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: `Section "${cleanName}" already exists in ${parentClass.name}.`,
+    };
+  }
+
+  const cleanStudents = Array.isArray(payload.students) ? payload.students : [];
+  const enrolled = Math.max(
+    5,
+    Math.min(250, payload.enrolledStudents ?? (cleanStudents.length > 0 ? cleanStudents.length : 45))
+  );
+  const newSection: ClassSection = {
+    id: `sec-${parentClass.id}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    classId: parentClass.id,
+    departmentId: parentClass.departmentId,
+    name: cleanName,
+    enrolledStudents: enrolled,
+    students: cleanStudents,
+    createdAt: new Date().toISOString(),
+  };
+
+  dbObj.sections.push(newSection);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, section: newSection, ...buildPublicAppState(dbObj) };
+}
+
+export async function updateSectionInDb(
+  id: string,
+  payload: { name?: string; enrolledStudents?: number; students?: SectionStudent[] }
+) {
+  const dbObj = await getDb();
+  const existing = dbObj.sections.find((s) => s.id === id);
+  if (!existing) {
+    return { ok: false as const, status: 404, error: 'Section not found.' };
+  }
+
+  const nextName = payload.name !== undefined ? normalizeSectionName(payload.name) : existing.name;
+  if (
+    dbObj.sections.some(
+      (s) =>
+        s.classId === existing.classId &&
+        s.id !== id &&
+        s.name.trim().toLowerCase() === nextName.toLowerCase()
+    )
+  ) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: `Section "${nextName}" already exists in this class.`,
+    };
+  }
+
+  const nextStudents = Array.isArray(payload.students)
+    ? payload.students
+    : Array.isArray(existing.students)
+    ? existing.students
+    : [];
+  const nextEnrolled =
+    payload.enrolledStudents !== undefined
+      ? Math.max(5, Math.min(250, Number(payload.enrolledStudents) || existing.enrolledStudents))
+      : existing.enrolledStudents;
+
+  existing.name = nextName;
+  existing.enrolledStudents = nextEnrolled;
+  existing.students = nextStudents;
+
+  for (const s of dbObj.subjects) {
+    if (s.sectionId === id) {
+      s.section = nextName;
+      if (payload.enrolledStudents !== undefined) {
+        s.enrolledStudents = nextEnrolled;
+      }
+    }
+  }
+  for (const e of dbObj.timetable) {
+    if (e.sectionId === id) {
+      e.section = nextName;
+    }
+  }
+
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, ...buildPublicAppState(dbObj) };
+}
+
+export async function deleteSectionInDb(id: string) {
+  const dbObj = await getDb();
+  if (!dbObj.sections.some((s) => s.id === id)) {
+    return { ok: false as const, status: 404, error: 'Section not found.' };
+  }
+
+  dbObj.timetable = dbObj.timetable.filter((e) => e.sectionId !== id);
+  dbObj.subjects = dbObj.subjects.filter((s) => s.sectionId !== id);
+  dbObj.sections = dbObj.sections.filter((s) => s.id !== id);
+
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, ...buildPublicAppState(dbObj) };
+}
+
+function resolveSubjectClassSectionLink(
+  dbObj: CampusGridDatabase,
+  input: {
+    departmentId: string;
+    semester: number;
+    shift: ShiftType;
+    section?: string;
+    enrolledStudents?: number;
+    classId?: string;
+    sectionId?: string;
+  }
+) {
+  if (input.sectionId) {
+    const secRow = dbObj.sections.find((s) => s.id === input.sectionId);
+    if (secRow) {
+      const clsRow = dbObj.classes.find((c) => c.id === secRow.classId);
+      if (clsRow) {
+        return {
+          classId: clsRow.id,
+          sectionId: secRow.id,
+          semester: clsRow.semester,
+          shift: normalizeSubjectShift(clsRow.shift),
+          section: secRow.name,
+        };
+      }
+    }
+  }
+
+  let clsRow = input.classId
+    ? dbObj.classes.find((c) => c.id === input.classId)
+    : undefined;
+
+  if (!clsRow) {
+    clsRow = dbObj.classes.find(
+      (c) =>
+        c.departmentId === input.departmentId &&
+        c.semester === input.semester &&
+        c.shift === input.shift
+    );
+  }
+
+  if (!clsRow) {
+    const dept = dbObj.departments.find((d) => d.id === input.departmentId);
+    const deptCode = dept?.code || 'GEN';
+    const program = `BS ${deptCode}`;
+    const ord = formatSemesterOrdinal(input.semester);
+    const shiftSuffix = input.shift === 'Evening' ? ' (Evening)' : '';
+    clsRow = {
+      id: `cls-${input.departmentId}-sem${input.semester}-${input.shift === 'Evening' ? 'e' : 'm'}-${crypto.randomBytes(2).toString('hex')}`,
+      departmentId: input.departmentId,
+      name: `${program} ${ord} Semester${shiftSuffix}`,
+      program,
+      semester: input.semester,
+      shift: input.shift,
+      createdAt: new Date().toISOString(),
+    };
+    dbObj.classes.push(clsRow);
+  }
+
+  const secName = normalizeSectionName(input.section);
+  let secRow = dbObj.sections.find(
+    (s) => s.classId === clsRow!.id && s.name.trim().toLowerCase() === secName.toLowerCase()
+  );
+
+  if (!secRow) {
+    secRow = {
+      id: `sec-${clsRow.id}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      classId: clsRow.id,
+      departmentId: clsRow.departmentId,
+      name: secName,
+      enrolledStudents: Math.max(5, Math.min(250, input.enrolledStudents ?? 45)),
+      students: [],
+      createdAt: new Date().toISOString(),
+    };
+    dbObj.sections.push(secRow);
+  }
+
+  return {
+    classId: clsRow.id,
+    sectionId: secRow.id,
+    semester: clsRow.semester,
+    shift: normalizeSubjectShift(clsRow.shift),
+    section: secRow.name,
+  };
+}
+
+export async function regenerateTimetableInDb(
+  options?: string[] | { departmentIds?: string[]; classId?: string; sectionId?: string }
+) {
+  const dbObj = await getDb();
+  const current = buildPublicAppState(dbObj);
+
+  const targetDepartmentIds = Array.isArray(options) ? options : options?.departmentIds;
+  const targetClassId = Array.isArray(options) ? undefined : options?.classId;
+  const targetSectionId = Array.isArray(options) ? undefined : options?.sectionId;
+
+  const scopedDepts =
+    targetDepartmentIds && targetDepartmentIds.length > 0 && !targetDepartmentIds.includes('*')
+      ? current.state.departments.filter((d) => targetDepartmentIds.includes(d.id))
+      : current.state.departments;
+
+  const isDeptScoped =
+    scopedDepts.length > 0 && scopedDepts.length < current.state.departments.length;
+
+  const isItemInScope = (item: {
+    departmentId: string;
+    classId?: string;
+    sectionId?: string;
+  }) => {
+    if (targetSectionId) return item.sectionId === targetSectionId;
+    if (targetClassId) return item.classId === targetClassId;
+    if (isDeptScoped) return scopedDepts.some((d) => d.id === item.departmentId);
+    return true;
+  };
+
+  const lockedEntries = current.state.timetable.filter((e) => !isItemInScope(e));
+  const scopedSubjects = current.state.subjects.filter((s) => isItemInScope(s));
+
+  const { timetable } = generateTimetable({
+    departments: scopedDepts,
+    semestersCount: current.state.semestersCount,
+    teachers: current.state.teachers,
+    rooms: current.state.rooms,
+    subjects: scopedSubjects,
+    lockedEntries,
+    seed: Date.now() % 1000000,
+  });
+
+  dbObj.timetable = timetable;
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function createTeacherInDb(newTeacher: Teacher) {
+  const dbObj = await getDb();
+  dbObj.teachers.push({
+    ...newTeacher,
+    email: newTeacher.email?.trim().toLowerCase() || undefined,
+    qualification: newTeacher.qualification || 'MS / MPhil',
+    maxLecturesPerWeek: newTeacher.maxLecturesPerWeek ?? 12,
+    unavailableDays: newTeacher.unavailableDays ?? [],
+    unavailableSlots: newTeacher.unavailableSlots ?? [],
+  });
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { teacher: newTeacher, ...buildPublicAppState(dbObj) };
+}
+
+export async function bulkCreateTeachersInDb(list: Teacher[]) {
+  const dbObj = await getDb();
+  for (const t of list) {
+    dbObj.teachers.push({
+      ...t,
+      email: t.email?.trim().toLowerCase() || undefined,
+      qualification: t.qualification || 'MS / MPhil',
+      maxLecturesPerWeek: t.maxLecturesPerWeek ?? 12,
+      unavailableDays: t.unavailableDays ?? [],
+      unavailableSlots: t.unavailableSlots ?? [],
+    });
+  }
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function updateTeacherInDb(id: string, updated: Teacher) {
+  const dbObj = await getDb();
+  const idx = dbObj.teachers.findIndex((t) => t.id === id);
+  if (idx !== -1) {
+    dbObj.teachers[idx] = {
+      ...dbObj.teachers[idx],
+      employeeCode: updated.employeeCode,
+      name: updated.name,
+      email: updated.email?.trim().toLowerCase() || undefined,
+      qualification: updated.qualification || 'MS / MPhil',
+      departmentId: updated.departmentId,
+      shift: updated.shift,
+      maxLecturesPerDay: updated.maxLecturesPerDay,
+      maxLecturesPerWeek: updated.maxLecturesPerWeek ?? 12,
+      unavailableDays: updated.unavailableDays ?? [],
+      unavailableSlots: updated.unavailableSlots ?? [],
+    };
+    bumpVersion(dbObj);
+    await persistDatabase(dbObj);
+  }
+  return buildPublicAppState(dbObj);
+}
+
+export async function deleteTeacherInDb(id: string) {
+  const dbObj = await getDb();
+  dbObj.teachers = dbObj.teachers.filter((t) => t.id !== id);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function createSubjectInDb(newSubject: Subject) {
+  const dbObj = await getDb();
+  const link = resolveSubjectClassSectionLink(dbObj, {
+    departmentId: newSubject.departmentId,
+    semester: newSubject.semester,
+    shift: newSubject.shift,
+    section: newSubject.section,
+    enrolledStudents: newSubject.enrolledStudents,
+    classId: newSubject.classId,
+    sectionId: newSubject.sectionId,
+  });
+
+  dbObj.subjects.push({
+    ...newSubject,
+    classId: link.classId,
+    sectionId: link.sectionId,
+    semester: link.semester,
+    section: link.section,
+    enrolledStudents: newSubject.enrolledStudents ?? 45,
+    shift: link.shift,
+    subjectCategory: newSubject.subjectCategory || 'Core',
+    labHoursPerWeek: newSubject.isLab ? newSubject.labHoursPerWeek : undefined,
+    preferredLabType: newSubject.preferredLabType || undefined,
+    requiredEquipment: newSubject.requiredEquipment || undefined,
+    teacherId: newSubject.teacherId || '',
+  });
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function bulkCreateSubjectsInDb(list: Subject[]) {
+  const dbObj = await getDb();
+  for (const s of list) {
+    const link = resolveSubjectClassSectionLink(dbObj, {
+      departmentId: s.departmentId,
+      semester: s.semester,
+      shift: s.shift,
+      section: s.section,
+      enrolledStudents: s.enrolledStudents,
+      classId: s.classId,
+      sectionId: s.sectionId,
+    });
+    dbObj.subjects.push({
+      ...s,
+      classId: link.classId,
+      sectionId: link.sectionId,
+      semester: link.semester,
+      shift: link.shift,
+      section: link.section,
+      enrolledStudents: s.enrolledStudents ?? 45,
+      subjectCategory: s.subjectCategory || 'Core',
+      labHoursPerWeek: s.isLab ? s.labHoursPerWeek : undefined,
+      preferredLabType: s.preferredLabType || undefined,
+      requiredEquipment: s.requiredEquipment || undefined,
+      teacherId: s.teacherId || '',
+    });
+  }
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function updateSubjectInDb(id: string, updated: Subject) {
+  const dbObj = await getDb();
+  const link = resolveSubjectClassSectionLink(dbObj, {
+    departmentId: updated.departmentId,
+    semester: updated.semester,
+    shift: updated.shift,
+    section: updated.section,
+    enrolledStudents: updated.enrolledStudents,
+    classId: updated.classId,
+    sectionId: updated.sectionId,
+  });
+
+  const idx = dbObj.subjects.findIndex((s) => s.id === id);
+  if (idx !== -1) {
+    dbObj.subjects[idx] = {
+      ...dbObj.subjects[idx],
+      code: updated.code,
+      name: updated.name,
+      departmentId: updated.departmentId,
+      classId: link.classId,
+      sectionId: link.sectionId,
+      semester: link.semester,
+      section: link.section,
+      enrolledStudents: updated.enrolledStudents ?? 45,
+      shift: link.shift,
+      subjectCategory: updated.subjectCategory || 'Core',
+      isLab: updated.isLab,
+      labHoursPerWeek: updated.isLab ? updated.labHoursPerWeek : undefined,
+      preferredLabType: updated.preferredLabType || undefined,
+      requiredEquipment: updated.requiredEquipment || undefined,
+      lecturesPerWeek: updated.lecturesPerWeek,
+      teacherId: updated.teacherId || '',
+    };
+  }
+
+  const targetLabCount = updated.isLab
+    ? Math.max(
+        0,
+        Math.min(
+          updated.lecturesPerWeek,
+          updated.labHoursPerWeek ?? updated.lecturesPerWeek
+        )
+      )
+    : 0;
+  let assignedLabCount = 0;
+
+  for (const e of dbObj.timetable) {
+    if (e.subjectId === id) {
+      e.teacherId = updated.teacherId || '';
+      e.classId = link.classId;
+      e.sectionId = link.sectionId;
+      e.semester = link.semester;
+      e.shift = link.shift;
+      e.section = link.section;
+      if (!updated.isLab) {
+        e.sessionType = 'Theory';
+      } else if (assignedLabCount < targetLabCount) {
+        e.sessionType = 'Lab';
+        assignedLabCount++;
+      } else {
+        e.sessionType = 'Theory';
+      }
+    }
+  }
+
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function reassignSubjectTeacherInDb(params: {
+  subjectId: string;
+  newTeacherId: string;
+  autoResolveClashes?: boolean;
+}) {
+  const dbObj = await getDb();
+  const subject = dbObj.subjects.find((s) => s.id === params.subjectId);
+  if (!subject) {
+    return { ok: false as const, status: 404, error: 'Class / subject not found.' };
+  }
+
+  const newTeacher = dbObj.teachers.find((t) => t.id === params.newTeacherId);
+  if (!newTeacher) {
+    return { ok: false as const, status: 404, error: 'Replacement teacher not found.' };
+  }
+
+  if (subject.teacherId === newTeacher.id) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: `${newTeacher.name} is already assigned to ${subject.code} (${subject.name}).`,
+    };
+  }
+
+  const previousTeacher = dbObj.teachers.find((t) => t.id === subject.teacherId);
+  const publicSnapshot = buildPublicAppState(dbObj);
+  const slotLabelMap = new Map(TIME_SLOTS.map((s) => [s.index, s.label]));
+  const workingTimetable = dbObj.timetable.map((e) => ({ ...e }));
+
+  const targetEntries = workingTimetable.filter((e) => e.subjectId === subject.id);
+  const conflictDetails: string[] = [];
+  let rescheduledCount = 0;
+
+  for (const entry of targetEntries) {
+    entry.teacherId = newTeacher.id;
+    entry.isSubstitute = false;
+    entry.originalTeacherId = undefined;
+
+    const shiftVal = normalizeSubjectShift(entry.shift);
+    const hasTeacherSlotClash = workingTimetable.some(
+      (other) =>
+        other.id !== entry.id &&
+        other.teacherId === newTeacher.id &&
+        other.day === entry.day &&
+        other.slotIndex === entry.slotIndex
+    );
+    const isAvailable = isTeacherAvailableAt(
+      newTeacher,
+      entry.day as DayOfWeek,
+      entry.slotIndex,
+      shiftVal
+    );
+
+    if (hasTeacherSlotClash || !isAvailable) {
+      const timeLabel = slotLabelMap.get(entry.slotIndex) || `Slot ${entry.slotIndex + 1}`;
+      if (!params.autoResolveClashes) {
+        conflictDetails.push(
+          `${entry.day} ${timeLabel} (${hasTeacherSlotClash ? 'already teaching another class' : 'shift/day unavailable'})`
+        );
+        continue;
+      }
+
+      const suggestions = findAlternativeSlotsForEntry({
+        entry: {
+          ...entry,
+          shift: shiftVal,
+          day: entry.day as DayOfWeek,
+        },
+        timetable: workingTimetable.map((w) => ({
+          ...w,
+          shift: normalizeSubjectShift(w.shift),
+          day: w.day as DayOfWeek,
+        })),
+        teachers: publicSnapshot.state.teachers,
+        rooms: publicSnapshot.state.rooms,
+        subjects: publicSnapshot.state.subjects,
+        limit: 1,
+      });
+
+      if (suggestions.length === 0) {
+        return {
+          ok: false as const,
+          status: 409,
+          error: `Could not auto-reschedule ${subject.code} on ${entry.day} (${timeLabel}) for ${newTeacher.name} without exceeding limits. Please choose another teacher or adjust slots manually.`,
+        };
+      }
+
+      entry.day = suggestions[0].day;
+      entry.slotIndex = suggestions[0].slotIndex;
+      entry.roomId = suggestions[0].roomId;
+      rescheduledCount++;
+    }
+  }
+
+  if (conflictDetails.length > 0) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: `${newTeacher.name} has schedule conflict(s): ${conflictDetails.join('; ')}. Enable auto-reschedule or choose another teacher.`,
+    };
+  }
+
+  subject.teacherId = newTeacher.id;
+  dbObj.timetable = workingTimetable;
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+
+  return {
+    ok: true as const,
+    previousTeacher,
+    newTeacher,
+    subject: { ...subject },
+    updatedEntriesCount: targetEntries.length,
+    rescheduledCount,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function deleteSubjectInDb(id: string) {
+  const dbObj = await getDb();
+  dbObj.subjects = dbObj.subjects.filter((s) => s.id !== id);
+  dbObj.timetable = dbObj.timetable.filter((e) => e.subjectId !== id);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function createRoomInDb(newRoom: Room) {
+  const dbObj = await getDb();
+  dbObj.rooms.push({
+    ...newRoom,
+    departmentId: newRoom.departmentId || null,
+    equipment: newRoom.equipment ?? [],
+    unavailableDays: newRoom.unavailableDays ?? [],
+    isOperational: newRoom.isOperational !== false,
+  });
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function updateRoomInDb(id: string, updated: Room) {
+  const dbObj = await getDb();
+  const idx = dbObj.rooms.findIndex((r) => r.id === id);
+  if (idx !== -1) {
+    dbObj.rooms[idx] = {
+      ...dbObj.rooms[idx],
+      code: updated.code,
+      name: updated.name,
+      type: updated.type,
+      capacity: updated.capacity,
+      building: updated.building,
+      departmentId: updated.departmentId ?? null,
+      equipment: updated.equipment ?? [],
+      unavailableDays: updated.unavailableDays ?? [],
+      isOperational: updated.isOperational !== false,
+    };
+    bumpVersion(dbObj);
+    await persistDatabase(dbObj);
+  }
+  return buildPublicAppState(dbObj);
+}
+
+export async function deleteRoomInDb(id: string) {
+  const dbObj = await getDb();
+  dbObj.rooms = dbObj.rooms.filter((r) => r.id !== id);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function upsertAbsentRecordInDb(record: AbsentRecord) {
+  const dbObj = await getDb();
+  const existing = dbObj.absentRecords.find(
+    (r) => r.teacherId === record.teacherId && r.date === record.date
+  );
+  if (existing) {
+    existing.day = record.day;
+    existing.reason = record.reason;
+  } else {
+    dbObj.absentRecords.push(record);
+  }
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function deleteAbsentRecordInDb(id: string) {
+  const dbObj = await getDb();
+  dbObj.absentRecords = dbObj.absentRecords.filter((r) => r.id !== id);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+export async function assignSubstituteInDb(
+  entryId: string,
+  substituteTeacherId: string,
+  originalTeacherId: string
+) {
+  const dbObj = await getDb();
+  const entry = dbObj.timetable.find((e) => e.id === entryId);
+  if (entry) {
+    entry.originalTeacherId = originalTeacherId;
+    entry.teacherId = substituteTeacherId;
+    entry.isSubstitute = true;
+    bumpVersion(dbObj);
+    await persistDatabase(dbObj);
+  }
+  return buildPublicAppState(dbObj);
+}
+
+export async function moveTimetableEntryInDb(
+  entryId: string,
+  day: DayOfWeek,
+  slotIndex: number,
+  roomId: string
+) {
+  const dbObj = await getDb();
+  const entry = dbObj.timetable.find((e) => e.id === entryId);
+  if (entry) {
+    entry.day = day;
+    entry.slotIndex = slotIndex;
+    entry.roomId = roomId;
+    bumpVersion(dbObj);
+    await persistDatabase(dbObj);
+  }
+  return buildPublicAppState(dbObj);
+}
+
+export async function resetSeedInDb() {
+  const dbObj = await getDb();
+  const fresh = buildSeedDatabase();
+  dbObj.settings = {
+    ...fresh.settings,
+    stateVersion: (dbObj.settings.stateVersion || 5) + 1,
+  };
+  dbObj.departments = fresh.departments;
+  dbObj.classes = [];
+  dbObj.sections = [];
+  dbObj.teachers = [];
+  dbObj.rooms = fresh.rooms;
+  dbObj.subjects = [];
+  dbObj.timetable = fresh.timetable;
+  dbObj.absentRecords = [];
+  await persistDatabase(dbObj);
+  return buildPublicAppState(dbObj);
+}
+
+// =========================================================================
+// Feature 1: Email Notification Directory & Outbox Logs
+// =========================================================================
+
+export async function listNotificationRecipientDirectoryInDb(
+  allowedDeptIds: string[] | null
+): Promise<NotificationDirectoryRecipient[]> {
+  const dbObj = await getDb();
+  const deptNameMap = new Map(dbObj.departments.map((d) => [d.id, d.name]));
+  const recipients: NotificationDirectoryRecipient[] = [];
+
+  for (const admin of dbObj.adminUsers) {
+    if (!admin.isActive) continue;
+    if (admin.role === 'SUPER_ADMIN') {
+      recipients.push({
+        role: 'SUPER_ADMIN',
+        id: admin.id,
+        name: admin.fullName,
+        email: admin.email,
+        departmentId: 'all',
+        departmentName: 'University Super Admin',
+      });
+    } else {
+      const deptId = admin.primaryDepartmentId || admin.assignedDepartmentIds[0] || '';
+      if (
+        allowedDeptIds &&
+        !admin.assignedDepartmentIds.some((dId) => allowedDeptIds.includes(dId))
+      ) {
+        continue;
+      }
+      recipients.push({
+        role: 'DEPARTMENT_ADMIN',
+        id: admin.id,
+        name: admin.fullName,
+        email: admin.email,
+        departmentId: deptId,
+        departmentName:
+          admin.assignedDepartmentIds.map((dId) => deptNameMap.get(dId) || dId).join(', ') ||
+          'Department Admin',
+      });
+    }
+  }
+
+  for (const teacher of dbObj.teachers) {
+    if (allowedDeptIds && !allowedDeptIds.includes(teacher.departmentId)) {
+      continue;
+    }
+    recipients.push({
+      role: 'TEACHER',
+      id: teacher.id,
+      name: teacher.name,
+      email: teacher.email || null,
+      departmentId: teacher.departmentId,
+      departmentName: deptNameMap.get(teacher.departmentId) || teacher.departmentId,
+    });
+  }
+
+  return recipients;
+}
+
+export async function recordNotificationLogsInDb(
+  entries: NotificationLogEntry[]
+): Promise<void> {
+  if (entries.length === 0) return;
+  const dbObj = await getDb();
+  dbObj.notificationLogs = [...entries, ...dbObj.notificationLogs].slice(0, 600);
+  await persistDatabase(dbObj);
+}
+
+export async function listNotificationLogsInDb(options?: {
+  departmentIds?: string[] | null;
+  role?: NotificationRecipientRole;
+  limit?: number;
+}): Promise<NotificationLogEntry[]> {
+  const dbObj = await getDb();
+  const limit = Math.min(250, options?.limit || 120);
+  return dbObj.notificationLogs
+    .filter((entry) => {
+      if (options?.role && entry.recipientRole !== options.role) return false;
+      if (options?.departmentIds && options.departmentIds.length > 0) {
+        if (entry.recipientRole === 'SUPER_ADMIN') return true;
+        return Boolean(entry.departmentId && options.departmentIds.includes(entry.departmentId));
+      }
+      return true;
+    })
+    .slice(0, limit);
+}
+
+// =========================================================================
+// Feature 2: Backup & Recovery System (Super Admin)
+// =========================================================================
+
+interface BackupSnapshotFile {
+  format: 'campusgrid-backup-v1';
+  meta: BackupSnapshotMeta;
+  data: CampusGridDatabase;
+}
+
+function resolveBackupFilePath(backupId: string): string | null {
+  if (!SAFE_BACKUP_ID_RE.test(backupId)) return null;
+  const candidate = path.resolve(BACKUPS_DIR, `${backupId}.json`);
+  if (!candidate.startsWith(BACKUPS_DIR + path.sep)) return null;
+  return candidate;
+}
+
+function buildSnapshotMeta(
+  id: string,
+  label: string,
+  reason: 'manual' | 'pre_restore',
+  createdBy: string,
+  dbObj: CampusGridDatabase,
+  sizeBytes: number
+): BackupSnapshotMeta {
+  return {
+    id,
+    label,
+    reason,
+    createdBy,
+    createdAt: new Date().toISOString(),
+    sizeBytes,
+    counts: {
+      departments: dbObj.departments.length,
+      classes: dbObj.classes.length,
+      sections: dbObj.sections.length,
+      teachers: dbObj.teachers.length,
+      rooms: dbObj.rooms.length,
+      subjects: dbObj.subjects.length,
+      timetable: dbObj.timetable.length,
+      absentRecords: dbObj.absentRecords.length,
+      adminUsers: dbObj.adminUsers.length,
+      auditLogs: dbObj.auditLogs.length,
+      notificationLogs: dbObj.notificationLogs.length,
+      teacherFeedback: dbObj.teacherFeedback.length,
+    },
+  };
+}
+
+export async function createBackupInDb(params: {
+  label?: string;
+  reason?: 'manual' | 'pre_restore';
+  createdBy: string;
+}): Promise<BackupSnapshotMeta> {
+  const dbObj = await getDb();
+  await fs.promises.mkdir(BACKUPS_DIR, { recursive: true });
+
+  const id = `bkp-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const cleanLabel =
+    (params.label || '').trim().slice(0, 80) ||
+    (params.reason === 'pre_restore'
+      ? 'Auto Pre-Restore Safety Snapshot'
+      : `Manual Snapshot (${new Date().toLocaleDateString()})`);
+  const reason = params.reason === 'pre_restore' ? 'pre_restore' : 'manual';
+
+  // Clone database without active ephemeral sessions for clean portable backup
+  const portableData: CampusGridDatabase = JSON.parse(
+    JSON.stringify({
+      ...dbObj,
+      adminSessions: [],
+    })
+  ) as CampusGridDatabase;
+
+  const tempMeta = buildSnapshotMeta(id, cleanLabel, reason, params.createdBy, portableData, 0);
+  const fileObj: BackupSnapshotFile = {
+    format: 'campusgrid-backup-v1',
+    meta: tempMeta,
+    data: portableData,
+  };
+
+  let serialized = JSON.stringify(fileObj, null, 2);
+  fileObj.meta.sizeBytes = Buffer.byteLength(serialized, 'utf8');
+  serialized = JSON.stringify(fileObj, null, 2);
+
+  const filePath = resolveBackupFilePath(id)!;
+  const tmpPath = `${filePath}.tmp`;
+  await fs.promises.writeFile(tmpPath, serialized, 'utf8');
+  await fs.promises.rename(tmpPath, filePath);
+
+  return fileObj.meta;
+}
+
+export async function listBackupsInDb(): Promise<BackupSnapshotMeta[]> {
+  await getDb();
+  await fs.promises.mkdir(BACKUPS_DIR, { recursive: true });
+  const files = await fs.promises.readdir(BACKUPS_DIR);
+  const list: BackupSnapshotMeta[] = [];
+
+  for (const name of files) {
+    if (!name.endsWith('.json') || name.endsWith('.tmp')) continue;
+    const backupId = name.slice(0, -5);
+    const fullPath = resolveBackupFilePath(backupId);
+    if (!fullPath) continue;
+    try {
+      const raw = await fs.promises.readFile(fullPath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<BackupSnapshotFile>;
+      if (parsed?.format === 'campusgrid-backup-v1' && parsed.meta) {
+        const stat = await fs.promises.stat(fullPath);
+        list.push({
+          ...parsed.meta,
+          id: backupId,
+          sizeBytes: stat.size,
+        });
+      }
+    } catch {
+      // Skip malformed files safely
+    }
+  }
+
+  return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function getBackupFileInDb(backupId: string): Promise<{
+  filename: string;
+  content: string;
+} | null> {
+  const filePath = resolveBackupFilePath(backupId);
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  const content = await fs.promises.readFile(filePath, 'utf8');
+  return {
+    filename: `CampusGrid-Backup-${backupId}.json`,
+    content,
+  };
+}
+
+function validateAndNormalizeBackupPayload(rawPayload: unknown): CampusGridDatabase | null {
+  if (!rawPayload || typeof rawPayload !== 'object') return null;
+  const candidate = rawPayload as Partial<BackupSnapshotFile> & Partial<CampusGridDatabase>;
+  const data = (
+    candidate.format === 'campusgrid-backup-v1' && candidate.data ? candidate.data : candidate
+  ) as Partial<CampusGridDatabase>;
+
+  if (
+    !data ||
+    !data.settings ||
+    !Array.isArray(data.departments) ||
+    data.departments.length === 0 ||
+    !Array.isArray(data.teachers) ||
+    !Array.isArray(data.rooms) ||
+    !Array.isArray(data.subjects) ||
+    !Array.isArray(data.timetable)
+  ) {
+    return null;
+  }
+
+  const normalized: CampusGridDatabase = {
+    settings: {
+      universityName: String(data.settings.universityName || 'CampusGrid University'),
+      universityShortName: String(data.settings.universityShortName || 'CG'),
+      universityTagline: String(
+        data.settings.universityTagline || 'University Academic Scheduling ERP'
+      ),
+      logoDataUrl: String(data.settings.logoDataUrl || ''),
+      brandPrimaryColor: String(data.settings.brandPrimaryColor || '#0F294A'),
+      brandAccentColor: String(data.settings.brandAccentColor || '#D97706'),
+      academicTerm: String(data.settings.academicTerm || 'Fall 2026'),
+      semestersCount: Math.max(1, Math.min(12, Number(data.settings.semestersCount) || 8)),
+      stateVersion: Number(data.settings.stateVersion) || 5,
+      updatedAt: new Date().toISOString(),
+    },
+    departments: data.departments as StoredDepartmentRecord[],
+    classes: Array.isArray(data.classes) ? data.classes : [],
+    sections: Array.isArray(data.sections) ? data.sections : [],
+    teachers: data.teachers,
+    rooms: data.rooms,
+    subjects: data.subjects,
+    timetable: data.timetable,
+    absentRecords: Array.isArray(data.absentRecords) ? data.absentRecords : [],
+    adminUsers: Array.isArray(data.adminUsers) ? data.adminUsers : [],
+    adminSessions: [],
+    auditLogs: Array.isArray(data.auditLogs) ? data.auditLogs : [],
+    notificationLogs: Array.isArray(data.notificationLogs) ? data.notificationLogs : [],
+    teacherFeedback: Array.isArray(data.teacherFeedback) ? data.teacherFeedback : [],
+  };
+
+  syncAdminAndCohortMigrations(normalized);
+  return normalized;
+}
+
+export async function restoreBackupPayloadInDb(rawPayload: unknown, actorName: string) {
+  const dbObj = await getDb();
+  const validated = validateAndNormalizeBackupPayload(rawPayload);
+  if (!validated) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: 'Invalid backup JSON structure. Missing departments, rooms, subjects, or timetable data.',
+    };
+  }
+
+  const preRestoreBackup = await createBackupInDb({
+    label: `Auto Safety Backup before restore by ${actorName}`,
+    reason: 'pre_restore',
+    createdBy: actorName,
+  });
+
+  // Preserve current active admin sessions & ensure current Super Admin remains usable
+  const activeSessions = [...dbObj.adminSessions];
+  const prevSuper = dbObj.adminUsers.find((a) => a.role === 'SUPER_ADMIN');
+  if (prevSuper && !validated.adminUsers.some((a) => a.role === 'SUPER_ADMIN')) {
+    validated.adminUsers.push(prevSuper);
+  }
+
+  dbObj.settings = {
+    ...validated.settings,
+    stateVersion: (dbObj.settings.stateVersion || 5) + 1,
+    updatedAt: new Date().toISOString(),
+  };
+  dbObj.departments = validated.departments;
+  dbObj.classes = validated.classes;
+  dbObj.sections = validated.sections;
+  dbObj.teachers = validated.teachers;
+  dbObj.rooms = validated.rooms;
+  dbObj.subjects = validated.subjects;
+  dbObj.timetable = validated.timetable;
+  dbObj.absentRecords = validated.absentRecords;
+  dbObj.adminUsers = validated.adminUsers;
+  dbObj.adminSessions = activeSessions;
+  dbObj.auditLogs = validated.auditLogs;
+  dbObj.notificationLogs = validated.notificationLogs;
+  dbObj.teacherFeedback = validated.teacherFeedback;
+
+  await persistDatabase(dbObj);
+  return {
+    ok: true as const,
+    preRestoreBackup,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function restoreBackupSnapshotInDb(backupId: string, actorName: string) {
+  const filePath = resolveBackupFilePath(backupId);
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { ok: false as const, status: 404, error: 'Backup snapshot not found.' };
+  }
+  const raw = await fs.promises.readFile(filePath, 'utf8');
+  const parsed = JSON.parse(raw) as unknown;
+  return restoreBackupPayloadInDb(parsed, actorName);
+}
+
+export async function deleteBackupInDb(backupId: string): Promise<boolean> {
+  const filePath = resolveBackupFilePath(backupId);
+  if (!filePath || !fs.existsSync(filePath)) return false;
+  await fs.promises.unlink(filePath);
+  return true;
+}
+
+// =========================================================================
+// Feature 3: Student Feedback on Teachers
+// =========================================================================
+
+export async function listTeacherFeedbackInDb(filters?: {
+  departmentId?: string;
+  teacherId?: string;
+}): Promise<{
+  feedback: TeacherFeedbackEntry[];
+  summaries: TeacherRatingSummary[];
+}> {
+  const dbObj = await getDb();
+  const filteredFeedback = dbObj.teacherFeedback
+    .filter((f) => {
+      if (filters?.departmentId && f.departmentId !== filters.departmentId) return false;
+      if (filters?.teacherId && f.teacherId !== filters.teacherId) return false;
+      return true;
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const targetTeachers = dbObj.teachers.filter((t) => {
+    if (filters?.departmentId && t.departmentId !== filters.departmentId) return false;
+    if (filters?.teacherId && t.id !== filters.teacherId) return false;
+    return true;
+  });
+
+  const summaries: TeacherRatingSummary[] = targetTeachers
+    .map((teacher) => {
+      const reviews = dbObj.teacherFeedback.filter((f) => f.teacherId === teacher.id);
+      const count = reviews.length;
+      const avgRating =
+        count > 0
+          ? Math.round((reviews.reduce((sum, r) => sum + r.rating, 0) / count) * 10) / 10
+          : 0;
+      const clarityReviews = reviews.filter((r) => typeof r.clarityRating === 'number');
+      const avgClarity =
+        clarityReviews.length > 0
+          ? Math.round(
+              (clarityReviews.reduce((sum, r) => sum + (r.clarityRating || r.rating), 0) /
+                clarityReviews.length) *
+                10
+            ) / 10
+          : avgRating;
+      const punctualityReviews = reviews.filter((r) => typeof r.punctualityRating === 'number');
+      const avgPunctuality =
+        punctualityReviews.length > 0
+          ? Math.round(
+              (punctualityReviews.reduce((sum, r) => sum + (r.punctualityRating || r.rating), 0) /
+                punctualityReviews.length) *
+                10
+            ) / 10
+          : avgRating;
+
+      return {
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        employeeCode: teacher.employeeCode,
+        departmentId: teacher.departmentId,
+        reviewCount: count,
+        avgRating,
+        avgClarity,
+        avgPunctuality,
+      };
+    })
+    .sort((a, b) => b.avgRating - a.avgRating || b.reviewCount - a.reviewCount);
+
+  return {
+    feedback: filteredFeedback,
+    summaries,
+  };
+}
+
+export async function createTeacherFeedbackInDb(input: {
+  teacherId: string;
+  subjectId?: string;
+  rating: number;
+  clarityRating?: number;
+  punctualityRating?: number;
+  comment: string;
+  studentName?: string;
+  studentRollNumber?: string;
+  isAnonymous?: boolean;
+  semester?: number;
+  section?: string;
+}): Promise<
+  | { ok: true; feedback: TeacherFeedbackEntry }
+  | { ok: false; status: number; error: string }
+> {
+  const dbObj = await getDb();
+  const teacher = dbObj.teachers.find((t) => t.id === input.teacherId);
+  if (!teacher) {
+    return { ok: false, status: 404, error: 'Selected teacher was not found.' };
+  }
+
+  const subject = input.subjectId
+    ? dbObj.subjects.find((s) => s.id === input.subjectId)
+    : undefined;
+
+  const isAnonymous = input.isAnonymous !== false && !input.studentName?.trim();
+  const entry: TeacherFeedbackEntry = {
+    id: `fb-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    teacherId: teacher.id,
+    teacherName: teacher.name,
+    departmentId: teacher.departmentId,
+    subjectId: subject?.id || null,
+    subjectCode: subject?.code || null,
+    subjectName: subject?.name || null,
+    rating: Math.max(1, Math.min(5, Math.round(input.rating))),
+    clarityRating: input.clarityRating
+      ? Math.max(1, Math.min(5, Math.round(input.clarityRating)))
+      : undefined,
+    punctualityRating: input.punctualityRating
+      ? Math.max(1, Math.min(5, Math.round(input.punctualityRating)))
+      : undefined,
+    comment: input.comment.trim(),
+    studentName: isAnonymous ? null : input.studentName?.trim() || null,
+    studentRollNumber: isAnonymous ? null : input.studentRollNumber?.trim() || null,
+    isAnonymous,
+    semester: input.semester ? Math.max(1, Math.min(12, Number(input.semester))) : null,
+    section: input.section?.trim() || null,
+    createdAt: new Date().toISOString(),
+  };
+
+  dbObj.teacherFeedback.unshift(entry);
+  if (dbObj.teacherFeedback.length > 1500) {
+    dbObj.teacherFeedback = dbObj.teacherFeedback.slice(0, 1500);
+  }
+  await persistDatabase(dbObj);
+  return { ok: true, feedback: entry };
+}
+
+export async function deleteTeacherFeedbackInDb(id: string): Promise<{
+  ok: boolean;
+  entry?: TeacherFeedbackEntry;
+}> {
+  const dbObj = await getDb();
+  const entry = dbObj.teacherFeedback.find((f) => f.id === id);
+  if (!entry) return { ok: false };
+  dbObj.teacherFeedback = dbObj.teacherFeedback.filter((f) => f.id !== id);
+  await persistDatabase(dbObj);
+  return { ok: true, entry };
+}

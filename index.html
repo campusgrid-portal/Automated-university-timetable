@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>CampusGrid — University Timetable Management System</title>
+    <meta name="description" content="University Timetable Management System with clash-free continuous auto-scheduling, email notifications, backup recovery, and student feedback." />
+    <meta property="og:title" content="CampusGrid — University Timetable Management System" />
+    <meta property="og:description" content="University Timetable Management System with clash-free continuous auto-scheduling, email notifications, backup recovery, and student feedback." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0F294A" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="CampusGrid" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      window.__cgDeferredPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__cgDeferredPrompt = e;
+        window.dispatchEvent(new Event('cg-install-ready'));
+      });
+      window.addEventListener('appinstalled', function () {
+        window.__cgDeferredPrompt = null;
+      });
+    </script>
+  </head>
+  <body class="bg-[#E6ECF2] text-[#0F172A] antialiased selection:bg-[#1D4ED8] selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
