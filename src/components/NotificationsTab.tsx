@@ -218,8 +218,8 @@ export const NotificationsTab: React.FC<NotificationsTabProps> = ({
               <span aria-hidden="true" className="text-slate-300">·</span>
               <span className={smtpStatus.configured ? 'text-emerald-700' : 'text-[#1D4ED8]'}>
                 {smtpStatus.configured
-                  ? `SMTP Active (${smtpStatus.fromAddress || 'Server Mailer'})`
-                  : 'Server Outbox Mode (Add SMTP_HOST/USER/PASS in server env for live mail)'}
+                  ? `SMTP Active (${smtpStatus.fromAddress || 'Mailer'})`
+                  : 'Local Outbox Mode (Notifications logged cleanly in browser storage)'}
               </span>
             </div>
             <h2 className="mt-1.5 font-display text-2xl font-extrabold tracking-tight text-[#0F294A]">

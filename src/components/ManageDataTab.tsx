@@ -509,33 +509,13 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     return `${window.location.origin}/?teacher-form=${encodeURIComponent(targetParam)}`;
   }, [adminDepartmentId]);
 
-  const intakeWebhookUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '/api/public/teacher-intake';
-    return `${window.location.origin}/api/public/teacher-intake`;
-  }, []);
-
   const appsScriptSnippet = useMemo(
-    () => `function onFormSubmit(e) {
-  var r = e.namedValues || {};
-  var pick = function(keys) {
-    for (var i = 0; i < keys.length; i++) {
-      if (r[keys[i]] && r[keys[i]][0]) return String(r[keys[i]][0]).trim();
-    }
-    return '';
-  };
-  var payload = {
-    name: pick(['Full Name', 'Teacher Name', 'Name']),
-    qualification: pick(['Qualification', 'Degree', 'Education']) || 'MS / MPhil',
-    department: pick(['Department']) || '${deptMap.get(adminDepartmentId || '')?.code || 'CS'}',
-    shift: pick(['Shift', 'Teaching Shift']) || 'Morning'
-  };
-  UrlFetchApp.fetch('${intakeWebhookUrl}', {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify(payload)
-  });
-}`,
-    [intakeWebhookUrl, adminDepartmentId, deptMap]
+    () => `// Shareable CampusGrid Teacher Onboarding Form URL:
+// ${shareFormUrl}
+//
+// Faculty can also register directly in the app via "Teacher Registration Form"
+// or via CSV Bulk Import under Manage Data -> Teachers.`,
+    [shareFormUrl]
   );
 
   const handleCopyFormLink = async () => {
@@ -1800,7 +1780,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
             <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-extrabold text-[#0F294A]">
-                  Google Forms Apps Script Trigger → Live Auto-Import API ({intakeWebhookUrl})
+                  Direct Teacher Onboarding Form Link ({shareFormUrl})
                 </p>
                 <button
                   type="button"
@@ -1808,7 +1788,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   className="inline-flex items-center gap-1 rounded-lg bg-[#0F294A] px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer"
                 >
                   {copiedScript ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                  {copiedScript ? 'Copied Script' : 'Copy Apps Script'}
+                  {copiedScript ? 'Copied Note' : 'Copy Link Info'}
                 </button>
               </div>
               <pre className="overflow-x-auto rounded-lg bg-[#0F172A] p-3 font-mono text-[11px] leading-relaxed text-slate-100">

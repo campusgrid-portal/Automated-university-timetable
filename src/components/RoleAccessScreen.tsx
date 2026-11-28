@@ -62,9 +62,8 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
   const [showDemoPasswords, setShowDemoPasswords] = useState<boolean>(false);
 
-  // Super Admin state (Sign in OR one-time first-run Claim)
-  const [superConfigured, setSuperConfigured] = useState<boolean | null>(null);
-  const [superStatusError, setSuperStatusError] = useState<string | null>(null);
+  // Super Admin state (pre-seeded in localStorage on first load)
+  const [superConfigured, setSuperConfigured] = useState<boolean>(true);
   const [superFullName, setSuperFullName] = useState('University Registrar');
   const [superEmail, setSuperEmail] = useState('superadmin@campusgrid.edu');
   const [superPassword, setSuperPassword] = useState('');
@@ -74,27 +73,16 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>(teachers[0]?.id || '');
   const [copiedTeacherForm, setCopiedTeacherForm] = useState(false);
 
-  const loadSuperStatus = React.useCallback(() => {
-    setSuperStatusError(null);
+  useEffect(() => {
+    if (isMobile) return;
     fetchSuperAdminStatusApi()
       .then((res) => {
         setSuperConfigured(Boolean(res.configured));
-        setSuperStatusError(null);
       })
-      .catch((err) => {
-        setSuperConfigured(null);
-        setSuperStatusError(
-          err instanceof Error
-            ? err.message
-            : 'Authentication server is currently unavailable.'
-        );
+      .catch(() => {
+        setSuperConfigured(true);
       });
-  }, []);
-
-  useEffect(() => {
-    if (isMobile) return;
-    loadSuperStatus();
-  }, [isMobile, loadSuperStatus]);
+  }, [isMobile]);
 
   const teacherFormUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/?teacher-form=all` : '?teacher-form=all';
@@ -159,11 +147,6 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
     setIsLoggingIn(true);
     try {
       if (adminMode === 'super') {
-        if (superConfigured === null) {
-          throw new Error(
-            superStatusError || 'Checking authentication server status. Please retry in a moment.'
-          );
-        }
         const cleanedEmail = superEmail.trim();
         const res =
           superConfigured === false
@@ -540,16 +523,18 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                       <Shield className="h-5 w-5" aria-hidden="true" />
                     )}
                   </div>
-                  {adminMode === 'department' && (
-                    <button
-                      type="button"
-                      onClick={() => setShowDemoPasswords((v) => !v)}
-                      className="inline-flex items-center gap-1 text-xs font-bold text-[#1D4ED8] hover:text-[#0F294A] hover:underline cursor-pointer"
-                    >
-                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                      {showDemoPasswords ? 'Hide Credentials' : 'Dept Credentials'}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowDemoPasswords((v) => !v)}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#1D4ED8] hover:text-[#0F294A] hover:underline cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                    {showDemoPasswords
+                      ? 'Hide Credentials'
+                      : adminMode === 'super'
+                      ? 'Super Admin Credentials'
+                      : 'Dept Credentials'}
+                  </button>
                 </div>
 
                 {/* Role Switcher: Department Admin vs Super Admin */}
@@ -726,6 +711,20 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                         : 'University-wide command center for all departments, administrator accounts, settings, and security audit logs.'}
                     </p>
 
+                    {showDemoPasswords && (
+                      <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-slate-800 space-y-1 font-mono">
+                        <p className="font-sans font-bold text-[#0F294A] mb-1">
+                          Default Super Admin Credential:
+                        </p>
+                        <p>
+                          Email: <strong>superadmin@campusgrid.edu</strong>
+                        </p>
+                        <p>
+                          Password: <strong>Admin@123</strong>
+                        </p>
+                      </div>
+                    )}
+
                     <form id="admin-login-form" onSubmit={handleAdminSubmit} className="mt-4 space-y-3">
                       {superConfigured === false && (
                         <div>
@@ -816,18 +815,6 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                         </p>
                       )}
                     </form>
-                    {superStatusError && (
-                      <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 space-y-1.5">
-                        <p className="font-bold">Server connection warning: {superStatusError}</p>
-                        <button
-                          type="button"
-                          onClick={loadSuperStatus}
-                          className="font-extrabold text-[#1D4ED8] underline cursor-pointer"
-                        >
-                          Retry Connection
-                        </button>
-                      </div>
-                    )}
                   </>
                 )}
               </div>
@@ -836,22 +823,20 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                 <button
                   type="submit"
                   form="admin-login-form"
-                  disabled={isLoggingIn || (adminMode === 'super' && superConfigured === null)}
+                  disabled={isLoggingIn}
                   className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
                 >
                   {isLoggingIn
                     ? 'Authenticating...'
                     : adminMode === 'super'
-                    ? superConfigured === null
-                      ? 'Checking Server...'
-                      : superConfigured === false
+                    ? superConfigured === false
                       ? 'Initialize & Enter Super Admin'
                       : 'Sign In as Super Admin'
                     : 'Sign In as Department Admin'}
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
                 <p className="text-[11px] leading-snug text-slate-500">
-                  Use the same hosted app URL across devices for live shared login. Separate preview or local URLs maintain separate databases unless synced via Super Admin Backup JSON.
+                  All timetables, departments, and administrator accounts are stored locally in your browser. Use Super Admin Backup JSON to export or transfer schedules between devices.
                 </p>
               </div>
             </section>

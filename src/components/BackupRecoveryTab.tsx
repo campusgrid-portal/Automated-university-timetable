@@ -77,7 +77,7 @@ export const BackupRecoveryTab: React.FC<BackupRecoveryTabProps> = ({
     setLabel('');
     setBanner({
       type: 'ok',
-      text: `Saved recovery snapshot "${res.backup?.label || 'Backup'}" safely on the server.`,
+      text: `Saved recovery snapshot "${res.backup?.label || 'Backup'}" safely in local browser storage.`,
     });
   };
 
@@ -200,7 +200,7 @@ export const BackupRecoveryTab: React.FC<BackupRecoveryTabProps> = ({
               Backup &amp; Disaster Recovery Console
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Protect all departments, teachers, classes, timetables, admin accounts, notification logs, and student feedback with instant server snapshots and downloadable JSON archives. Restoring any backup automatically captures a safety checkpoint first.
+              Protect all departments, teachers, classes, timetables, admin accounts, notification logs, and student feedback with instant browser snapshots and downloadable JSON archives. Restoring any backup automatically captures a safety checkpoint first.
             </p>
           </div>
 
@@ -240,11 +240,11 @@ export const BackupRecoveryTab: React.FC<BackupRecoveryTabProps> = ({
           <div className="flex items-center gap-2">
             <HardDrive className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
             <h3 className="font-display text-base font-extrabold text-[#0F294A]">
-              Create Server Recovery Snapshot
+              Create Local Recovery Snapshot
             </h3>
           </div>
           <p className="text-xs text-slate-600">
-            Creates an atomic full-database snapshot on the server before major semester edits or schedule changes.
+            Creates a full-database snapshot in local storage before major semester edits or schedule changes.
           </p>
 
           <form onSubmit={handleCreate} className="space-y-3">
@@ -368,7 +368,7 @@ export const BackupRecoveryTab: React.FC<BackupRecoveryTabProps> = ({
               {backups.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-6 py-10 text-center text-sm font-medium text-slate-500">
-                    No backup snapshots saved yet. Create your first server snapshot above.
+                    No backup snapshots saved yet. Create your first snapshot above.
                   </td>
                 </tr>
               ) : (

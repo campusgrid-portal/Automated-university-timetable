@@ -69,6 +69,8 @@ import {
   fetchServerState,
   fetchTeacherFeedbackApi,
   generateTimetableApi,
+  LOCAL_DB_STORAGE_KEY,
+  LOCAL_DB_UPDATED_EVENT,
   loadCachedState,
   loadSavedSession,
   logoutDepartmentAdmin,
@@ -351,38 +353,46 @@ export default function App() {
     };
   }, [loadAdminSecurityData, loadFeedbackData]);
 
-  // Subscribe to real-time SSE updates so changes on web or mobile PWA sync everywhere
+  // Subscribe to localStorage & in-app DB update events so tabs and components stay synced
   useEffect(() => {
-    const eventSource = new EventSource('/api/events');
-
-    eventSource.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data) as {
-          type?: string;
-          state?: AppState;
-        };
-        if (msg.type === 'state_updated' && msg.state) {
-          setState(msg.state);
-          saveCachedState(msg.state);
-          setNeedsRegeneration(false);
-          void loadFeedbackData();
-          if (sessionRef.current?.role === 'admin') {
-            void loadNotificationsData(sessionRef.current);
-          }
-        } else if (msg.type === 'notifications_updated') {
-          if (sessionRef.current?.role === 'admin') {
-            void loadNotificationsData(sessionRef.current);
-          }
-        } else if (msg.type === 'feedback_updated') {
-          void loadFeedbackData();
+    const syncFromLocalDb = (kind?: 'state' | 'notifications' | 'feedback') => {
+      if (!kind || kind === 'state') {
+        void fetchServerState()
+          .then((res) => {
+            setState(res.state);
+            saveCachedState(res.state);
+            setNeedsRegeneration(false);
+          })
+          .catch(() => undefined);
+      }
+      if (!kind || kind === 'state' || kind === 'feedback') {
+        void loadFeedbackData();
+      }
+      if (!kind || kind === 'state' || kind === 'notifications') {
+        if (sessionRef.current?.role === 'admin') {
+          void loadNotificationsData(sessionRef.current);
         }
-      } catch {
-        // Ignore malformed pings
       }
     };
 
+    const handleCustomDbEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ kind?: 'state' | 'notifications' | 'feedback' }>)
+        .detail;
+      syncFromLocalDb(detail?.kind);
+    };
+
+    const handleStorageEvent = (event: StorageEvent) => {
+      if (event.key === LOCAL_DB_STORAGE_KEY) {
+        syncFromLocalDb('state');
+      }
+    };
+
+    window.addEventListener(LOCAL_DB_UPDATED_EVENT, handleCustomDbEvent);
+    window.addEventListener('storage', handleStorageEvent);
+
     return () => {
-      eventSource.close();
+      window.removeEventListener(LOCAL_DB_UPDATED_EVENT, handleCustomDbEvent);
+      window.removeEventListener('storage', handleStorageEvent);
     };
   }, [loadFeedbackData, loadNotificationsData]);
 
