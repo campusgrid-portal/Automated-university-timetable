@@ -2950,7 +2950,28 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                           {teacherMap.get(sub.teacherId)?.name ?? 'TBA / Visiting'}
                         </td>
                         <td className="px-5 py-3 text-right font-mono font-bold text-[#0F294A] tabular-nums">
-                          {sub.lecturesPerWeek}
+                          <div>{sub.lecturesPerWeek}</div>
+                          {(() => {
+                            const targetDeptCount = Math.max(
+                              1,
+                              Array.from(
+                                new Set([sub.departmentId, ...(sub.assignedDepartmentIds || [])])
+                              ).length
+                            );
+                            const expectedTotal = sub.lecturesPerWeek * targetDeptCount;
+                            const scheduledCount = timetable.filter(
+                              (e) => e.subjectId === sub.id
+                            ).length;
+                            return scheduledCount >= expectedTotal ? (
+                              <div className="text-[10px] font-bold text-emerald-700">
+                                {scheduledCount}/{expectedTotal} scheduled
+                              </div>
+                            ) : (
+                              <div className="text-[10px] font-bold text-amber-700">
+                                {scheduledCount}/{expectedTotal} placed
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-5 py-3 text-right whitespace-nowrap">
                           {canManageRow ? (

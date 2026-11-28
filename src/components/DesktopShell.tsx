@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { ActiveTab, AppState, AuthSession, ShiftType } from '../types/timetable';
 import { getBrandTheme } from '../utils/branding';
+import { isSubjectAssignedToDepartment } from '../utils/scheduler';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UniversityBrandMark } from './UniversityBrandMark';
 
@@ -141,11 +142,22 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
 
     const scopeDepts = session.role === 'admin' && !isSuperAdmin ? new Set(allowedDepts) : null;
 
+    const teachingInScopeIds = new Set<string>();
+    if (scopeDepts) {
+      for (const s of state.subjects) {
+        if (s.teacherId && Array.from(scopeDepts).some((dId) => isSubjectAssignedToDepartment(s, dId))) {
+          teachingInScopeIds.add(s.teacherId);
+        }
+      }
+    }
+
     const teachers =
       session.role === 'admin'
         ? state.teachers
             .filter((t) => {
-              if (scopeDepts && !scopeDepts.has(t.departmentId)) return false;
+              if (scopeDepts && !scopeDepts.has(t.departmentId) && !teachingInScopeIds.has(t.id)) {
+                return false;
+              }
               return (
                 t.name.toLowerCase().includes(q) ||
                 t.employeeCode.toLowerCase().includes(q) ||
@@ -157,7 +169,12 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
 
     const subjects = state.subjects
       .filter((s) => {
-        if (scopeDepts && !scopeDepts.has(s.departmentId)) return false;
+        if (
+          scopeDepts &&
+          !Array.from(scopeDepts).some((dId) => isSubjectAssignedToDepartment(s, dId))
+        ) {
+          return false;
+        }
         return (
           s.name.toLowerCase().includes(q) ||
           s.code.toLowerCase().includes(q) ||
@@ -217,11 +234,11 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   const SidebarContent = () => (
     <div
       style={{ backgroundColor: brand.primaryColor }}
-      className="flex h-full flex-col justify-between text-white"
+      className="flex min-h-full w-full flex-col justify-between bg-[#0F294A] text-white"
     >
-      <div className="space-y-6 p-4">
+      <div className="space-y-4 p-3.5 sm:p-4">
         {/* Brand Block */}
-        <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-4">
+        <div className="flex items-center justify-between gap-2 border-b border-white/15 pb-3.5">
           <button
             type="button"
             onClick={() => {
@@ -252,15 +269,15 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
         </div>
 
         {/* Portal Identity Summary */}
-        <div className="rounded-xl border border-white/15 bg-white/8 px-3.5 py-3">
+        <div className="rounded-xl border border-white/20 bg-white/12 px-3.5 py-2.5">
           <p className="truncate font-display text-sm font-extrabold text-white">
             {portalTitle}
           </p>
-          <p className="mt-0.5 truncate text-[11px] font-medium text-amber-200/90">
+          <p className="mt-0.5 truncate text-[11px] font-semibold text-amber-200">
             {portalMeta}
           </p>
           {session.userEmail && (
-            <p className="mt-1 truncate font-mono text-[10px] text-slate-300">
+            <p className="mt-1 truncate font-mono text-[10px] text-white/80">
               {session.userEmail}
             </p>
           )}
@@ -280,14 +297,14 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                     setTabletDrawerOpen(false);
                   }}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`flex w-full min-h-[42px] items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`flex w-full min-h-[38px] items-center gap-3 rounded-xl px-3.5 py-2 text-sm transition-colors whitespace-nowrap cursor-pointer ${
                     isActive
                       ? 'bg-white text-[#0F294A] font-extrabold shadow-sm'
-                      : 'font-semibold text-slate-200 hover:bg-white/10 hover:text-white'
+                      : 'font-semibold text-white/95 hover:bg-white/15 hover:text-white'
                   }`}
                 >
                   <Icon
-                    className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#1D4ED8]' : 'text-slate-300'}`}
+                    className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#1D4ED8]' : 'text-white/85'}`}
                     aria-hidden="true"
                   />
                   <span>{item.label}</span>
@@ -299,7 +316,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                       onJumpToDepartments();
                       setTabletDrawerOpen(false);
                     }}
-                    className="flex w-full min-h-[42px] items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-200 transition-colors hover:bg-white/10 hover:text-white whitespace-nowrap cursor-pointer"
+                    className="flex w-full min-h-[38px] items-center gap-3 rounded-xl px-3.5 py-2 text-sm font-semibold text-white/95 transition-colors hover:bg-white/15 hover:text-white whitespace-nowrap cursor-pointer"
                   >
                     <Building2 className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
                     <span>Departments ({state.departments.length})</span>
@@ -312,11 +329,14 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       </div>
 
       {/* Sidebar Footer Controls */}
-      <div className="space-y-2 border-t border-white/10 p-4">
+      <div
+        style={{ backgroundColor: brand.primaryColor }}
+        className="space-y-2 border-t border-white/25 bg-[#0F294A] p-3.5 sm:p-4"
+      >
         <button
           type="button"
           onClick={onOpenFrontPage}
-          className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl bg-white/8 px-3.5 py-2 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/15 cursor-pointer"
+          className="flex w-full min-h-[38px] items-center gap-2.5 rounded-xl border border-white/30 bg-white/15 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-white/25 cursor-pointer"
         >
           <Home className="h-3.5 w-3.5 text-amber-300 shrink-0" aria-hidden="true" />
           <span>Front Page</span>
@@ -326,7 +346,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           <button
             type="button"
             onClick={onOpenChangePassword}
-            className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl bg-white/8 px-3.5 py-2 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/15 cursor-pointer"
+            className="flex w-full min-h-[38px] items-center gap-2.5 rounded-xl border border-white/30 bg-white/15 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-white/25 cursor-pointer"
           >
             <KeyRound className="h-3.5 w-3.5 text-amber-300 shrink-0" aria-hidden="true" />
             <span>Change Password</span>
@@ -338,7 +358,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           <button
             type="button"
             onClick={onSwitchRole}
-            className="flex flex-1 min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-white/20 whitespace-nowrap cursor-pointer"
+            className="flex flex-1 min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-rose-400/50 bg-rose-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs transition-colors hover:bg-rose-700 whitespace-nowrap cursor-pointer"
           >
             <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{session.role === 'admin' ? 'Logout' : 'Switch Role'}</span>
@@ -351,8 +371,14 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   return (
     <div className="min-h-[100dvh] oceanic-page-bg text-[#0F172A] flex">
       {/* Persistent Desktop Left Sidebar (lg and above) */}
-      <aside className="no-print hidden lg:block lg:w-64 lg:shrink-0 border-r border-[#1E3F72] shadow-lg">
-        <div className="sticky top-0 h-[100dvh] overflow-y-auto">
+      <aside
+        style={{ backgroundColor: brand.primaryColor }}
+        className="no-print hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 bg-[#0F294A] border-r border-[#1E3F72] shadow-lg"
+      >
+        <div
+          style={{ backgroundColor: brand.primaryColor }}
+          className="sticky top-0 h-[100dvh] w-full overflow-y-auto bg-[#0F294A]"
+        >
           <SidebarContent />
         </div>
       </aside>
@@ -364,7 +390,10 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             className="fixed inset-0 bg-[#0B1F3A]/55 backdrop-blur-xs"
             onClick={() => setTabletDrawerOpen(false)}
           />
-          <aside className="relative z-10 w-64 max-w-[80vw] h-full shadow-2xl">
+          <aside
+            style={{ backgroundColor: brand.primaryColor }}
+            className="relative z-10 w-64 max-w-[80vw] h-full overflow-y-auto bg-[#0F294A] shadow-2xl"
+          >
             <SidebarContent />
           </aside>
         </div>
@@ -509,13 +538,24 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
               </div>
             )}
 
-            {/* Schedule Status Text */}
-            {state.verification.isValid && (
-              <div className="hidden xl:flex items-center gap-1.5 text-xs font-bold text-emerald-700 whitespace-nowrap shrink-0">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                <span>0 Teacher Clashes · Verified</span>
-              </div>
-            )}
+            {/* Schedule Status & Quick Logout */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              {state.verification.isValid && (
+                <div className="hidden xl:flex items-center gap-1.5 text-xs font-bold text-emerald-700 whitespace-nowrap">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                  <span>0 Teacher Clashes · Verified</span>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={onSwitchRole}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-700 transition-colors hover:bg-rose-600 hover:text-white hover:border-rose-600 whitespace-nowrap cursor-pointer"
+                title={session.role === 'admin' ? 'Logout' : 'Switch Role'}
+              >
+                <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{session.role === 'admin' ? 'Logout' : 'Switch Role'}</span>
+              </button>
+            </div>
           </div>
         </header>
 

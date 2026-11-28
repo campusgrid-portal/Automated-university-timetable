@@ -1001,7 +1001,23 @@ export default function App() {
       const res = await bulkImportSubjectsApi(token, rows);
       setState(res.state);
       saveCachedState(res.state);
-      setNeedsRegeneration(true);
+      const unscheduled = res.state.verification?.unscheduledSubjects ?? [];
+      setNeedsRegeneration(unscheduled.length > 0);
+      setGenerationNotice(
+        unscheduled.length > 0
+          ? {
+              type: 'warning',
+              title: `Imported ${res.importedCount} subject(s), with ${unscheduled.length} unscheduled/partial item(s):`,
+              items: unscheduled.map(
+                (u) =>
+                  `${u.code} ${u.name} (Sem ${u.semester} Sec ${u.section} ${u.shift}, ${u.scheduledSessions}/${u.expectedSessions}): ${u.reason}`
+              ),
+            }
+          : {
+              type: 'success',
+              title: `Imported & automatically scheduled ${res.importedCount} subject(s) into the timetable.`,
+            }
+      );
       return { ok: true, importedCount: res.importedCount };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Bulk subject import failed.';
@@ -1105,7 +1121,30 @@ export default function App() {
       const res = await addSubjectApi(token, payload);
       setState(res.state);
       saveCachedState(res.state);
-      setNeedsRegeneration(true);
+      const unscheduled = res.state.verification?.unscheduledSubjects ?? [];
+      const matchingWarnings = unscheduled.filter((u) => u.subjectId === res.subject.id);
+      const placedCount = res.state.timetable.filter((e) => e.subjectId === res.subject.id).length;
+      const teacherName =
+        res.state.teachers.find((t) => t.id === res.subject.teacherId)?.name || 'TBA / Visiting';
+      const deptCode =
+        res.state.departments.find((d) => d.id === res.subject.departmentId)?.code ||
+        res.subject.departmentId;
+      setNeedsRegeneration(matchingWarnings.length > 0);
+      if (matchingWarnings.length > 0) {
+        setGenerationNotice({
+          type: 'warning',
+          title: `Saved "${res.subject.code} ${res.subject.name}", but ${matchingWarnings.length} cohort assignment could not be fully scheduled:`,
+          items: matchingWarnings.map(
+            (u) =>
+              `${deptCode} Sem ${u.semester} Sec ${u.section} ${u.shift} (${u.scheduledSessions}/${u.expectedSessions} hrs): ${u.reason}`
+          ),
+        });
+      } else {
+        setGenerationNotice({
+          type: 'success',
+          title: `Added & scheduled "${res.subject.code} ${res.subject.name}" (${teacherName}) into ${deptCode} Sem ${res.subject.semester} Sec ${res.subject.section} (${res.subject.shift}) — ${placedCount} session(s) placed in timetable.`,
+        });
+      }
       return { ok: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not create subject.';
@@ -1123,7 +1162,25 @@ export default function App() {
       const res = await updateSubjectApi(token, updated);
       setState(res.state);
       saveCachedState(res.state);
-      setNeedsRegeneration(true);
+      const unscheduled = res.state.verification?.unscheduledSubjects ?? [];
+      const matchingWarnings = unscheduled.filter((u) => u.subjectId === res.subject.id);
+      const placedCount = res.state.timetable.filter((e) => e.subjectId === res.subject.id).length;
+      setNeedsRegeneration(matchingWarnings.length > 0);
+      if (matchingWarnings.length > 0) {
+        setGenerationNotice({
+          type: 'warning',
+          title: `Updated "${res.subject.code} ${res.subject.name}", with unscheduled slot warning:`,
+          items: matchingWarnings.map(
+            (u) =>
+              `Sem ${u.semester} Sec ${u.section} ${u.shift} (${u.scheduledSessions}/${u.expectedSessions} hrs): ${u.reason}`
+          ),
+        });
+      } else {
+        setGenerationNotice({
+          type: 'success',
+          title: `Updated & synced "${res.subject.code} ${res.subject.name}" in timetable (${placedCount} active session(s)).`,
+        });
+      }
       return { ok: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not update subject.';
@@ -1161,7 +1218,25 @@ export default function App() {
       const res = await linkCrossDepartmentSubjectApi(token, payload);
       setState(res.state);
       saveCachedState(res.state);
-      setNeedsRegeneration(true);
+      const unscheduled = res.state.verification?.unscheduledSubjects ?? [];
+      const matchingWarnings = unscheduled.filter((u) => u.subjectId === res.subject.id);
+      const placedCount = res.state.timetable.filter((e) => e.subjectId === res.subject.id).length;
+      setNeedsRegeneration(matchingWarnings.length > 0);
+      if (matchingWarnings.length > 0) {
+        setGenerationNotice({
+          type: 'warning',
+          title: `Linked "${res.subject.code} ${res.subject.name}", but could not schedule all slots:`,
+          items: matchingWarnings.map(
+            (u) =>
+              `Sem ${u.semester} Sec ${u.section} ${u.shift} (${u.scheduledSessions}/${u.expectedSessions} hrs): ${u.reason}`
+          ),
+        });
+      } else {
+        setGenerationNotice({
+          type: 'success',
+          title: `Linked & scheduled "${res.subject.code} ${res.subject.name}" into target timetable (${placedCount} session(s) placed).`,
+        });
+      }
       return { ok: true };
     } catch (err) {
       const message =

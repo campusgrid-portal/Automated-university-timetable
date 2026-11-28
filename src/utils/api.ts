@@ -3145,10 +3145,94 @@ export async function deleteTeacherApi(
   return buildPublicAppState(dbObj);
 }
 
+function autoScheduleSubjectCohorts(
+  dbObj: CampusGridDatabase,
+  subjectsToSync: Subject[]
+): UnscheduledSubjectWarning[] {
+  const cohortKeys = new Set<string>();
+  const deptIds = new Set<string>();
+  const subjectIds = new Set<string>();
+
+  for (const sub of subjectsToSync) {
+    if (!sub) continue;
+    subjectIds.add(sub.id);
+    const sec = normalizeSectionName(sub.section);
+    const assigned = Array.from(
+      new Set([sub.departmentId, ...(sub.assignedDepartmentIds || [])])
+    );
+    for (const dId of assigned) {
+      if (!dbObj.departments.some((d) => d.id === dId)) continue;
+      deptIds.add(dId);
+      cohortKeys.add(`${dId}|${sub.semester}|${sub.shift}|${sec}`);
+    }
+  }
+
+  if (cohortKeys.size === 0 || deptIds.size === 0) return [];
+
+  const isCohortMatch = (deptId: string, sem: number, shift: ShiftType, sec?: string) =>
+    cohortKeys.has(`${deptId}|${sem}|${shift}|${normalizeSectionName(sec)}`);
+
+  const lockedEntries: TimetableEntry[] = dbObj.timetable
+    .filter(
+      (e) =>
+        !subjectIds.has(e.subjectId) &&
+        !isCohortMatch(e.departmentId, e.semester, normalizeSubjectShift(e.shift), e.section)
+    )
+    .map((e) => ({
+      ...e,
+      shift: normalizeSubjectShift(e.shift),
+      day: e.day as DayOfWeek,
+    }));
+
+  const scopedDepts: Department[] = dbObj.departments
+    .filter((d) => deptIds.has(d.id))
+    .map((d) => ({ id: d.id, code: d.code, name: d.name, faculty: d.faculty }));
+
+  const scopedSubjects = dbObj.subjects.filter((s) =>
+    Array.from(deptIds).some(
+      (dId) =>
+        isSubjectAssignedToDepartment(s, dId) &&
+        isCohortMatch(dId, s.semester, normalizeSubjectShift(s.shift), s.section)
+    )
+  );
+
+  const mappedTeachers: Teacher[] = dbObj.teachers.map((t) => ({
+    ...t,
+    shift: normalizeTeacherShift(t.shift),
+  }));
+  const mappedRooms: Room[] = dbObj.rooms.map((r) => ({
+    ...r,
+    type: (r.type as RoomType) || 'Lecture Hall',
+    departmentId: r.departmentId ?? null,
+    isOperational: r.isOperational !== false,
+  }));
+
+  const { timetable, verification } = generateTimetable({
+    departments: scopedDepts,
+    semestersCount: dbObj.settings.semestersCount || 8,
+    teachers: mappedTeachers,
+    rooms: mappedRooms,
+    subjects: scopedSubjects,
+    lockedEntries,
+    seed: Date.now() % 1000000,
+  });
+
+  dbObj.timetable = timetable;
+
+  const existingOtherWarnings = (dbObj.unscheduledSubjects || []).filter(
+    (u) =>
+      !subjectIds.has(u.subjectId) &&
+      !isCohortMatch(u.departmentId, u.semester, u.shift, u.section)
+  );
+  const nextWarnings = verification.unscheduledSubjects || [];
+  dbObj.unscheduledSubjects = [...existingOtherWarnings, ...nextWarnings];
+  return nextWarnings;
+}
+
 export async function addSubjectApi(
   token: string,
   subject: Omit<Subject, 'id'>
-): Promise<{ version: number; state: AppState }> {
+): Promise<{ subject: Subject; version: number; state: AppState }> {
   const dbObj = getLocalDb();
   const admin = requirePermissionCtx(dbObj, token, 'manageSubjects');
 
@@ -3279,18 +3363,19 @@ export async function addSubjectApi(
   };
 
   dbObj.subjects.push(newSubject);
+  autoScheduleSubjectCohorts(dbObj, [newSubject]);
   bumpVersion(dbObj);
   appendAuditLog(
     dbObj,
     admin,
     'CREATE_SUBJECT',
     'subject',
-    `Added subject "${newSubject.code} ${newSubject.name}" to ${newSubject.departmentId}.`,
+    `Added & scheduled subject "${newSubject.code} ${newSubject.name}" to ${newSubject.departmentId}.`,
     newSubject.id,
     newSubject.departmentId
   );
   saveLocalDb(dbObj, 'state');
-  return buildPublicAppState(dbObj);
+  return { subject: newSubject, ...buildPublicAppState(dbObj) };
 }
 
 export async function bulkImportSubjectsApi(
@@ -3431,6 +3516,7 @@ export async function bulkImportSubjectsApi(
   for (const s of toInsert) {
     dbObj.subjects.push(s);
   }
+  autoScheduleSubjectCohorts(dbObj, toInsert);
   bumpVersion(dbObj);
   appendAuditLog(
     dbObj,
@@ -3448,7 +3534,7 @@ export async function bulkImportSubjectsApi(
 export async function updateSubjectApi(
   token: string,
   subject: Subject
-): Promise<{ version: number; state: AppState }> {
+): Promise<{ subject: Subject; version: number; state: AppState }> {
   const dbObj = getLocalDb();
   const admin = requirePermissionCtx(dbObj, token, 'manageSubjects');
 
@@ -3597,31 +3683,22 @@ export async function updateSubjectApi(
 
   dbObj.subjects[idx] = updated;
 
-  const targetLabCount = nextIsLab
-    ? Math.max(0, Math.min(updated.lecturesPerWeek, nextLabHours ?? updated.lecturesPerWeek))
-    : 0;
-  let assignedLabCount = 0;
+  const currentScheduledCount = dbObj.timetable.filter((e) => e.subjectId === updated.id).length;
+  const cohortOrStructureChanged =
+    existing.departmentId !== updated.departmentId ||
+    existing.semester !== updated.semester ||
+    existing.shift !== updated.shift ||
+    (existing.section || 'A') !== (updated.section || 'A') ||
+    existing.lecturesPerWeek !== updated.lecturesPerWeek ||
+    existing.isLab !== updated.isLab ||
+    existing.labHoursPerWeek !== updated.labHoursPerWeek ||
+    existing.teacherId !== updated.teacherId ||
+    JSON.stringify(existing.assignedDepartmentIds || []) !==
+      JSON.stringify(updated.assignedDepartmentIds || []) ||
+    currentScheduledCount === 0;
 
-  for (const e of dbObj.timetable) {
-    if (e.subjectId === updated.id) {
-      e.teacherId = updated.teacherId || '';
-      e.parentDepartmentId = updated.parentDepartmentId || updated.departmentId;
-      if (e.departmentId === updated.departmentId) {
-        e.classId = link.classId;
-        e.sectionId = link.sectionId;
-        e.semester = link.semester;
-        e.shift = link.shift;
-        e.section = link.section;
-      }
-      if (!nextIsLab) {
-        e.sessionType = 'Theory';
-      } else if (assignedLabCount < targetLabCount) {
-        e.sessionType = 'Lab';
-        assignedLabCount++;
-      } else {
-        e.sessionType = 'Theory';
-      }
-    }
+  if (cohortOrStructureChanged) {
+    autoScheduleSubjectCohorts(dbObj, [existing, updated]);
   }
 
   bumpVersion(dbObj);
@@ -3635,7 +3712,7 @@ export async function updateSubjectApi(
     updated.departmentId
   );
   saveLocalDb(dbObj, 'state');
-  return buildPublicAppState(dbObj);
+  return { subject: updated, ...buildPublicAppState(dbObj) };
 }
 
 export async function linkCrossDepartmentSubjectApi(
@@ -3722,13 +3799,14 @@ export async function linkCrossDepartmentSubjectApi(
   };
 
   dbObj.subjects.push(linkedSubject);
+  autoScheduleSubjectCohorts(dbObj, [linkedSubject]);
   bumpVersion(dbObj);
   appendAuditLog(
     dbObj,
     admin,
     'LINK_CROSS_DEPT_SUBJECT',
     'subject',
-    `Linked "${linkedSubject.code} ${linkedSubject.name}" (Offered by: ${parentDept}) into ${targetDeptCode} Sem ${link.semester} (${link.shift}).`,
+    `Linked & scheduled "${linkedSubject.code} ${linkedSubject.name}" (Offered by: ${parentDept}) into ${targetDeptCode} Sem ${link.semester} (${link.shift}).`,
     linkedSubject.id,
     targetDeptId
   );
@@ -3918,6 +3996,10 @@ export async function deleteSubjectApi(
 
   dbObj.subjects = dbObj.subjects.filter((s) => s.id !== subjectId);
   dbObj.timetable = dbObj.timetable.filter((e) => e.subjectId !== subjectId);
+  dbObj.unscheduledSubjects = (dbObj.unscheduledSubjects || []).filter(
+    (u) => u.subjectId !== subjectId
+  );
+  autoScheduleSubjectCohorts(dbObj, [existing]);
   bumpVersion(dbObj);
   appendAuditLog(
     dbObj,
