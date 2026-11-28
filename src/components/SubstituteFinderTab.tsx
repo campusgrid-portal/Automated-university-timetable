@@ -73,13 +73,27 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
     [departments, scopedDeptIds]
   );
 
-  const departmentTeachers = useMemo(
-    () =>
-      scopedDeptIds
-        ? teachers.filter((t) => scopedDeptIds.includes(t.departmentId))
-        : teachers,
-    [teachers, scopedDeptIds]
-  );
+  const departmentTeachers = useMemo(() => {
+    if (!scopedDeptIds) return teachers;
+    const teachingInScope = new Set<string>();
+    for (const sub of subjects) {
+      if (
+        sub.teacherId &&
+        (scopedDeptIds.includes(sub.departmentId) ||
+          sub.assignedDepartmentIds?.some((id) => scopedDeptIds.includes(id)))
+      ) {
+        teachingInScope.add(sub.teacherId);
+      }
+    }
+    for (const entry of timetable) {
+      if (entry.teacherId && scopedDeptIds.includes(entry.departmentId)) {
+        teachingInScope.add(entry.teacherId);
+      }
+    }
+    return teachers.filter(
+      (t) => scopedDeptIds.includes(t.departmentId) || teachingInScope.has(t.id)
+    );
+  }, [teachers, scopedDeptIds, subjects, timetable]);
 
   // Today's Absent Log controls
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateString());
@@ -207,12 +221,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
     }
 
     return teachers
-      .filter(
-        (t) =>
-          t.departmentId === activeAbsentTeacher.departmentId &&
-          t.id !== activeAbsentTeacher.id &&
-          !busyAtSlot.has(t.id)
-      )
+      .filter((t) => t.id !== activeAbsentTeacher.id && !busyAtSlot.has(t.id))
       .map((t) => {
         const dayLoad = dailyCounts.get(t.id) || 0;
         const weeklyLoad = timetable.filter((e) => e.teacherId === t.id).length;
@@ -222,6 +231,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
           (t.unavailableDays?.includes(selectedDay as DayOfWeek) ?? false) ||
           (t.unavailableSlots?.includes(selectedSlotIdx) ?? false);
         const matchesShift = t.shift === 'Both' || t.shift === slotShift;
+        const sameDept = t.departmentId === activeAbsentTeacher.departmentId;
         const underDailyCap =
           dayLoad < t.maxLecturesPerDay &&
           weeklyLoad < weeklyCap &&
@@ -235,6 +245,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
           isMarkedAbsent,
           isUnavailableSetting,
           matchesShift,
+          sameDept,
           underDailyCap,
         };
       })
@@ -242,6 +253,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
         const aIdeal = a.underDailyCap && a.matchesShift;
         const bIdeal = b.underDailyCap && b.matchesShift;
         if (aIdeal !== bIdeal) return aIdeal ? -1 : 1;
+        if (a.sameDept !== b.sameDept) return a.sameDept ? -1 : 1;
         if (a.underDailyCap !== b.underDailyCap) return a.underDailyCap ? -1 : 1;
         if (a.isMarkedAbsent !== b.isMarkedAbsent) return a.isMarkedAbsent ? 1 : -1;
         if (a.isUnavailableSetting !== b.isUnavailableSetting) return a.isUnavailableSetting ? 1 : -1;
@@ -634,7 +646,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
         <div className="rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E3F72] bg-[#0F294A] px-6 py-4">
             <h3 className="font-display text-base font-extrabold text-white">
-              Available Teachers — {absentDept?.name}
+              Available Free University Teachers ({absentDept?.code || absentDept?.name || 'Dept'} first)
             </h3>
             <span className="text-xs font-bold text-amber-300 tabular-nums">
               {availableTeachers.filter((x) => x.underDailyCap).length} eligible under daily limit ·{' '}
@@ -647,7 +659,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
               <thead>
                 <tr className="border-b border-slate-200 bg-[#F1F5F9] text-xs font-extrabold text-[#0F294A]">
                   <th className="px-6 py-3">ID</th>
-                  <th className="px-6 py-3">Teacher &amp; Qualification</th>
+                  <th className="px-6 py-3">Teacher, Dept &amp; Qualification</th>
                   <th className="px-6 py-3">Shift</th>
                   <th className="px-6 py-3 text-right">{selectedDay} Load</th>
                   <th className="px-6 py-3 text-right">Weekly Load</th>
@@ -662,7 +674,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
                       colSpan={affectedEntry ? 7 : 6}
                       className="px-6 py-10 text-center text-sm font-medium text-slate-500"
                     >
-                      No free teachers found in {absentDept?.name} for this slot.
+                      No free teachers found across any department for this slot.
                     </td>
                   </tr>
                 ) : (
@@ -676,13 +688,29 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
                       isUnavailableSetting,
                       matchesShift,
                       underDailyCap,
-                    }) => (
+                    }) => {
+                      const tDept = deptMap.get(teacher.departmentId);
+                      const isOtherDept = activeAbsentTeacher && teacher.departmentId !== activeAbsentTeacher.departmentId;
+                      return (
                       <tr key={teacher.id} className="hover:bg-[#F8FAFC] transition-colors">
                         <td className="px-6 py-3.5 font-mono text-xs font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
                           {teacher.employeeCode}
                         </td>
                         <td className="px-6 py-3.5">
-                          <div className="font-bold text-[#0F294A]">{teacher.name}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-[#0F294A]">{teacher.name}</span>
+                            {tDept && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
+                                  isOtherDept
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-blue-50 text-[#1D4ED8]'
+                                }`}
+                              >
+                                {tDept.code}
+                              </span>
+                            )}
+                          </div>
                           {teacher.qualification && (
                             <div className="mt-0.5 text-xs font-medium text-slate-500">
                               {teacher.qualification}
@@ -725,7 +753,8 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
                           </td>
                         )}
                       </tr>
-                    )
+                      );
+                    }
                   )
                 )}
               </tbody>

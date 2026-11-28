@@ -465,6 +465,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [sTeacherId, setSTeacherId] = useState('');
   const [sError, setSError] = useState<string | null>(null);
   const [sSaving, setSSaving] = useState(false);
+  const [sTeacherDeptFilter, setSTeacherDeptFilter] = useState<string>('all');
+  const [sTeacherSearch, setSTeacherSearch] = useState<string>('');
+  const [showAllUniversityFaculty, setShowAllUniversityFaculty] = useState<boolean>(false);
 
   // Link Cross-Department / Compulsory Subject modal state
   const [linkModalOpen, setLinkModalOpen] = useState(false);
@@ -477,6 +480,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [linkShift, setLinkShift] = useState<ShiftType>('Morning');
   const [linkSection, setLinkSection] = useState('A');
   const [linkTeacherId, setLinkTeacherId] = useState('');
+  const [linkTeacherDeptFilter, setLinkTeacherDeptFilter] = useState<string>('all');
+  const [linkTeacherSearch, setLinkTeacherSearch] = useState<string>('');
   const [linkSaving, setLinkSaving] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
 
@@ -710,18 +715,33 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
 
   const filteredTeachers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return scopedTeachersList.filter((t) => {
+    const baseList =
+      showAllUniversityFaculty && !isSuperAdmin ? teachers : scopedTeachersList;
+    return baseList.filter((t) => {
       if (deptFilter !== 'all' && t.departmentId !== deptFilter) return false;
       if (shiftFilter !== 'all' && t.shift !== shiftFilter) return false;
       if (!q) return true;
+      const dName = deptMap.get(t.departmentId)?.name.toLowerCase() ?? '';
+      const dCode = deptMap.get(t.departmentId)?.code.toLowerCase() ?? '';
       return (
         t.name.toLowerCase().includes(q) ||
         t.employeeCode.toLowerCase().includes(q) ||
         t.shift.toLowerCase().includes(q) ||
+        dName.includes(q) ||
+        dCode.includes(q) ||
         (t.qualification?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [scopedTeachersList, deptFilter, shiftFilter, searchQuery]);
+  }, [
+    scopedTeachersList,
+    teachers,
+    showAllUniversityFaculty,
+    isSuperAdmin,
+    deptFilter,
+    shiftFilter,
+    searchQuery,
+    deptMap,
+  ]);
 
   const filteredSubjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -940,6 +960,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSReqEquip('');
     setSLectures(3);
     setSTeacherId(eligibleTeacher?.id || '');
+    setSTeacherDeptFilter('all');
+    setSTeacherSearch('');
     setSError(null);
     setSSaving(false);
     setSubjectModal({ open: true });
@@ -977,6 +999,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSReqEquip(s.requiredEquipment || '');
     setSLectures(totalHrs);
     setSTeacherId(s.teacherId || '');
+    setSTeacherDeptFilter('all');
+    setSTeacherSearch('');
     setSError(null);
     setSSaving(false);
     setSubjectModal({ open: true, editing: s });
@@ -1005,6 +1029,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setLinkShift(preset?.shift ?? 'Morning');
     setLinkSection(preset?.section || 'A');
     setLinkTeacherId(firstExternal?.teacherId || '');
+    setLinkTeacherDeptFilter('all');
+    setLinkTeacherSearch('');
     setLinkError(null);
     setLinkSaving(false);
     setLinkModalOpen(true);
@@ -1270,7 +1296,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       name: sName.trim(),
       departmentId: sDept,
       parentDepartmentId: sParentDept || sDept,
-      assignedDepartmentIds: Array.from(new Set([sDept, ...(isSuperAdmin ? sAssignedDepts : [])])),
+      assignedDepartmentIds: Array.from(new Set([sDept, ...sAssignedDepts])),
       classId: sClassId || undefined,
       sectionId: resolvedSectionId || undefined,
       semester: Number(sSem),
@@ -1576,16 +1602,43 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     }
   };
 
-  const departmentTeachersForSubject = useMemo(() => {
-    const inDept = teachers.filter((t) => t.departmentId === sDept);
-    const shiftMatches = inDept.filter((t) => t.shift === 'Both' || t.shift === sShift);
-    return shiftMatches.length > 0 ? shiftMatches : inDept;
-  }, [teachers, sDept, sShift]);
+  const filteredTeachersForSubjectModal = useMemo(() => {
+    const q = sTeacherSearch.trim().toLowerCase();
+    return teachers.filter((t) => {
+      if (sTeacherDeptFilter !== 'all' && t.departmentId !== sTeacherDeptFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const dCode = deptMap.get(t.departmentId)?.code.toLowerCase() ?? '';
+      const dName = deptMap.get(t.departmentId)?.name.toLowerCase() ?? '';
+      return (
+        t.name.toLowerCase().includes(q) ||
+        t.employeeCode.toLowerCase().includes(q) ||
+        (t.qualification?.toLowerCase().includes(q) ?? false) ||
+        dCode.includes(q) ||
+        dName.includes(q)
+      );
+    });
+  }, [teachers, sTeacherDeptFilter, sTeacherSearch, deptMap]);
 
-  const otherDepartmentTeachersForSubject = useMemo(
-    () => teachers.filter((t) => t.departmentId !== sDept),
-    [teachers, sDept]
-  );
+  const filteredTeachersForLinkModal = useMemo(() => {
+    const q = linkTeacherSearch.trim().toLowerCase();
+    return teachers.filter((t) => {
+      if (linkTeacherDeptFilter !== 'all' && t.departmentId !== linkTeacherDeptFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const dCode = deptMap.get(t.departmentId)?.code.toLowerCase() ?? '';
+      const dName = deptMap.get(t.departmentId)?.name.toLowerCase() ?? '';
+      return (
+        t.name.toLowerCase().includes(q) ||
+        t.employeeCode.toLowerCase().includes(q) ||
+        (t.qualification?.toLowerCase().includes(q) ?? false) ||
+        dCode.includes(q) ||
+        dName.includes(q)
+      );
+    });
+  }, [teachers, linkTeacherDeptFilter, linkTeacherSearch, deptMap]);
 
   return (
     <div className="space-y-6">
@@ -1924,6 +1977,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   setSelectedSectionId(null);
                   setSearchQuery('');
                   setShiftFilter('all');
+                  if (scopedDeptIds && scopedDeptIds.length === 1) {
+                    setDeptFilter(scopedDeptIds[0]);
+                  }
                 }}
                 className={`rounded-lg px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
                   entityTab === 'classes'
@@ -1941,6 +1997,11 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   setEntityTab('teachers');
                   setSearchQuery('');
                   setShiftFilter('all');
+                  if (showAllUniversityFaculty && !isSuperAdmin) {
+                    setDeptFilter('all');
+                  } else if (scopedDeptIds && scopedDeptIds.length === 1) {
+                    setDeptFilter(scopedDeptIds[0]);
+                  }
                 }}
                 className={`rounded-lg px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
                   entityTab === 'teachers'
@@ -1958,6 +2019,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   setEntityTab('subjects');
                   setSearchQuery('');
                   setShiftFilter('all');
+                  if (scopedDeptIds && scopedDeptIds.length === 1) {
+                    setDeptFilter(scopedDeptIds[0]);
+                  }
                 }}
                 className={`rounded-lg px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
                   entityTab === 'subjects'
@@ -2033,17 +2097,30 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   <>
                     <select
                       value={deptFilter}
-                      disabled={Boolean(scopedDeptIds && scopedDeptIds.length === 1)}
+                      disabled={Boolean(
+                        scopedDeptIds &&
+                          scopedDeptIds.length === 1 &&
+                          !(entityTab === 'teachers' && showAllUniversityFaculty && !isSuperAdmin)
+                      )}
                       onChange={(e) => setDeptFilter(e.target.value)}
                       aria-label="Filter by department"
                       className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] disabled:bg-slate-100 disabled:opacity-80 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
                     >
-                      {(!scopedDeptIds || scopedDeptIds.length > 1) && (
+                      {(!scopedDeptIds ||
+                        scopedDeptIds.length > 1 ||
+                        (entityTab === 'teachers' && showAllUniversityFaculty && !isSuperAdmin)) && (
                         <option value="all">
-                          {scopedDeptIds ? 'All Assigned Departments' : 'All Departments'}
+                          {entityTab === 'teachers' && showAllUniversityFaculty && !isSuperAdmin
+                            ? 'All University Departments'
+                            : scopedDeptIds
+                            ? 'All Assigned Departments'
+                            : 'All Departments'}
                         </option>
                       )}
-                      {visibleDepartments.map((d) => (
+                      {(entityTab === 'teachers' && showAllUniversityFaculty && !isSuperAdmin
+                        ? departments
+                        : visibleDepartments
+                      ).map((d) => (
                         <option key={d.id} value={d.id}>
                           {d.name}
                         </option>
@@ -2061,6 +2138,26 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                       <option value="Evening">Evening Shift</option>
                       {entityTab === 'teachers' && <option value="Both">Both Shifts</option>}
                     </select>
+
+                    {entityTab === 'teachers' && !isSuperAdmin && (
+                      <label className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0F294A] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showAllUniversityFaculty}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setShowAllUniversityFaculty(checked);
+                            if (checked) {
+                              setDeptFilter('all');
+                            } else if (scopedDeptIds && scopedDeptIds.length === 1) {
+                              setDeptFilter(scopedDeptIds[0]);
+                            }
+                          }}
+                          className="accent-[#1D4ED8]"
+                        />
+                        Include Other Depts Faculty ({teachers.length})
+                      </label>
+                    )}
                   </>
                 )}
 
@@ -2197,6 +2294,10 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                           sub.sectionId === sec.id ||
                           (!sub.sectionId &&
                             sub.classId === activeClassObj.id &&
+                            (sub.section || 'A') === sec.name) ||
+                          (isSubjectAssignedToDepartment(sub, activeClassObj.departmentId) &&
+                            sub.semester === activeClassObj.semester &&
+                            sub.shift === activeClassObj.shift &&
                             (sub.section || 'A') === sec.name)
                       );
                       const secSessions = timetable.filter(
@@ -2204,6 +2305,10 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                           e.sectionId === sec.id ||
                           (!e.sectionId &&
                             e.classId === activeClassObj.id &&
+                            (e.section || 'A') === sec.name) ||
+                          (e.departmentId === activeClassObj.departmentId &&
+                            e.semester === activeClassObj.semester &&
+                            e.shift === activeClassObj.shift &&
                             (e.section || 'A') === sec.name)
                       ).length;
 
@@ -2267,9 +2372,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   (!sub.sectionId &&
                     sub.classId === activeClassObj.id &&
                     (sub.section || 'A') === activeSectionObj.name) ||
-                  (!sub.sectionId &&
-                    !sub.classId &&
-                    isSubjectAssignedToDepartment(sub, activeClassObj.departmentId) &&
+                  (isSubjectAssignedToDepartment(sub, activeClassObj.departmentId) &&
                     sub.semester === activeClassObj.semester &&
                     sub.shift === activeClassObj.shift &&
                     (sub.section || 'A') === activeSectionObj.name)
@@ -2279,6 +2382,10 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   e.sectionId === activeSectionObj.id ||
                   (!e.sectionId &&
                     e.classId === activeClassObj.id &&
+                    (e.section || 'A') === activeSectionObj.name) ||
+                  (e.departmentId === activeClassObj.departmentId &&
+                    e.semester === activeClassObj.semester &&
+                    e.shift === activeClassObj.shift &&
                     (e.section || 'A') === activeSectionObj.name)
               );
               const secStudents = activeSectionObj.students ?? [];
@@ -3454,8 +3561,18 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                       setSAssignedDepts((prev) =>
                         Array.from(new Set([nextDept, ...prev.filter((d) => d !== sDept)]))
                       );
-                      setSClassId('');
-                      setSSectionId('');
+                      const matchingCls = classes.find(
+                        (c) => c.departmentId === nextDept && c.semester === sSem && c.shift === sShift
+                      );
+                      setSClassId(matchingCls?.id || '');
+                      if (matchingCls) {
+                        const clsSecs = sections.filter((sec) => sec.classId === matchingCls.id);
+                        const matchSec = clsSecs.find((sec) => sec.name === sSection) || clsSecs[0];
+                        setSSectionId(matchSec?.id || '');
+                        if (matchSec) setSSection(matchSec.name);
+                      } else {
+                        setSSectionId('');
+                      }
                       const firstInDept = teachers.find(
                         (t) => t.departmentId === nextDept && (t.shift === 'Both' || t.shift === sShift)
                       ) || teachers.find((t) => t.departmentId === nextDept);
@@ -3472,7 +3589,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 </div>
               </div>
 
-              {isSuperAdmin && departments.length > 1 && (
+              {departments.length > 1 && (isSuperAdmin || (scopedDeptIds && scopedDeptIds.length > 1) || sAssignedDepts.some((id) => id !== sDept)) && (
                 <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
                   <label className="block text-xs font-bold text-[#0F294A] mb-1.5">
                     Also Assign / Map to Additional Departments (Optional — HEC Shared Course)
@@ -3481,10 +3598,14 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     {departments.map((d) => {
                       const isPrimary = d.id === sDept;
                       const isChecked = isPrimary || sAssignedDepts.includes(d.id);
+                      const canToggleDept =
+                        !isPrimary && (isSuperAdmin || Boolean(scopedDeptIds?.includes(d.id)));
                       return (
                         <label
                           key={d.id}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold cursor-pointer ${
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                            canToggleDept ? 'cursor-pointer' : 'cursor-default opacity-80'
+                          } ${
                             isChecked
                               ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
                               : 'border-slate-300 bg-white text-slate-600'
@@ -3493,8 +3614,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                           <input
                             type="checkbox"
                             checked={isChecked}
-                            disabled={isPrimary}
+                            disabled={!canToggleDept}
                             onChange={(e) => {
+                              if (!canToggleDept) return;
                               if (e.target.checked) {
                                 setSAssignedDepts((prev) => Array.from(new Set([...prev, d.id])));
                               } else {
@@ -3520,7 +3642,22 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   </label>
                   <select
                     value={sSem}
-                    onChange={(e) => setSSem(Number(e.target.value))}
+                    onChange={(e) => {
+                      const nextSem = Number(e.target.value);
+                      setSSem(nextSem);
+                      const matchingCls = classes.find(
+                        (c) => c.departmentId === sDept && c.semester === nextSem && c.shift === sShift
+                      );
+                      setSClassId(matchingCls?.id || '');
+                      if (matchingCls) {
+                        const clsSecs = sections.filter((sec) => sec.classId === matchingCls.id);
+                        const matchSec = clsSecs.find((sec) => sec.name === sSection) || clsSecs[0];
+                        setSSectionId(matchSec?.id || '');
+                        if (matchSec) setSSection(matchSec.name);
+                      } else {
+                        setSSectionId('');
+                      }
+                    }}
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                   >
                     {Array.from({ length: semestersCount }, (_, i) => i + 1).map((sem) => (
@@ -3575,7 +3712,22 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   </label>
                   <select
                     value={sShift}
-                    onChange={(e) => setSShift(e.target.value as ShiftType)}
+                    onChange={(e) => {
+                      const nextShift = e.target.value as ShiftType;
+                      setSShift(nextShift);
+                      const matchingCls = classes.find(
+                        (c) => c.departmentId === sDept && c.semester === sSem && c.shift === nextShift
+                      );
+                      setSClassId(matchingCls?.id || '');
+                      if (matchingCls) {
+                        const clsSecs = sections.filter((sec) => sec.classId === matchingCls.id);
+                        const matchSec = clsSecs.find((sec) => sec.name === sSection) || clsSecs[0];
+                        setSSectionId(matchSec?.id || '');
+                        if (matchSec) setSSection(matchSec.name);
+                      } else {
+                        setSSectionId('');
+                      }
+                    }}
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                   >
                     <option value="Morning">Morning</option>
@@ -3627,35 +3779,84 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 )}
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Assigned Teacher (Any Department or TBA / Visiting)
-                </label>
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Assigned Teacher (All {teachers.length} Faculty Across All Departments)
+                  </label>
+                  <span className="text-[11px] font-bold text-[#1D4ED8] tabular-nums">
+                    {filteredTeachersForSubjectModal.length} matching
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    value={sTeacherDeptFilter}
+                    onChange={(e) => setSTeacherDeptFilter(e.target.value)}
+                    aria-label="Filter faculty by department"
+                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-[#0F294A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    <option value="all">All Departments ({teachers.length} Faculty)</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name} ({teachers.filter((t) => t.departmentId === d.id).length})
+                      </option>
+                    ))}
+                  </select>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={sTeacherSearch}
+                      onChange={(e) => setSTeacherSearch(e.target.value)}
+                      placeholder="Search teacher name, ID, degree..."
+                      className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white pl-8 pr-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                    />
+                  </div>
+                </div>
                 <select
                   value={sTeacherId}
                   onChange={(e) => setSTeacherId(e.target.value)}
                   className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                 >
                   <option value="">TBA / Visiting Faculty (Assign Later)</option>
-                  {departmentTeachersForSubject.length > 0 && (
-                    <optgroup label={`${deptMap.get(sDept)?.code || 'Department'} Faculty`}>
-                      {departmentTeachersForSubject.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({formatTeacherShiftText(t.shift)})
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {otherDepartmentTeachersForSubject.length > 0 && (
-                    <optgroup label="Other Departments (General Ed / Arts / Cross-Dept)">
-                      {otherDepartmentTeachersForSubject.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          [{deptMap.get(t.departmentId)?.code || 'DEPT'}] {t.name} (
-                          {formatTeacherShiftText(t.shift)})
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
+                  {(() => {
+                    const selectedTeacherObj = teachers.find((t) => t.id === sTeacherId);
+                    const ensureSelectedVisible =
+                      selectedTeacherObj &&
+                      !filteredTeachersForSubjectModal.some((t) => t.id === selectedTeacherObj.id);
+                    const orderedDepts = [
+                      ...departments.filter((d) => d.id === sDept),
+                      ...departments.filter((d) => d.id === sParentDept && d.id !== sDept),
+                      ...departments.filter((d) => d.id !== sDept && d.id !== sParentDept),
+                    ];
+                    return (
+                      <>
+                        {ensureSelectedVisible && selectedTeacherObj && (
+                          <option key={selectedTeacherObj.id} value={selectedTeacherObj.id}>
+                            [{deptMap.get(selectedTeacherObj.departmentId)?.code || 'DEPT'}] {selectedTeacherObj.name} ({formatTeacherShiftText(selectedTeacherObj.shift)})
+                          </option>
+                        )}
+                        {orderedDepts.map((dept) => {
+                          const deptTeachers = filteredTeachersForSubjectModal.filter(
+                            (t) => t.departmentId === dept.id
+                          );
+                          if (deptTeachers.length === 0) return null;
+                          return (
+                            <optgroup
+                              key={dept.id}
+                              label={`${dept.code} — ${dept.name} (${deptTeachers.length})`}
+                            >
+                              {deptTeachers.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  [{dept.code}] {t.name} ({formatTeacherShiftText(t.shift)})
+                                </option>
+                              ))}
+                            </optgroup>
+                          );
+                        })}
+                      </>
+                    );
+                  })()}
                 </select>
               </div>
 
@@ -4872,22 +5073,64 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Faculty Assignment (Keep Offering Dept Teacher or Reassign)
-                </label>
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Faculty Assignment (All {teachers.length} Faculty Across All Departments)
+                  </label>
+                  <span className="text-[11px] font-bold text-[#1D4ED8] tabular-nums">
+                    {filteredTeachersForLinkModal.length} matching
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    value={linkTeacherDeptFilter}
+                    onChange={(e) => setLinkTeacherDeptFilter(e.target.value)}
+                    aria-label="Filter faculty by department in link modal"
+                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-[#0F294A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    <option value="all">All Departments ({teachers.length} Faculty)</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name} ({teachers.filter((t) => t.departmentId === d.id).length})
+                      </option>
+                    ))}
+                  </select>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={linkTeacherSearch}
+                      onChange={(e) => setLinkTeacherSearch(e.target.value)}
+                      placeholder="Search teacher name, ID, degree..."
+                      className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white pl-8 pr-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                    />
+                  </div>
+                </div>
                 <select
                   value={linkTeacherId}
                   onChange={(e) => setLinkTeacherId(e.target.value)}
                   className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                 >
                   <option value="">TBA / Visiting Faculty (Assign Later)</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      [{deptMap.get(t.departmentId)?.code || 'DEPT'}] {t.name} (
-                      {formatTeacherShiftText(t.shift)})
-                    </option>
-                  ))}
+                  {departments.map((dept) => {
+                    const deptTeachers = filteredTeachersForLinkModal.filter(
+                      (t) => t.departmentId === dept.id
+                    );
+                    if (deptTeachers.length === 0) return null;
+                    return (
+                      <optgroup
+                        key={dept.id}
+                        label={`${dept.code} — ${dept.name} (${deptTeachers.length})`}
+                      >
+                        {deptTeachers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            [{dept.code}] {t.name} ({formatTeacherShiftText(t.shift)})
+                          </option>
+                        ))}
+                      </optgroup>
+                    );
+                  })}
                 </select>
               </div>
 

@@ -27,6 +27,7 @@ import type {
   DayOfWeek,
 } from '../types/timetable';
 import { getSafeExportPrefix } from '../utils/branding';
+import { isSubjectAssignedToDepartment } from '../utils/scheduler';
 
 interface DashboardTabProps {
   state: AppState;
@@ -115,7 +116,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   );
 
   const scopedSubjects = useMemo(
-    () => (isAdmin ? subjects.filter((s) => activeScopeIds.includes(s.departmentId)) : subjects),
+    () =>
+      isAdmin
+        ? subjects.filter((s) =>
+            activeScopeIds.some((deptId) => isSubjectAssignedToDepartment(s, deptId))
+          )
+        : subjects,
     [isAdmin, subjects, activeScopeIds]
   );
 
@@ -454,6 +460,39 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           )}
         </div>
       </div>
+
+      {(() => {
+        const scopedUnscheduled = (verification.unscheduledSubjects ?? []).filter(
+          (u) => !isAdmin || activeScopeIds.includes(u.departmentId)
+        );
+        if (scopedUnscheduled.length === 0) return null;
+        return (
+          <div
+            role="alert"
+            className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 shadow-xs"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="font-extrabold text-amber-900">
+                  {scopedUnscheduled.length} Subject(s) Could Not Be Fully Scheduled
+                </p>
+                <ul className="space-y-1 list-disc pl-4 font-medium text-amber-900">
+                  {scopedUnscheduled.map((u) => (
+                    <li key={`${u.departmentId}|${u.subjectId}`}>
+                      <strong>
+                        {u.code} — {u.name}
+                      </strong>{' '}
+                      (Sem {u.semester} · Sec {u.section} · {u.shift}, {u.scheduledSessions}/{u.expectedSessions} hrs):{' '}
+                      {u.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 4 Summary KPI Cards */}
       <section aria-label="Department summary metrics" className="grid grid-cols-2 gap-3.5 lg:grid-cols-4 lg:gap-4">

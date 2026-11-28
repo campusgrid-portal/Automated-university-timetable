@@ -359,6 +359,13 @@ const TEACHER_SPECS: TeacherSeedSpec[] = [
   { name: 'Dr. Muhammad Azam', qualification: 'PhD Islamic Studies & Ethics (Visiting/Compulsory)', departmentId: 'dept-bba', shift: 'Both', isCompulsory: true },
   { name: 'Ms. Sadia Noor', qualification: 'MPhil Business English (Visiting/Compulsory)', departmentId: 'dept-bba', shift: 'Both', isCompulsory: true },
   { name: 'Mr. Waqar Younas', qualification: 'MPhil Quantitative & Business Stats (Visiting/Compulsory)', departmentId: 'dept-bba', shift: 'Both', isCompulsory: true },
+  // Additional Dedicated Visiting / General Education Faculty (6) for balanced cross-department load
+  { name: 'Qari Dr. Abdul Quddus', qualification: 'PhD Quranic Studies & Tafseer (Visiting/Compulsory)', departmentId: 'dept-it', shift: 'Both', isCompulsory: true },
+  { name: 'Dr. Rukhsana Kausar', qualification: 'PhD Applied Statistics & Probability (Visiting/Compulsory)', departmentId: 'dept-cs', shift: 'Both', isCompulsory: true },
+  { name: 'Prof. Anwar ul Haq', qualification: 'MPhil English Communication (Visiting/Compulsory)', departmentId: 'dept-se', shift: 'Both', isCompulsory: true },
+  { name: 'Dr. Zulfiqar Ali Shah', qualification: 'PhD Mathematics & Statistics (Visiting/Compulsory)', departmentId: 'dept-ds', shift: 'Both', isCompulsory: true },
+  { name: 'Dr. Tahira Bibi', qualification: 'PhD Islamic & Quranic Sciences (Visiting/Compulsory)', departmentId: 'dept-cs', shift: 'Both', isCompulsory: true },
+  { name: 'Mr. Kamran Qureshi', qualification: 'MPhil Pakistan Studies & Ethics (Visiting/Compulsory)', departmentId: 'dept-bba', shift: 'Both', isCompulsory: true },
 ];
 
 export const DEFAULT_TEACHERS: Teacher[] = TEACHER_SPECS.map((spec, idx) => {
@@ -654,6 +661,7 @@ function buildCohortsAndSubjects(
 
   const pickTeacher = (
     deptId: string,
+    parentDeptId: string | undefined,
     shift: ShiftType,
     isCompulsorySubject: boolean,
     weeklyHours: number,
@@ -663,6 +671,25 @@ function buildCohortsAndSubjects(
       (t) => t.shift === 'Both' || t.shift === shift
     );
 
+    const parent = (parentDeptId || '').trim();
+    const isRealParentDept = departments.some((d) => d.id === parent);
+
+    const matchesParentDiscipline = (t: Teacher): boolean => {
+      const q = (t.qualification || '').toLowerCase();
+      if (parent === 'Islamic Studies') return q.includes('islamic') || q.includes('quran') || q.includes('tafseer');
+      if (parent === 'Mathematics & Statistics') return q.includes('math') || q.includes('stat') || q.includes('algebra') || q.includes('calculus');
+      if (parent === 'English & Humanities') return q.includes('english') || q.includes('linguistics');
+      if (parent === 'Pakistan Studies') return q.includes('pakistan') || q.includes('constitutional');
+      if (parent === 'Management Sciences' || parent === 'General Education') {
+        return q.includes('management') || q.includes('ethics') || t.departmentId === 'dept-bba';
+      }
+      return false;
+    };
+
+    const parentDisciplinePool = parent ? eligibleShift.filter(matchesParentDiscipline) : [];
+    const parentDeptPool = isRealParentDept
+      ? eligibleShift.filter((t) => t.departmentId === parent && !isCompulsoryTeacher(t))
+      : [];
     const sameDeptCompulsory = eligibleShift.filter(
       (t) => t.departmentId === deptId && isCompulsoryTeacher(t)
     );
@@ -672,33 +699,49 @@ function buildCohortsAndSubjects(
     );
 
     const pools = isCompulsorySubject
-      ? [sameDeptCompulsory, anyDeptCompulsory, sameDeptCore, eligibleShift]
+      ? [parentDisciplinePool, sameDeptCompulsory, anyDeptCompulsory, parentDeptPool, sameDeptCore, eligibleShift]
+      : isRealParentDept
+      ? [parentDeptPool, sameDeptCore, eligibleShift]
       : [sameDeptCore, eligibleShift];
 
     for (const pool of pools) {
       if (pool.length === 0) continue;
-      // Sort by lowest current assigned hours (preserving deterministic tie-break)
       const sorted = [...pool].sort((a, b) => {
         const loadA = teacherAssignedHours.get(a.id) || 0;
         const loadB = teacherAssignedHours.get(b.id) || 0;
         if (loadA !== loadB) return loadA - loadB;
         return a.id.localeCompare(b.id);
       });
-      const capOk = sorted.find((t) => {
+      const softCapOk = sorted.find((t) => {
         const cur = teacherAssignedHours.get(t.id) || 0;
         const cap = t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12);
-        return cur + weeklyHours <= cap;
+        return cur + weeklyHours <= Math.max(weeklyHours, cap - 3);
       });
-      const chosen = capOk || sorted[seedCursor % sorted.length];
-      if (chosen) {
+      const hardCapOk =
+        softCapOk ||
+        sorted.find((t) => {
+          const cur = teacherAssignedHours.get(t.id) || 0;
+          const cap = t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12);
+          return cur + weeklyHours <= cap;
+        });
+      if (hardCapOk) {
         teacherAssignedHours.set(
-          chosen.id,
-          (teacherAssignedHours.get(chosen.id) || 0) + weeklyHours
+          hardCapOk.id,
+          (teacherAssignedHours.get(hardCapOk.id) || 0) + weeklyHours
         );
-        return chosen.id;
+        return hardCapOk.id;
       }
     }
 
+    const fallbackPool = eligibleShift.length > 0 ? eligibleShift : teachers;
+    const chosen = fallbackPool[seedCursor % fallbackPool.length];
+    if (chosen) {
+      teacherAssignedHours.set(
+        chosen.id,
+        (teacherAssignedHours.get(chosen.id) || 0) + weeklyHours
+      );
+      return chosen.id;
+    }
     return teachers[0]?.id || '';
   };
 
@@ -752,14 +795,25 @@ function buildCohortsAndSubjects(
 
       for (const bp of combined) {
         cursor++;
-        const isCompulsory = bp.category !== 'Core';
+        const isCompulsory =
+          bp.category === 'General Education' ||
+          bp.category === 'Arts & Humanities' ||
+          bp.category === 'Math & Science' ||
+          (bp.category === 'Interdisciplinary' && !departments.some((d) => d.id === bp.parentDepartmentId));
         const code =
-          isCompulsory
+          bp.category !== 'Core'
             ? `${dept.code}-${bp.codePrefix}${shift === 'Evening' ? 'E' : ''}`
             : `${bp.codePrefix}${shift === 'Evening' ? 'E' : ''}`;
 
         const subId = `sub-${dept.id}-s${semester}-${shiftTag}-${bp.codePrefix.toLowerCase()}`;
-        const teacherId = pickTeacher(dept.id, shift, isCompulsory, bp.lecturesPerWeek, cursor);
+        const teacherId = pickTeacher(
+          dept.id,
+          bp.parentDepartmentId,
+          shift,
+          isCompulsory,
+          bp.lecturesPerWeek,
+          cursor
+        );
 
         subjects.push({
           id: subId,

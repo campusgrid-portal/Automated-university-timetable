@@ -223,11 +223,7 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
   const replacementCandidates = useMemo(() => {
     if (!activeReassignSubject) return [];
     return teachers
-      .filter(
-        (t) =>
-          t.departmentId === activeReassignSubject.departmentId &&
-          t.id !== activeReassignSubject.teacherId
-      )
+      .filter((t) => t.id !== activeReassignSubject.teacherId)
       .map((t) => {
         const weeklyLoad = timetable.filter((e) => e.teacherId === t.id).length;
         const weeklyCap = t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12);
@@ -249,8 +245,12 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
           if (slotClash || !available) conflictCount++;
         }
         const candSummary = summaryMap.get(t.id);
+        const sameDept =
+          t.departmentId === activeReassignSubject.departmentId ||
+          t.departmentId === activeReassignSubject.parentDepartmentId;
         return {
           teacher: t,
+          sameDept,
           weeklyLoad,
           weeklyCap,
           conflictCount,
@@ -260,6 +260,7 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
       })
       .sort(
         (a, b) =>
+          (a.sameDept !== b.sameDept ? (a.sameDept ? -1 : 1) : 0) ||
           a.conflictCount - b.conflictCount ||
           (b.avgRating ?? 0) - (a.avgRating ?? 0) ||
           a.weeklyLoad - b.weeklyLoad
@@ -1119,11 +1120,11 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
                     htmlFor="reassign-new-teacher"
                     className="block text-xs font-bold text-[#0F294A] mb-1"
                   >
-                    2. Select Replacement Teacher ({replacementCandidates.length} in Department)
+                    2. Select Replacement Teacher ({replacementCandidates.length} University Faculty)
                   </label>
                   {replacementCandidates.length === 0 ? (
                     <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold text-amber-800">
-                      No other teachers exist in this department yet. Add a teacher first under Manage Data.
+                      No other teachers exist yet. Add a teacher first under Manage Data.
                     </p>
                   ) : (
                     <select
@@ -1137,7 +1138,7 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
                     >
                       {replacementCandidates.map((cand) => (
                         <option key={cand.teacher.id} value={cand.teacher.id}>
-                          {cand.teacher.name} ({cand.teacher.shift} · {cand.weeklyLoad}/
+                          [{deptMap.get(cand.teacher.departmentId)?.code || 'DEPT'}] {cand.teacher.name} ({cand.teacher.shift} · {cand.weeklyLoad}/
                           {cand.weeklyCap} hrs
                           {cand.avgRating ? ` · ${cand.avgRating.toFixed(1)}★` : ''}) —{' '}
                           {cand.conflictCount === 0

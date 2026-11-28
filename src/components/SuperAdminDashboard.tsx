@@ -28,6 +28,7 @@ import type {
   DayOfWeek,
 } from '../types/timetable';
 import { getSafeExportPrefix } from '../utils/branding';
+import { isSubjectAssignedToDepartment } from '../utils/scheduler';
 
 interface SuperAdminDashboardProps {
   state: AppState;
@@ -91,7 +92,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     () =>
       selectedDeptId === 'all'
         ? subjects
-        : subjects.filter((s) => s.departmentId === selectedDeptId),
+        : subjects.filter((s) => isSubjectAssignedToDepartment(s, selectedDeptId)),
     [subjects, selectedDeptId]
   );
 
@@ -181,7 +182,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     const rows = [header.map(csvEscape).join(',')];
     for (const d of departments) {
       const dTeachers = teachers.filter((t) => t.departmentId === d.id).length;
-      const dSubjects = subjects.filter((s) => s.departmentId === d.id).length;
+      const dSubjects = subjects.filter((s) => isSubjectAssignedToDepartment(s, d.id)).length;
       const dRooms = rooms.filter((r) => r.departmentId === d.id).length;
       const dEntries = timetable.filter((e) => e.departmentId === d.id);
       const dAdmins = deptAdmins.filter(
@@ -418,6 +419,39 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             </button>
           )}
         </div>
+
+        {(() => {
+          const scopedUnscheduled = (verification.unscheduledSubjects ?? []).filter(
+            (u) => selectedDeptId === 'all' || u.departmentId === selectedDeptId
+          );
+          if (scopedUnscheduled.length === 0) return null;
+          return (
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="font-extrabold text-amber-900">
+                    {scopedUnscheduled.length} Subject(s) Had Unscheduled Sessions
+                  </p>
+                  <ul className="space-y-0.5 list-disc pl-4 font-medium text-amber-900">
+                    {scopedUnscheduled.map((u) => (
+                      <li key={`${u.departmentId}|${u.subjectId}`}>
+                        <strong>
+                          {deptMap.get(u.departmentId)?.code || u.departmentId} · {u.code} {u.name}
+                        </strong>{' '}
+                        (Sem {u.semester} Sec {u.section} {u.shift}, {u.scheduledSessions}/{u.expectedSessions} hrs):{' '}
+                        {u.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* 5 University-Wide / Scoped KPI Cards */}
@@ -543,7 +577,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             <tbody className="divide-y divide-slate-200">
               {departments.map((dept) => {
                 const dTeachers = teachers.filter((t) => t.departmentId === dept.id).length;
-                const dSubjects = subjects.filter((s) => s.departmentId === dept.id).length;
+                const dSubjects = subjects.filter((s) => isSubjectAssignedToDepartment(s, dept.id)).length;
                 const dRooms = rooms.filter((r) => r.departmentId === dept.id).length;
                 const dEntries = timetable.filter((e) => e.departmentId === dept.id);
                 const dAdmins = deptAdmins.filter(

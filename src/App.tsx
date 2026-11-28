@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Eye, EyeOff, KeyRound, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Eye, EyeOff, KeyRound, X } from 'lucide-react';
 import { AdminManagementTab } from './components/AdminManagementTab';
 import { AuditLogsTab } from './components/AuditLogsTab';
 import { BackupRecoveryTab } from './components/BackupRecoveryTab';
@@ -125,6 +125,11 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [needsRegeneration, setNeedsRegeneration] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [generationNotice, setGenerationNotice] = useState<{
+    type: 'warning' | 'success';
+    title: string;
+    items?: string[];
+  } | null>(null);
   const [adminUsers, setAdminUsers] = useState<AdminAccountSummary[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [deptLogs, setDeptLogs] = useState<AuditLogEntry[]>([]);
@@ -893,6 +898,7 @@ export default function App() {
     const token = await getFreshAdminToken();
     if (!token) return;
     setIsGenerating(true);
+    setGenerationNotice(null);
     try {
       const normalizedScope =
         typeof scope === 'string' ? { departmentId: scope } : scope;
@@ -900,6 +906,23 @@ export default function App() {
       setState(res.state);
       saveCachedState(res.state);
       setNeedsRegeneration(false);
+      const unscheduled = res.state.verification?.unscheduledSubjects ?? [];
+      if (unscheduled.length > 0) {
+        const deptLookup = new Map(res.state.departments.map((d) => [d.id, d.code]));
+        setGenerationNotice({
+          type: 'warning',
+          title: `Timetable generated with ${unscheduled.length} unscheduled/partial subject(s):`,
+          items: unscheduled.map(
+            (u) =>
+              `${deptLookup.get(u.departmentId) || u.departmentId} · ${u.code} ${u.name} (Sem ${u.semester} Sec ${u.section} ${u.shift}, ${u.scheduledSessions}/${u.expectedSessions} hrs): ${u.reason}`
+          ),
+        });
+      } else {
+        setGenerationNotice({
+          type: 'success',
+          title: `Timetable generated successfully (${res.state.timetable.length} total weekly sessions · 0 skipped subjects).`,
+        });
+      }
       void loadAdminSecurityData(sessionRef.current);
     } catch (err) {
       showError(err);
@@ -1543,6 +1566,47 @@ export default function App() {
               type="button"
               onClick={() => setActionError(null)}
               className="rounded-md p-1 text-rose-600 hover:bg-rose-100 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {generationNotice && (
+          <div
+            role="alert"
+            className={`mb-5 flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs shadow-sm ${
+              generationNotice.type === 'warning'
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              {generationNotice.type === 'warning' ? (
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+              )}
+              <div className="min-w-0 space-y-1">
+                <p className="font-extrabold">{generationNotice.title}</p>
+                {generationNotice.items && generationNotice.items.length > 0 && (
+                  <ul className="list-disc pl-4 space-y-0.5 font-medium">
+                    {generationNotice.items.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGenerationNotice(null)}
+              aria-label="Dismiss generation alert"
+              className={`rounded-md p-1 cursor-pointer ${
+                generationNotice.type === 'warning'
+                  ? 'text-amber-700 hover:bg-amber-100'
+                  : 'text-emerald-700 hover:bg-emerald-100'
+              }`}
             >
               <X className="h-3.5 w-3.5" />
             </button>

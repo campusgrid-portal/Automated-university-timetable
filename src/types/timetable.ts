@@ -181,6 +181,21 @@ export interface ScheduleConflict {
   suggestions?: AlternativeSlotSuggestion[];
 }
 
+export interface UnscheduledSubjectWarning {
+  subjectId: string;
+  code: string;
+  name: string;
+  departmentId: string;
+  parentDepartmentId?: string;
+  semester: number;
+  shift: ShiftType;
+  section: string;
+  teacherId: string;
+  expectedSessions: number;
+  scheduledSessions: number;
+  reason: string;
+}
+
 export interface VerificationReport {
   isValid: boolean;
   teacherClashes: number;
@@ -202,6 +217,7 @@ export interface VerificationReport {
   eveningSessions: number;
   labSessions: number;
   unscheduledSessions: number;
+  unscheduledSubjects?: UnscheduledSubjectWarning[];
   conflicts?: ScheduleConflict[];
   generatedAt: string;
 }

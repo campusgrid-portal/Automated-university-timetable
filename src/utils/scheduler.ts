@@ -11,6 +11,7 @@ import {
   type Subject,
   type Teacher,
   type TimetableEntry,
+  type UnscheduledSubjectWarning,
   type VerificationReport,
 } from '../types/timetable.ts';
 
@@ -216,32 +217,46 @@ function buildCohortDayPlans(
         );
         if (semShiftSubjects.length === 0) continue;
 
+        const secGroups = new Map<string, Subject[]>();
+        for (const sub of semShiftSubjects) {
+          const sec = (sub.section || 'A').trim() || 'A';
+          const arr = secGroups.get(sec) || [];
+          arr.push(sub);
+          secGroups.set(sec, arr);
+        }
+
         const cohortMap = new Map<
           string,
           { classId?: string; sectionId?: string; section: string; subjects: Subject[] }
         >();
-        for (const sub of semShiftSubjects) {
-          const sec = (sub.section || 'A').trim() || 'A';
-          const isPrimaryCohort = sub.departmentId === dept.id;
+        for (const [sec, secSubs] of secGroups.entries()) {
+          // Unify primary AND cross-departmental/compulsory subjects into the exact same cohort key,
+          // classId, and sectionId so they never split into phantom parallel cohorts.
+          const primaryAnchor =
+            secSubs.find((s) => s.departmentId === dept.id && (s.sectionId || s.classId)) ||
+            secSubs.find((s) => Boolean(s.sectionId || s.classId));
+          const resolvedClassId =
+            primaryAnchor && primaryAnchor.departmentId === dept.id
+              ? primaryAnchor.classId
+              : undefined;
+          const resolvedSectionId =
+            primaryAnchor && primaryAnchor.departmentId === dept.id
+              ? primaryAnchor.sectionId
+              : undefined;
           const key = getCohortKey({
             departmentId: dept.id,
-            classId: isPrimaryCohort ? sub.classId : undefined,
-            sectionId: isPrimaryCohort ? sub.sectionId : undefined,
-            semester: sub.semester,
+            classId: resolvedClassId,
+            sectionId: resolvedSectionId,
+            semester: sem,
             section: sec,
-            shift: sub.shift,
+            shift,
           });
-          const existing = cohortMap.get(key);
-          if (existing) {
-            existing.subjects.push(sub);
-          } else {
-            cohortMap.set(key, {
-              classId: isPrimaryCohort ? sub.classId : undefined,
-              sectionId: isPrimaryCohort ? sub.sectionId : undefined,
-              section: sec,
-              subjects: [sub],
-            });
-          }
+          cohortMap.set(key, {
+            classId: resolvedClassId,
+            sectionId: resolvedSectionId,
+            section: sec,
+            subjects: secSubs,
+          });
         }
 
         const orderedCohortKeys = Array.from(cohortMap.keys()).sort();
@@ -570,17 +585,64 @@ export function generateTimetable(params: {
     }
 
     const entries: TimetableEntry[] = [...lockedEntries];
-    let unscheduled = 0;
+    const residualSessions: Array<{
+      plan: CohortDayPlan;
+      subject: Subject;
+      sessionType: SessionType;
+    }> = [];
+
+    const makeEntry = (
+      plan: Pick<
+        CohortDayPlan,
+        'departmentId' | 'classId' | 'sectionId' | 'semester' | 'section' | 'shift'
+      >,
+      day: DayOfWeek,
+      slotIndex: number,
+      subject: Subject,
+      sessionType: SessionType,
+      roomId: string
+    ): TimetableEntry => {
+      const shiftSlug = plan.shift === 'Morning' ? 'm' : 'e';
+      const secSlug = plan.section.toLowerCase().replace(/[^a-z0-9]/g, '') || 'a';
+      const clsSlug = plan.classId
+        ? `-${plan.classId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-14)}`
+        : '';
+      return {
+        id: `tt-${plan.departmentId}${clsSlug}-${shiftSlug}-${plan.semester}-${secSlug}-${day}-${slotIndex}`,
+        departmentId: plan.departmentId,
+        parentDepartmentId: subject.parentDepartmentId || subject.departmentId,
+        classId: plan.classId,
+        sectionId: plan.sectionId,
+        semester: plan.semester,
+        section: plan.section,
+        shift: plan.shift,
+        day,
+        slotIndex,
+        subjectId: subject.id,
+        teacherId: subject.teacherId || '',
+        roomId,
+        sessionType,
+      };
+    };
 
     for (const plan of orderedPlans) {
       const shiftSlots = plan.shift === 'Morning' ? morningSlots : eveningSlots;
       const k = plan.sessions.length;
-      if (k === 0 || k > shiftSlots.length) {
-        unscheduled += k;
-        continue;
+      if (k === 0) continue;
+      if (k > shiftSlots.length) {
+        // Place what fits in the day, send overflow to residual rescue across other days
+        for (let i = shiftSlots.length; i < k; i++) {
+          residualSessions.push({
+            plan,
+            subject: plan.sessions[i].subject,
+            sessionType: plan.sessions[i].sessionType,
+          });
+        }
+        plan.sessions = plan.sessions.slice(0, shiftSlots.length);
       }
 
-      const numWindows = shiftSlots.length - k + 1;
+      const effectiveK = plan.sessions.length;
+      const numWindows = Math.max(1, shiftSlots.length - effectiveK + 1);
       const rawWindows: number[] = [];
       for (let i = 0; i < numWindows; i++) {
         rawWindows.push(i);
@@ -597,7 +659,7 @@ export function generateTimetable(params: {
         let sumA = 0;
         let maxB = 0;
         let sumB = 0;
-        for (let off = 0; off < k; off++) {
+        for (let off = 0; off < effectiveK; off++) {
           const loadA = roomBusy.get(`${plan.day}|${shiftSlots[wA + off]}`)?.size || 0;
           const loadB = roomBusy.get(`${plan.day}|${shiftSlots[wB + off]}`)?.size || 0;
           if (loadA > maxA) maxA = loadA;
@@ -632,7 +694,7 @@ export function generateTimetable(params: {
         );
 
         const assignSlot = (offset: number): boolean => {
-          if (offset === k) return true;
+          if (offset === effectiveK) return true;
           const slotIndex = shiftSlots[startOffset + offset];
           const busyKey = `${plan.day}|${slotIndex}`;
           const tBusy = teacherBusy.get(busyKey)!;
@@ -720,32 +782,254 @@ export function generateTimetable(params: {
       }
 
       if (placedAssignment) {
-        const shiftSlug = plan.shift === 'Morning' ? 'm' : 'e';
-        const secSlug = plan.section.toLowerCase().replace(/[^a-z0-9]/g, '') || 'a';
-        const clsSlug = plan.classId
-          ? `-${plan.classId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-14)}`
-          : '';
         for (const item of placedAssignment) {
-          const isPrimaryCohort = item.subject.departmentId === plan.departmentId;
-          entries.push({
-            id: `tt-${plan.departmentId}${clsSlug}-${shiftSlug}-${plan.semester}-${secSlug}-${plan.day}-${item.slotIndex}`,
-            departmentId: plan.departmentId,
-            parentDepartmentId: item.subject.parentDepartmentId || item.subject.departmentId,
-            classId: isPrimaryCohort ? item.subject.classId || plan.classId : undefined,
-            sectionId: isPrimaryCohort ? item.subject.sectionId || plan.sectionId : undefined,
-            semester: plan.semester,
-            section: plan.section,
-            shift: plan.shift,
-            day: plan.day,
-            slotIndex: item.slotIndex,
-            subjectId: item.subject.id,
-            teacherId: item.subject.teacherId || '',
-            roomId: item.roomId,
-            sessionType: item.sessionType,
-          });
+          entries.push(
+            makeEntry(
+              plan,
+              plan.day,
+              item.slotIndex,
+              item.subject,
+              item.sessionType,
+              item.roomId
+            )
+          );
         }
       } else {
-        unscheduled += k;
+        // Do NOT drop all k sessions when one teacher/slot fails — place whatever fits on plan.day
+        // and send only the blocked session(s) to the cross-day residual rescue pass.
+        const usedDaySlots = new Set<number>();
+        const sortedSessions = [...plan.sessions].sort(
+          (a, b) =>
+            Number(b.sessionType === 'Lab') - Number(a.sessionType === 'Lab') ||
+            (b.subject.enrolledStudents ?? 45) - (a.subject.enrolledStudents ?? 45)
+        );
+        for (const planned of sortedSessions) {
+          const sub = planned.subject;
+          const sessionType = planned.sessionType;
+          const teacher = sub.teacherId ? teacherMap.get(sub.teacherId) : undefined;
+          const hasTeacher = Boolean(teacher && sub.teacherId && sub.teacherId !== '__TBA__');
+          let placedSingle = false;
+
+          for (const slotIndex of shiftSlots) {
+            if (usedDaySlots.has(slotIndex)) continue;
+            const busyKey = `${plan.day}|${slotIndex}`;
+            const tBusy = teacherBusy.get(busyKey)!;
+            const rBusy = roomBusy.get(busyKey)!;
+
+            if (hasTeacher) {
+              if (!isTeacherAvailableAt(teacher, plan.day, slotIndex, plan.shift)) continue;
+              const maxDay = teacher?.maxLecturesPerDay ?? 3;
+              const maxWeek = teacher?.maxLecturesPerWeek ?? (teacher?.shift === 'Both' ? 16 : 12);
+              const tDayKey = `${sub.teacherId}|${plan.day}`;
+              const curTCount = teacherDailyCount.get(tDayKey) || 0;
+              const curWCount = teacherWeeklyCount.get(sub.teacherId) || 0;
+              if (tBusy.has(sub.teacherId)) continue;
+              if (curTCount >= maxDay || curWCount >= maxWeek) continue;
+
+              const candidateRooms = getCandidateRooms(sub, rooms, plan.day, sessionType);
+              const chosenRoom = candidateRooms.find(
+                (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, plan.day, sessionType).ok
+              );
+              if (!chosenRoom) continue;
+
+              usedDaySlots.add(slotIndex);
+              tBusy.add(sub.teacherId);
+              rBusy.add(chosenRoom.id);
+              teacherDailyCount.set(tDayKey, curTCount + 1);
+              teacherWeeklyCount.set(sub.teacherId, curWCount + 1);
+              entries.push(makeEntry(plan, plan.day, slotIndex, sub, sessionType, chosenRoom.id));
+              placedSingle = true;
+              break;
+            } else {
+              const candidateRooms = getCandidateRooms(sub, rooms, plan.day, sessionType);
+              const chosenRoom = candidateRooms.find(
+                (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, plan.day, sessionType).ok
+              );
+              if (!chosenRoom) continue;
+
+              usedDaySlots.add(slotIndex);
+              rBusy.add(chosenRoom.id);
+              entries.push(makeEntry(plan, plan.day, slotIndex, sub, sessionType, chosenRoom.id));
+              placedSingle = true;
+              break;
+            }
+          }
+
+          if (!placedSingle) {
+            residualSessions.push({ plan, subject: sub, sessionType });
+          }
+        }
+      }
+    }
+
+    // Pass 2: Residual Rescue Pass — place any individually unplaced sessions across any open day/slot
+    // of that cohort, ensuring Compulsory & Inter-Departmental courses (e.g. Fahm-e-Quran, Statistics,
+    // System & Network Admin) are never silently dropped when one day bucket had contention.
+    let unscheduled = 0;
+    if (residualSessions.length > 0) {
+      const cohortSlotBusy = new Set<string>();
+      const cohortDaySlotList = new Map<string, number[]>();
+      const cohortSubjectOnDay = new Set<string>();
+
+      for (const e of entries) {
+        const subRef = subjects.find((s) => s.id === e.subjectId);
+        const sec = (e.section || subRef?.section || 'A').trim() || 'A';
+        const cKey = getCohortKey({
+          departmentId: e.departmentId,
+          classId: e.classId,
+          sectionId: e.sectionId,
+          semester: e.semester,
+          section: sec,
+          shift: e.shift,
+        });
+        cohortSlotBusy.add(`${cKey}|${e.day}|${e.slotIndex}`);
+        const cdKey = `${cKey}|${e.day}`;
+        const list = cohortDaySlotList.get(cdKey) || [];
+        list.push(e.slotIndex);
+        cohortDaySlotList.set(cdKey, list);
+        cohortSubjectOnDay.add(`${cKey}|${e.day}|${e.subjectId}`);
+      }
+
+      for (const res of residualSessions) {
+        const { plan, subject: sub, sessionType } = res;
+        const shiftSlots = plan.shift === 'Morning' ? morningSlots : eveningSlots;
+        const teacher = sub.teacherId ? teacherMap.get(sub.teacherId) : undefined;
+        const hasTeacher = Boolean(teacher && sub.teacherId && sub.teacherId !== '__TBA__');
+
+        let rescued = false;
+        // Stage 0: strict caps; Stage 1: +1 daily / +4 weekly slack for shared/visiting faculty
+        for (const relaxCaps of [false, true]) {
+          if (rescued) break;
+
+          // Score candidate (day, slotIndex) pairs: prefer days without same subject and adjacent to existing cohort classes (0 gaps)
+          const candidates: Array<{ day: DayOfWeek; slotIndex: number; score: number }> = [];
+          for (const day of DAYS) {
+            const existingSlots = cohortDaySlotList.get(`${plan.cohortKey}|${day}`) || [];
+            const hasSameSub = cohortSubjectOnDay.has(`${plan.cohortKey}|${day}|${sub.id}`) ? 1 : 0;
+            for (const slotIndex of shiftSlots) {
+              if (cohortSlotBusy.has(`${plan.cohortKey}|${day}|${slotIndex}`)) continue;
+              const adjacentBonus =
+                existingSlots.length === 0 ||
+                existingSlots.some((s) => Math.abs(s - slotIndex) === 1)
+                  ? 0
+                  : 1;
+              candidates.push({
+                day,
+                slotIndex,
+                score: hasSameSub * 100 + adjacentBonus * 10 + existingSlots.length,
+              });
+            }
+          }
+          candidates.sort((a, b) => a.score - b.score);
+
+          for (const cand of candidates) {
+            const busyKey = `${cand.day}|${cand.slotIndex}`;
+            const tBusy = teacherBusy.get(busyKey)!;
+            const rBusy = roomBusy.get(busyKey)!;
+
+            if (hasTeacher) {
+              if (!isTeacherAvailableAt(teacher, cand.day, cand.slotIndex, plan.shift)) continue;
+              const maxDay = (teacher?.maxLecturesPerDay ?? 3) + (relaxCaps ? 1 : 0);
+              const maxWeek =
+                (teacher?.maxLecturesPerWeek ?? (teacher?.shift === 'Both' ? 16 : 12)) +
+                (relaxCaps ? 4 : 0);
+              const tDayKey = `${sub.teacherId}|${cand.day}`;
+              const curTCount = teacherDailyCount.get(tDayKey) || 0;
+              const curWCount = teacherWeeklyCount.get(sub.teacherId) || 0;
+              if (tBusy.has(sub.teacherId)) continue;
+              if (curTCount >= maxDay || curWCount >= maxWeek) continue;
+
+              const candidateRooms = getCandidateRooms(sub, rooms, cand.day, sessionType);
+              const chosenRoom = candidateRooms.find(
+                (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, cand.day, sessionType).ok
+              );
+              if (!chosenRoom) continue;
+
+              tBusy.add(sub.teacherId);
+              rBusy.add(chosenRoom.id);
+              teacherDailyCount.set(tDayKey, curTCount + 1);
+              teacherWeeklyCount.set(sub.teacherId, curWCount + 1);
+              cohortSlotBusy.add(`${plan.cohortKey}|${cand.day}|${cand.slotIndex}`);
+              cohortSubjectOnDay.add(`${plan.cohortKey}|${cand.day}|${sub.id}`);
+              const list = cohortDaySlotList.get(`${plan.cohortKey}|${cand.day}`) || [];
+              list.push(cand.slotIndex);
+              cohortDaySlotList.set(`${plan.cohortKey}|${cand.day}`, list);
+              entries.push(
+                makeEntry(plan, cand.day, cand.slotIndex, sub, sessionType, chosenRoom.id)
+              );
+              rescued = true;
+              break;
+            } else {
+              const candidateRooms = getCandidateRooms(sub, rooms, cand.day, sessionType);
+              const chosenRoom = candidateRooms.find(
+                (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, cand.day, sessionType).ok
+              );
+              if (!chosenRoom) continue;
+
+              rBusy.add(chosenRoom.id);
+              cohortSlotBusy.add(`${plan.cohortKey}|${cand.day}|${cand.slotIndex}`);
+              cohortSubjectOnDay.add(`${plan.cohortKey}|${cand.day}|${sub.id}`);
+              const list = cohortDaySlotList.get(`${plan.cohortKey}|${cand.day}`) || [];
+              list.push(cand.slotIndex);
+              cohortDaySlotList.set(`${plan.cohortKey}|${cand.day}`, list);
+              entries.push(
+                makeEntry(plan, cand.day, cand.slotIndex, sub, sessionType, chosenRoom.id)
+              );
+              rescued = true;
+              break;
+            }
+          }
+        }
+
+        if (!rescued) {
+          unscheduled += 1;
+        }
+      }
+    }
+
+    // Diagnose any missing or partially scheduled subjects across scoped departments
+    const unscheduledSubjects: UnscheduledSubjectWarning[] = [];
+    const scheduledCountByDeptSubject = new Map<string, number>();
+    for (const e of entries) {
+      const k = `${e.departmentId}|${e.subjectId}`;
+      scheduledCountByDeptSubject.set(k, (scheduledCountByDeptSubject.get(k) || 0) + 1);
+    }
+
+    for (const dept of departments) {
+      const deptSubs = subjects.filter((s) => isSubjectAssignedToDepartment(s, dept.id));
+      for (const sub of deptSubs) {
+        const expected = Math.max(1, sub.lecturesPerWeek || 1);
+        const scheduled = scheduledCountByDeptSubject.get(`${dept.id}|${sub.id}`) || 0;
+        if (scheduled >= expected) continue;
+
+        const teacher = sub.teacherId ? teacherMap.get(sub.teacherId) : undefined;
+        let reason = 'No clash-free slot available in this shift.';
+        if (sub.teacherId && sub.teacherId !== '__TBA__' && !teacher) {
+          reason = `Assigned teacher ID (${sub.teacherId}) not found in faculty directory.`;
+        } else if (teacher && !isTeacherEligibleForShift(teacher, sub.shift)) {
+          reason = `Teacher ${teacher.name} is assigned to ${teacher.shift} shift only (cannot teach ${sub.shift}).`;
+        } else if (sub.isLab && !rooms.some((r) => r.isOperational !== false && r.type !== 'Lecture Hall')) {
+          reason = 'No operational Lab room available.';
+        } else if (!sub.isLab && !rooms.some((r) => r.isOperational !== false && r.type === 'Lecture Hall')) {
+          reason = 'No operational Lecture Hall available.';
+        } else if (teacher) {
+          reason = `Teacher ${teacher.name} reached weekly/daily slot limit or clashed across all open ${sub.shift} slots.`;
+        }
+
+        unscheduledSubjects.push({
+          subjectId: sub.id,
+          code: sub.code,
+          name: sub.name,
+          departmentId: dept.id,
+          parentDepartmentId: sub.parentDepartmentId || sub.departmentId,
+          semester: sub.semester,
+          shift: sub.shift,
+          section: (sub.section || 'A').trim() || 'A',
+          teacherId: sub.teacherId || '',
+          expectedSessions: expected,
+          scheduledSessions: scheduled,
+          reason,
+        });
       }
     }
 
@@ -755,12 +1039,15 @@ export function generateTimetable(params: {
       rooms,
       subjects,
       unscheduledSessions: unscheduled,
+      unscheduledSubjects,
     });
 
     if (
       bestReport === null ||
       (report.isValid && !bestReport.isValid) ||
-      report.unscheduledSessions < bestReport.unscheduledSessions
+      report.unscheduledSessions < bestReport.unscheduledSessions ||
+      (report.unscheduledSessions === bestReport.unscheduledSessions &&
+        (report.conflicts?.length || 0) < (bestReport.conflicts?.length || 0))
     ) {
       bestEntries = entries;
       bestReport = report;
@@ -768,6 +1055,14 @@ export function generateTimetable(params: {
 
     if (report.isValid && report.unscheduledSessions === 0) {
       break;
+    }
+  }
+
+  if (bestReport && bestReport.unscheduledSubjects && bestReport.unscheduledSubjects.length > 0) {
+    for (const warn of bestReport.unscheduledSubjects) {
+      console.warn(
+        `[CampusGrid Scheduler] Skipped/Partial subject ${warn.code} (${warn.name}) for ${warn.departmentId} Sem ${warn.semester} ${warn.shift} Sec ${warn.section}: scheduled ${warn.scheduledSessions}/${warn.expectedSessions}. Reason: ${warn.reason}`
+      );
     }
   }
 
@@ -783,8 +1078,16 @@ export function verifyTimetable(params: {
   rooms: Room[];
   subjects: Subject[];
   unscheduledSessions?: number;
+  unscheduledSubjects?: UnscheduledSubjectWarning[];
 }): VerificationReport {
-  const { timetable, teachers, rooms, subjects, unscheduledSessions = 0 } = params;
+  const {
+    timetable,
+    teachers,
+    rooms,
+    subjects,
+    unscheduledSessions = 0,
+    unscheduledSubjects = [],
+  } = params;
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
   const roomMap = new Map(rooms.map((r) => [r.id, r]));
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
@@ -1097,6 +1400,7 @@ export function verifyTimetable(params: {
     eveningSessions,
     labSessions,
     unscheduledSessions,
+    unscheduledSubjects,
     conflicts,
     generatedAt: new Date().toISOString(),
   };

@@ -1,7 +1,7 @@
 import { AppState } from '../types/timetable';
 import { createRichInitialAppState } from './seedData';
 
-const STORAGE_KEY = 'campusgrid_university_state_v6';
+const STORAGE_KEY = 'campusgrid_university_state_v7';
 
 export function createInitialDemoState(): AppState {
   return createRichInitialAppState();

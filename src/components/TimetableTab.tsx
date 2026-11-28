@@ -126,13 +126,26 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     [isScopedDeptAdmin, departments, authorizedDeptIds]
   );
 
-  const visibleTeachers = useMemo(
-    () =>
-      isScopedDeptAdmin
-        ? teachers.filter((t) => authorizedDeptIds.includes(t.departmentId))
-        : teachers,
-    [isScopedDeptAdmin, teachers, authorizedDeptIds]
-  );
+  const visibleTeachers = useMemo(() => {
+    if (!isScopedDeptAdmin) return teachers;
+    const teachingInScopedDept = new Set<string>();
+    for (const sub of subjects) {
+      if (
+        sub.teacherId &&
+        authorizedDeptIds.some((dId) => isSubjectAssignedToDepartment(sub, dId))
+      ) {
+        teachingInScopedDept.add(sub.teacherId);
+      }
+    }
+    for (const entry of timetable) {
+      if (entry.teacherId && authorizedDeptIds.includes(entry.departmentId)) {
+        teachingInScopedDept.add(entry.teacherId);
+      }
+    }
+    return teachers.filter(
+      (t) => authorizedDeptIds.includes(t.departmentId) || teachingInScopedDept.has(t.id)
+    );
+  }, [isScopedDeptAdmin, teachers, authorizedDeptIds, subjects, timetable]);
 
   const visibleRooms = useMemo(
     () =>
@@ -198,11 +211,14 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
       if (jumpRequest.section) setSelectedSection(jumpRequest.section);
     } else if (jumpRequest.teacherId) {
       const targetTeacher = teachers.find((t) => t.id === jumpRequest.teacherId);
-      if (!isScopedDeptAdmin || (targetTeacher && authorizedDeptIds.includes(targetTeacher.departmentId))) {
+      if (
+        !isScopedDeptAdmin ||
+        (targetTeacher && visibleTeachers.some((vt) => vt.id === targetTeacher.id))
+      ) {
         setSelectedTeacherId(jumpRequest.teacherId);
       }
     }
-  }, [jumpRequest, isTeacherOnly, isStudentOnly, isScopedDeptAdmin, authorizedDeptIds, teachers]);
+  }, [jumpRequest, isTeacherOnly, isStudentOnly, isScopedDeptAdmin, authorizedDeptIds, teachers, visibleTeachers]);
 
   const effectiveDeptId = useMemo(() => {
     if (visibleDepartments.some((d) => d.id === selectedDeptId)) return selectedDeptId;
@@ -260,22 +276,15 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     for (const sec of sectionsForActiveClass) {
       secs.add(sec.name);
     }
+    const targetSem = activeClass?.semester ?? selectedSemester;
+    const targetShift = activeClass?.shift ?? selectedShift;
     for (const sub of subjects) {
-      if (activeClass) {
-        if (sub.classId === activeClass.id) {
-          secs.add((sub.section || 'A').trim() || 'A');
-        } else if (
-          !sub.classId &&
-          isSubjectAssignedToDepartment(sub, effectiveDeptId) &&
-          sub.semester === selectedSemester &&
-          sub.shift === selectedShift
-        ) {
-          secs.add((sub.section || 'A').trim() || 'A');
-        }
+      if (activeClass && sub.classId === activeClass.id) {
+        secs.add((sub.section || 'A').trim() || 'A');
       } else if (
         isSubjectAssignedToDepartment(sub, effectiveDeptId) &&
-        sub.semester === selectedSemester &&
-        sub.shift === selectedShift
+        sub.semester === targetSem &&
+        sub.shift === targetShift
       ) {
         secs.add((sub.section || 'A').trim() || 'A');
       }
@@ -336,6 +345,9 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
 
   const visibleEntries = useMemo(() => {
     if (effectiveMode === 'student') {
+      const targetDept = activeClass?.departmentId ?? effectiveDeptId;
+      const targetSem = activeClass?.semester ?? selectedSemester;
+      const targetShift = activeClass?.shift ?? selectedShift;
       return timetable.filter((e) => {
         const entrySec = (e.section || 'A').trim() || 'A';
         if (activeSectionObj && e.sectionId) {
@@ -345,10 +357,10 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
           return e.classId === activeClass.id && entrySec === effectiveSection;
         }
         return (
-          e.departmentId === effectiveDeptId &&
-          e.semester === selectedSemester &&
+          e.departmentId === targetDept &&
+          e.semester === targetSem &&
           entrySec === effectiveSection &&
-          e.shift === selectedShift
+          e.shift === targetShift
         );
       });
     }
@@ -383,9 +395,93 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
   const activeRoom = roomMap.get(activeRoomId);
   const brand = useMemo(() => getBrandTheme(state), [state]);
 
+  const skippedWarnings = useMemo(() => {
+    const warnings: Array<{
+      key: string;
+      code: string;
+      name: string;
+      reason: string;
+      scheduled: number;
+      expected: number;
+      semester: number;
+      shift: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    // 1. Report any explicit unscheduledSubjects warnings from generator (scoped by active view)
+    for (const u of state.verification?.unscheduledSubjects || []) {
+      if (effectiveMode === 'student' && u.departmentId !== effectiveDeptId) continue;
+      if (effectiveMode === 'teacher' && u.teacherId !== activeTeacherId) continue;
+      const k = `${u.departmentId}|${u.subjectId}`;
+      seen.add(k);
+      warnings.push({
+        key: k,
+        code: u.code,
+        name: u.name,
+        reason: u.reason,
+        scheduled: u.scheduledSessions,
+        expected: u.expectedSessions,
+        semester: u.semester,
+        shift: u.shift,
+      });
+    }
+
+    // 2. Live audit of the currently viewed Student Cohort so missing/skipped courses always surface
+    if (effectiveMode === 'student') {
+      const targetDept = activeClass?.departmentId ?? effectiveDeptId;
+      const targetSem = activeClass?.semester ?? selectedSemester;
+      const targetShift = activeClass?.shift ?? selectedShift;
+      const cohortSubjects = subjects.filter((s) => {
+        if (!isSubjectAssignedToDepartment(s, targetDept)) return false;
+        const sec = (s.section || 'A').trim() || 'A';
+        return s.semester === targetSem && s.shift === targetShift && sec === effectiveSection;
+      });
+      if (visibleEntries.length > 0 || timetable.some((e) => e.departmentId === targetDept)) {
+        for (const sub of cohortSubjects) {
+          const k = `${targetDept}|${sub.id}`;
+          if (seen.has(k)) continue;
+          const scheduled = visibleEntries.filter((e) => e.subjectId === sub.id).length;
+          const expected = Math.max(1, sub.lecturesPerWeek || 1);
+          if (scheduled < expected) {
+            const t = sub.teacherId ? teacherMap.get(sub.teacherId) : undefined;
+            const reason =
+              t && t.shift !== 'Both' && t.shift !== sub.shift
+                ? `Teacher ${t.name} is ${t.shift}-only and cannot be scheduled in ${sub.shift} shift.`
+                : 'Not yet included in generated schedule — click Generate to schedule all subjects.';
+            warnings.push({
+              key: k,
+              code: sub.code,
+              name: sub.name,
+              reason,
+              scheduled,
+              expected,
+              semester: sub.semester,
+              shift: sub.shift,
+            });
+          }
+        }
+      }
+    }
+
+    return warnings;
+  }, [
+    state.verification?.unscheduledSubjects,
+    effectiveMode,
+    effectiveDeptId,
+    activeTeacherId,
+    activeClass,
+    selectedSemester,
+    selectedShift,
+    effectiveSection,
+    subjects,
+    visibleEntries,
+    teacherMap,
+  ]);
+
   const displayedSlots = useMemo(() => {
     if (effectiveMode === 'student') {
-      return TIME_SLOTS.filter((s) => s.shift === selectedShift);
+      const targetShift = activeClass?.shift ?? selectedShift;
+      return TIME_SLOTS.filter((s) => s.shift === targetShift);
     }
     if (effectiveMode === 'room') {
       return TIME_SLOTS;
@@ -401,7 +497,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     if (showMorning && !showEvening) return TIME_SLOTS.filter((s) => s.shift === 'Morning');
     if (showEvening && !showMorning) return TIME_SLOTS.filter((s) => s.shift === 'Evening');
     return TIME_SLOTS;
-  }, [effectiveMode, selectedShift, activeTeacher, visibleEntries]);
+  }, [effectiveMode, activeClass, selectedShift, activeTeacher, visibleEntries]);
 
   const morningSlotCount = visibleEntries.filter((e) => e.shift === 'Morning').length;
   const eveningSlotCount = visibleEntries.filter((e) => e.shift === 'Evening').length;
@@ -809,8 +905,20 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                     id="tt-dept-select"
                     value={effectiveDeptId}
                     onChange={(e) => {
-                      setSelectedDeptId(e.target.value);
+                      const nextDept = e.target.value;
+                      setSelectedDeptId(nextDept);
                       setSelectedClassId('');
+                      const nextClasses = classes.filter((c) => c.departmentId === nextDept);
+                      const matched =
+                        nextClasses.find(
+                          (c) => c.semester === selectedSemester && c.shift === selectedShift
+                        ) ||
+                        nextClasses.find((c) => c.shift === selectedShift) ||
+                        nextClasses[0];
+                      if (matched) {
+                        setSelectedSemester(matched.semester);
+                        setSelectedShift(matched.shift);
+                      }
                     }}
                     className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
                   >
@@ -1078,6 +1186,30 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
           {labSlotCount > 0 ? ` · ${labSlotCount} Lab classes` : ''}
         </div>
       </div>
+
+      {/* Warning Banner if any subject was skipped or partially scheduled */}
+      {skippedWarnings.length > 0 && (
+        <div
+          role="alert"
+          className="no-print rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 shadow-xs"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-extrabold text-amber-950">
+                {skippedWarnings.length} Subject{skippedWarnings.length > 1 ? 's' : ''} Partially Scheduled or Skipped
+              </p>
+              <ul className="list-disc pl-4 space-y-0.5 font-medium">
+                {skippedWarnings.slice(0, 6).map((w) => (
+                  <li key={w.key}>
+                    <span className="font-bold">{w.code} — {w.name}</span> (Sem {w.semester} {w.shift}: {w.scheduled}/{w.expected} sessions) — {w.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Weekly Grid Table */}
       <div className="print-table-wrapper rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
@@ -1351,7 +1483,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
               >
                 <div>
                   <label className="block text-xs font-bold text-[#0F294A] mb-1">
-                    Select Replacement Teacher ({departmentMap.get(rescheduleEntry.departmentId)?.code})
+                    Select Replacement Teacher (All University Faculty)
                   </label>
                   <select
                     value={ttNewTeacherId}
@@ -1361,51 +1493,33 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                     }}
                     className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                   >
-                    <optgroup label={`${departmentMap.get(rescheduleEntry.departmentId)?.code || 'Department'} Faculty`}>
-                      {teachers
-                        .filter(
-                          (t) =>
-                            t.departmentId === rescheduleEntry.departmentId &&
-                            t.id !==
-                              (subjectMap.get(rescheduleEntry.subjectId)?.teacherId ||
-                                rescheduleEntry.teacherId)
-                        )
-                        .map((t) => {
-                          const load = timetable.filter((en) => en.teacherId === t.id).length;
-                          return (
-                            <option key={t.id} value={t.id}>
-                              {t.name} ({t.shift} · {load}/{t.maxLecturesPerWeek ?? 12} hrs)
-                            </option>
-                          );
-                        })}
-                    </optgroup>
-                    {teachers.some(
-                      (t) =>
-                        t.departmentId !== rescheduleEntry.departmentId &&
-                        t.id !==
-                          (subjectMap.get(rescheduleEntry.subjectId)?.teacherId ||
-                            rescheduleEntry.teacherId)
-                    ) && (
-                      <optgroup label="Other Departments (General Ed / Arts / Cross-Dept)">
-                        {teachers
-                          .filter(
-                            (t) =>
-                              t.departmentId !== rescheduleEntry.departmentId &&
-                              t.id !==
-                                (subjectMap.get(rescheduleEntry.subjectId)?.teacherId ||
-                                  rescheduleEntry.teacherId)
-                          )
-                          .map((t) => {
+                    {[
+                      ...departments.filter((d) => d.id === rescheduleEntry.departmentId),
+                      ...departments.filter((d) => d.id !== rescheduleEntry.departmentId),
+                    ].map((dept) => {
+                      const currentSubTeacher =
+                        subjectMap.get(rescheduleEntry.subjectId)?.teacherId ||
+                        rescheduleEntry.teacherId;
+                      const deptCands = teachers.filter(
+                        (t) => t.departmentId === dept.id && t.id !== currentSubTeacher
+                      );
+                      if (deptCands.length === 0) return null;
+                      return (
+                        <optgroup
+                          key={dept.id}
+                          label={`${dept.code} — ${dept.name} (${deptCands.length})`}
+                        >
+                          {deptCands.map((t) => {
                             const load = timetable.filter((en) => en.teacherId === t.id).length;
-                            const dCode = departmentMap.get(t.departmentId)?.code || 'DEPT';
                             return (
                               <option key={t.id} value={t.id}>
-                                [{dCode}] {t.name} ({t.shift} · {load}/{t.maxLecturesPerWeek ?? 12} hrs)
+                                [{dept.code}] {t.name} ({t.shift} · {load}/{t.maxLecturesPerWeek ?? 12} hrs)
                               </option>
                             );
                           })}
-                      </optgroup>
-                    )}
+                        </optgroup>
+                      );
+                    })}
                   </select>
                 </div>
 

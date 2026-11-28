@@ -28,6 +28,7 @@ import {
   type TeacherRatingSummary,
   type TeacherShift,
   type TimetableEntry,
+  type UnscheduledSubjectWarning,
 } from '../types/timetable';
 import { MOBILE_ADMIN_RESTRICTION_MESSAGE, isMobileInterface } from './device';
 import {
@@ -45,12 +46,12 @@ import {
   getRichUniversitySeed,
 } from './seedData';
 
-export const LOCAL_DB_STORAGE_KEY = 'campusgrid_local_db_v4';
+export const LOCAL_DB_STORAGE_KEY = 'campusgrid_local_db_v5';
 export const LOCAL_BACKUPS_STORAGE_KEY = 'campusgrid_local_backups_v1';
 export const LOCAL_SESSION_STORAGE_KEY = 'campusgrid_auth_session_v1';
 export const LOCAL_DB_UPDATED_EVENT = 'campusgrid-db-updated';
 
-const CACHE_KEY = 'campusgrid_cached_state_v9';
+const CACHE_KEY = 'campusgrid_cached_state_v10';
 const SEMESTERS_COUNT = 8;
 
 const DEFAULT_SUPER_ADMIN_EMAIL = 'superadmin@campusgrid.edu';
@@ -119,6 +120,7 @@ interface CampusGridDatabase {
   auditLogs: AuditLogEntry[];
   notificationLogs: NotificationLogEntry[];
   teacherFeedback: TeacherFeedbackEntry[];
+  unscheduledSubjects?: UnscheduledSubjectWarning[];
 }
 
 interface BackupSnapshotFile {
@@ -678,6 +680,7 @@ function getLocalDb(): CampusGridDatabase {
           auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           notificationLogs: Array.isArray(parsed.notificationLogs) ? parsed.notificationLogs : [],
           teacherFeedback: Array.isArray(parsed.teacherFeedback) ? parsed.teacherFeedback : [],
+          unscheduledSubjects: Array.isArray(parsed.unscheduledSubjects) ? parsed.unscheduledSubjects : [],
         };
         const migrated = syncAdminAndCohortMigrations(dbObj);
         if (migrated) {
@@ -825,11 +828,21 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
     originalTeacherId: e.originalTeacherId || undefined,
   }));
 
+  const storedUnscheduled = Array.isArray(dbObj.unscheduledSubjects)
+    ? dbObj.unscheduledSubjects
+    : [];
+  const storedUnscheduledSessions = storedUnscheduled.reduce(
+    (sum, item) => sum + Math.max(0, (item.expectedSessions || 0) - (item.scheduledSessions || 0)),
+    0
+  );
+
   const verification = verifyTimetable({
     timetable: mappedEntries,
     teachers: mappedTeachers,
     rooms: mappedRooms,
     subjects: mappedSubjects,
+    unscheduledSessions: storedUnscheduledSessions,
+    unscheduledSubjects: storedUnscheduled,
   });
 
   return {
@@ -2281,7 +2294,7 @@ export async function generateTimetableApi(
   const lockedEntries = current.state.timetable.filter((e) => !isEntryInScope(e));
   const scopedSubjects = current.state.subjects.filter((s) => isSubjectInScope(s));
 
-  const { timetable } = generateTimetable({
+  const { timetable, verification } = generateTimetable({
     departments: scopedDepts,
     semestersCount: current.state.semestersCount,
     teachers: current.state.teachers,
@@ -2292,6 +2305,7 @@ export async function generateTimetableApi(
   });
 
   dbObj.timetable = timetable;
+  dbObj.unscheduledSubjects = verification.unscheduledSubjects || [];
   bumpVersion(dbObj);
 
   appendAuditLog(
@@ -3194,15 +3208,35 @@ export async function addSubjectApi(
     : undefined;
 
   const deptId = resolvedClass?.departmentId || targetDeptId;
+  const requestedSem = subject.semester
+    ? Math.max(1, Math.min(12, Number(subject.semester) || 1))
+    : resolvedClass?.semester || 1;
+  const requestedShift = subject.shift
+    ? normalizeSubjectShift(subject.shift)
+    : resolvedClass?.shift || 'Morning';
+  const classMatchesRequested = Boolean(
+    resolvedClass &&
+      resolvedClass.departmentId === deptId &&
+      resolvedClass.semester === requestedSem &&
+      resolvedClass.shift === requestedShift
+  );
+  const effectiveResolvedClass = classMatchesRequested ? resolvedClass : undefined;
+  const effectiveResolvedSection =
+    classMatchesRequested && resolvedSection && resolvedSection.classId === resolvedClass?.id
+      ? resolvedSection
+      : undefined;
+
   const link = resolveSubjectClassSectionLink(dbObj, {
     departmentId: deptId,
-    semester: resolvedClass?.semester || Math.max(1, Math.min(12, Number(subject.semester) || 1)),
-    shift: resolvedClass?.shift || normalizeSubjectShift(subject.shift),
-    section: resolvedSection?.name || subject.section?.trim() || 'A',
+    semester: requestedSem,
+    shift: requestedShift,
+    section: effectiveResolvedSection?.name || subject.section?.trim() || 'A',
     enrolledStudents:
-      Number(subject.enrolledStudents) || resolvedSection?.enrolledStudents || (isLab ? 32 : 48),
-    classId: resolvedClass?.id,
-    sectionId: resolvedSection?.id,
+      Number(subject.enrolledStudents) ||
+      effectiveResolvedSection?.enrolledStudents ||
+      (isLab ? 32 : 48),
+    classId: effectiveResolvedClass?.id,
+    sectionId: effectiveResolvedSection?.id,
   });
 
   const validDeptIds = new Set(dbObj.departments.map((d) => d.id));
@@ -3210,7 +3244,7 @@ export async function addSubjectApi(
     new Set([
       deptId,
       ...(Array.isArray(subject.assignedDepartmentIds)
-        ? subject.assignedDepartmentIds.filter((id) => validDeptIds.has(id) && canAccessDepartment(admin, id))
+        ? subject.assignedDepartmentIds.filter((id) => validDeptIds.has(id))
         : []),
     ])
   );
@@ -3479,34 +3513,49 @@ export async function updateSubjectApi(
       )
     : undefined;
 
-  const finalDeptId = resolvedClass?.departmentId || nextDeptId;
+  const finalDeptId = nextDeptId || resolvedClass?.departmentId || existing.departmentId;
+  const requestedSem = subject.semester
+    ? Math.max(1, Math.min(12, Number(subject.semester)))
+    : resolvedClass?.semester || existing.semester;
+  const requestedShift = subject.shift
+    ? normalizeSubjectShift(subject.shift)
+    : resolvedClass?.shift || existing.shift;
+  const classMatchesRequested = Boolean(
+    resolvedClass &&
+      resolvedClass.departmentId === finalDeptId &&
+      resolvedClass.semester === requestedSem &&
+      resolvedClass.shift === requestedShift
+  );
+  const effectiveResolvedClass = classMatchesRequested ? resolvedClass : undefined;
+  const effectiveResolvedSection =
+    classMatchesRequested && resolvedSection && resolvedSection.classId === resolvedClass?.id
+      ? resolvedSection
+      : undefined;
+
   const link = resolveSubjectClassSectionLink(dbObj, {
     departmentId: finalDeptId,
-    semester:
-      resolvedClass?.semester ||
-      (subject.semester ? Math.max(1, Math.min(12, Number(subject.semester))) : existing.semester),
-    shift:
-      resolvedClass?.shift ||
-      (subject.shift ? normalizeSubjectShift(subject.shift) : existing.shift),
-    section: resolvedSection?.name || subject.section?.trim() || existing.section || 'A',
+    semester: requestedSem,
+    shift: requestedShift,
+    section: effectiveResolvedSection?.name || subject.section?.trim() || existing.section || 'A',
     enrolledStudents:
       subject.enrolledStudents !== undefined
         ? Math.max(5, Math.min(250, Number(subject.enrolledStudents) || 45))
         : existing.enrolledStudents ?? (nextIsLab ? 32 : 48),
-    classId: resolvedClass?.id || (subject.classId === undefined ? existing.classId : undefined),
-    sectionId:
-      resolvedSection?.id || (subject.sectionId === undefined ? existing.sectionId : undefined),
+    classId: effectiveResolvedClass?.id,
+    sectionId: effectiveResolvedSection?.id,
   });
 
   const validDeptSet = new Set(dbObj.departments.map((d) => d.id));
+  const preservedExternalDepts = (existing.assignedDepartmentIds || []).filter(
+    (id) => validDeptSet.has(id) && !canAccessDepartment(admin, id)
+  );
   const updatedAssignedDepts =
     subject.assignedDepartmentIds !== undefined
       ? Array.from(
           new Set([
             finalDeptId,
-            ...subject.assignedDepartmentIds.filter(
-              (id) => validDeptSet.has(id) && canAccessDepartment(admin, id)
-            ),
+            ...preservedExternalDepts,
+            ...subject.assignedDepartmentIds.filter((id) => validDeptSet.has(id)),
           ])
         )
       : Array.from(new Set([finalDeptId, ...(existing.assignedDepartmentIds || [])]));
