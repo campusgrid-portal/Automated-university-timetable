@@ -69,6 +69,7 @@ import {
   fetchServerState,
   fetchTeacherFeedbackApi,
   generateTimetableApi,
+  linkCrossDepartmentSubjectApi,
   LOCAL_DB_STORAGE_KEY,
   LOCAL_DB_UPDATED_EVENT,
   loadCachedState,
@@ -1120,6 +1121,33 @@ export default function App() {
     }
   };
 
+  const handleLinkCrossDepartmentSubject = async (payload: {
+    sourceSubjectId: string;
+    targetDepartmentId: string;
+    semester: number;
+    shift: ShiftType;
+    section?: string;
+    classId?: string;
+    sectionId?: string;
+    teacherId?: string;
+    customCode?: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await linkCrossDepartmentSubjectApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      setNeedsRegeneration(true);
+      return { ok: true };
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Could not link cross-department course.';
+      showError(err);
+      return { ok: false, error: message };
+    }
+  };
+
   const handleAddRoom = async (payload: Omit<Room, 'id'>) => {
     const token = await getFreshAdminToken();
     if (!token) return;
@@ -1677,6 +1705,7 @@ export default function App() {
               onAddSubject={handleAddSubject}
               onUpdateSubject={handleUpdateSubject}
               onDeleteSubject={handleDeleteSubject}
+              onLinkCrossDepartmentSubject={handleLinkCrossDepartmentSubject}
               onAddRoom={handleAddRoom}
               onUpdateRoom={handleUpdateRoom}
               onDeleteRoom={handleDeleteRoom}

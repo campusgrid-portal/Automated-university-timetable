@@ -24,17 +24,17 @@ const TIMETABLE_SLOTS = [
     timeTone: 'text-[#312E81] bg-indigo-50',
     cells: [
       {
-        code: 'CS-101',
+        code: 'IT-101',
         cls: 'bg-gradient-to-br from-indigo-500 to-blue-600 text-white shadow-sm shadow-indigo-500/25',
         delay: 0.05,
       },
       {
-        code: 'PHY-102',
+        code: 'CS-101',
         cls: 'bg-gradient-to-br from-cyan-500 to-sky-600 text-white shadow-sm shadow-cyan-500/25',
         delay: 0.4,
       },
       {
-        code: 'ECO-201',
+        code: 'SE-201',
         cls: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-sm shadow-emerald-500/25',
         delay: 0.75,
       },
@@ -46,12 +46,12 @@ const TIMETABLE_SLOTS = [
     timeTone: 'text-[#4338CA] bg-indigo-50',
     cells: [
       {
-        code: 'ENG-104',
+        code: 'DS-102',
         cls: 'bg-gradient-to-br from-rose-500 to-pink-600 text-white shadow-sm shadow-rose-500/25',
         delay: 0.25,
       },
       {
-        code: 'CS-304',
+        code: 'IT-301',
         cls: 'bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-sm shadow-violet-500/25',
         delay: 0.6,
       },
@@ -68,17 +68,17 @@ const TIMETABLE_SLOTS = [
     timeTone: 'text-[#0891B2] bg-cyan-50',
     cells: [
       {
-        code: 'ECO-102',
+        code: 'SE-301',
         cls: 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white shadow-sm shadow-teal-500/25',
         delay: 0.5,
       },
       {
-        code: 'ENG-202',
+        code: 'DS-204',
         cls: 'bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-500/25',
         delay: 0.85,
       },
       {
-        code: 'PHY-301',
+        code: 'IT-401',
         cls: 'bg-gradient-to-br from-cyan-600 to-blue-600 text-white shadow-sm shadow-cyan-500/25',
         delay: 1.2,
       },

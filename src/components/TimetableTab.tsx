@@ -24,7 +24,9 @@ import type {
 import {
   doesRoomMatchSubject,
   findAlternativeSlotsForEntry,
+  getParentDepartmentLabel,
   isEntryLabSession,
+  isSubjectAssignedToDepartment,
   isTeacherAvailableAt,
 } from '../utils/scheduler';
 import { getBrandTheme, getSafeExportPrefix } from '../utils/branding';
@@ -144,7 +146,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     isTeacherOnly ? 'teacher' : 'student'
   );
   const [selectedDeptId, setSelectedDeptId] = useState<string>(
-    visibleDepartments[0]?.id || session.departmentId || departments[0]?.id || 'dept-cs'
+    visibleDepartments[0]?.id || session.departmentId || departments[0]?.id || 'dept-it'
   );
   const [selectedSemester, setSelectedSemester] = useState<number>(1);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
@@ -240,7 +242,9 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     return (
       classesForDept.find(
         (c) => c.semester === selectedSemester && c.shift === selectedShift
-      ) || classesForDept[0]
+      ) ||
+      classesForDept.find((c) => c.shift === selectedShift) ||
+      classesForDept[0]
     );
   }, [classesForDept, selectedClassId, selectedSemester, selectedShift]);
 
@@ -262,14 +266,14 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
           secs.add((sub.section || 'A').trim() || 'A');
         } else if (
           !sub.classId &&
-          sub.departmentId === effectiveDeptId &&
+          isSubjectAssignedToDepartment(sub, effectiveDeptId) &&
           sub.semester === selectedSemester &&
           sub.shift === selectedShift
         ) {
           secs.add((sub.section || 'A').trim() || 'A');
         }
       } else if (
-        sub.departmentId === effectiveDeptId &&
+        isSubjectAssignedToDepartment(sub, effectiveDeptId) &&
         sub.semester === selectedSemester &&
         sub.shift === selectedShift
       ) {
@@ -567,7 +571,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
             `${slot.startTime} - ${slot.endTime}`,
             sub?.code || '',
             sub?.name || '',
-            isEntryLabSession(entry, sub) ? 'Practical Lab' : 'Theory',
+            isEntryLabSession(entry, sub) ? 'LAB' : 'THEORY',
             dept?.code || '',
             `Sem ${entry.semester}`,
             entry.section || 'A',
@@ -757,10 +761,12 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                       type="button"
                       onClick={() => {
                         setSelectedShift('Morning');
-                        const match = classesForDept.find(
-                          (c) => c.semester === selectedSemester && c.shift === 'Morning'
-                        );
+                        const match =
+                          classesForDept.find(
+                            (c) => c.semester === selectedSemester && c.shift === 'Morning'
+                          ) || classesForDept.find((c) => c.shift === 'Morning');
                         setSelectedClassId(match?.id || '');
+                        if (match) setSelectedSemester(match.semester);
                       }}
                       className={`flex-1 rounded-lg px-2.5 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
                         selectedShift === 'Morning'
@@ -774,10 +780,12 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                       type="button"
                       onClick={() => {
                         setSelectedShift('Evening');
-                        const match = classesForDept.find(
-                          (c) => c.semester === selectedSemester && c.shift === 'Evening'
-                        );
+                        const match =
+                          classesForDept.find(
+                            (c) => c.semester === selectedSemester && c.shift === 'Evening'
+                          ) || classesForDept.find((c) => c.shift === 'Evening');
                         setSelectedClassId(match?.id || '');
+                        if (match) setSelectedSemester(match.semester);
                       }}
                       className={`flex-1 rounded-lg px-2.5 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
                         selectedShift === 'Evening'
@@ -1163,7 +1171,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                                     isLabSlot ? 'text-[#1E40AF]' : 'text-[#1D4ED8]'
                                   }`}
                                 >
-                                  {sub?.code} · {isLabSlot ? 'Lab' : 'Theory'}
+                                  {sub?.code}
                                 </span>
                                 <span
                                   className={
@@ -1183,9 +1191,32 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                                 </span>
                               </div>
 
-                              <div className="text-xs font-bold leading-snug text-[#0F294A]">
-                                {sub?.name}
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div className="text-xs font-bold leading-snug text-[#0F294A]">
+                                  {sub?.name}
+                                </div>
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide uppercase ${
+                                    isLabSlot
+                                      ? 'bg-[#1D4ED8] text-white'
+                                      : 'bg-slate-100 text-[#0F294A] border border-slate-300'
+                                  }`}
+                                >
+                                  {isLabSlot ? 'LAB' : 'THEORY'}
+                                </span>
                               </div>
+
+                              {(entry.parentDepartmentId || sub?.parentDepartmentId) &&
+                                (entry.parentDepartmentId || sub?.parentDepartmentId) !==
+                                  entry.departmentId && (
+                                  <div className="text-[10px] font-semibold text-amber-800 truncate">
+                                    Offered by:{' '}
+                                    {getParentDepartmentLabel(
+                                      entry.parentDepartmentId || sub?.parentDepartmentId,
+                                      departments
+                                    )}
+                                  </div>
+                                )}
 
                               <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-slate-600">
                                 <span className="truncate">

@@ -43,10 +43,11 @@ interface DashboardTabProps {
 }
 
 const DEPT_BADGE_STYLES: Record<string, string> = {
-  'dept-cs': 'bg-[#0F294A] text-white',
-  'dept-phy': 'bg-[#1D4ED8] text-white',
-  'dept-eng': 'bg-[#B45309] text-white',
-  'dept-eco': 'bg-slate-100 text-[#0F294A] border border-slate-300',
+  'dept-it': 'bg-[#0F294A] text-white',
+  'dept-cs': 'bg-[#1D4ED8] text-white',
+  'dept-se': 'bg-[#B45309] text-white',
+  'dept-ds': 'bg-slate-100 text-[#0F294A] border border-slate-300',
+  'dept-bba': 'bg-emerald-700 text-white',
 };
 
 export const DashboardTab: React.FC<DashboardTabProps> = ({

@@ -56,6 +56,38 @@ export function getSubjectSessionTypes(subject: Subject): SessionType[] {
   ];
 }
 
+export function isSubjectAssignedToDepartment(
+  subject: Pick<Subject, 'departmentId' | 'assignedDepartmentIds'>,
+  departmentId: string
+): boolean {
+  if (!departmentId) return false;
+  if (subject.departmentId === departmentId) return true;
+  if (
+    Array.isArray(subject.assignedDepartmentIds) &&
+    subject.assignedDepartmentIds.includes(departmentId)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getParentDepartmentLabel(
+  parentDepartmentId: string | undefined,
+  departments: Department[],
+  fallbackDeptId?: string
+): string {
+  const raw = (parentDepartmentId || '').trim();
+  if (!raw) {
+    if (!fallbackDeptId) return '';
+    const fb = departments.find((d) => d.id === fallbackDeptId);
+    return fb ? fb.name : fallbackDeptId;
+  }
+  const matched = departments.find(
+    (d) => d.id === raw || d.code.toLowerCase() === raw.toLowerCase()
+  );
+  return matched ? matched.name : raw;
+}
+
 function getCohortKey(item: {
   departmentId: string;
   classId?: string;
@@ -113,7 +145,12 @@ export function doesRoomMatchSubject(
 
   if (isLabSession) {
     if (room.type === 'Lecture Hall') return { ok: false, reason: 'type_mismatch' };
-    if (subject.preferredLabType && room.type !== subject.preferredLabType) {
+    if (
+      subject.preferredLabType &&
+      subject.preferredLabType !== 'Lab' &&
+      room.type !== 'Lab' &&
+      room.type !== subject.preferredLabType
+    ) {
       return { ok: false, reason: 'type_mismatch' };
     }
   } else {
@@ -169,8 +206,13 @@ function buildCohortDayPlans(
     for (const shift of SHIFTS) {
       const shiftSlotCount = getShiftSlotIndices(shift).length;
       for (let sem = 1; sem <= semestersCount; sem++) {
+        // HEC Curriculum Rule: include ALL subjects mapped to this target department & semester,
+        // regardless of parentDepartmentId, subjectCategory, or course code prefix.
         const semShiftSubjects = subjects.filter(
-          (s) => s.departmentId === dept.id && s.semester === sem && s.shift === shift
+          (s) =>
+            isSubjectAssignedToDepartment(s, dept.id) &&
+            s.semester === sem &&
+            s.shift === shift
         );
         if (semShiftSubjects.length === 0) continue;
 
@@ -180,14 +222,22 @@ function buildCohortDayPlans(
         >();
         for (const sub of semShiftSubjects) {
           const sec = (sub.section || 'A').trim() || 'A';
-          const key = getCohortKey(sub);
+          const isPrimaryCohort = sub.departmentId === dept.id;
+          const key = getCohortKey({
+            departmentId: dept.id,
+            classId: isPrimaryCohort ? sub.classId : undefined,
+            sectionId: isPrimaryCohort ? sub.sectionId : undefined,
+            semester: sub.semester,
+            section: sec,
+            shift: sub.shift,
+          });
           const existing = cohortMap.get(key);
           if (existing) {
             existing.subjects.push(sub);
           } else {
             cohortMap.set(key, {
-              classId: sub.classId,
-              sectionId: sub.sectionId,
+              classId: isPrimaryCohort ? sub.classId : undefined,
+              sectionId: isPrimaryCohort ? sub.sectionId : undefined,
               section: sec,
               subjects: [sub],
             });
@@ -324,10 +374,13 @@ function getCandidateRooms(
   const typeFiltered = isLabSession
     ? (() => {
         const labs = basePool.filter((r) => r.type !== 'Lecture Hall');
-        if (subject.preferredLabType) {
+        if (subject.preferredLabType && subject.preferredLabType !== 'Lab') {
           const pref = labs.filter((r) => r.type === subject.preferredLabType);
-          const other = labs.filter((r) => r.type !== subject.preferredLabType);
-          return [...pref, ...other];
+          const generic = labs.filter((r) => r.type === 'Lab');
+          const other = labs.filter(
+            (r) => r.type !== subject.preferredLabType && r.type !== 'Lab'
+          );
+          return [...pref, ...generic, ...other];
         }
         return labs;
       })()
@@ -673,11 +726,13 @@ export function generateTimetable(params: {
           ? `-${plan.classId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-14)}`
           : '';
         for (const item of placedAssignment) {
+          const isPrimaryCohort = item.subject.departmentId === plan.departmentId;
           entries.push({
             id: `tt-${plan.departmentId}${clsSlug}-${shiftSlug}-${plan.semester}-${secSlug}-${plan.day}-${item.slotIndex}`,
             departmentId: plan.departmentId,
-            classId: item.subject.classId || plan.classId,
-            sectionId: item.subject.sectionId || plan.sectionId,
+            parentDepartmentId: item.subject.parentDepartmentId || item.subject.departmentId,
+            classId: isPrimaryCohort ? item.subject.classId || plan.classId : undefined,
+            sectionId: isPrimaryCohort ? item.subject.sectionId || plan.sectionId : undefined,
             semester: plan.semester,
             section: plan.section,
             shift: plan.shift,
@@ -764,10 +819,11 @@ export function verifyTimetable(params: {
 
   for (const entry of timetable) {
     const subForCohort = subjectMap.get(entry.subjectId);
+    const sameDeptCohort = subForCohort?.departmentId === entry.departmentId;
     const cohortKey = getCohortKey({
       departmentId: entry.departmentId,
-      classId: entry.classId || subForCohort?.classId,
-      sectionId: entry.sectionId || subForCohort?.sectionId,
+      classId: entry.classId || (sameDeptCohort ? subForCohort?.classId : undefined),
+      sectionId: entry.sectionId || (sameDeptCohort ? subForCohort?.sectionId : undefined),
       semester: entry.semester,
       section: entry.section || subForCohort?.section || 'A',
       shift: entry.shift,

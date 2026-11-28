@@ -33,81 +33,30 @@ import { MOBILE_ADMIN_RESTRICTION_MESSAGE, isMobileInterface } from './device';
 import {
   findAlternativeSlotsForEntry,
   generateTimetable,
+  isSubjectAssignedToDepartment,
   isTeacherAvailableAt,
   verifyTimetable,
 } from './scheduler';
 
-export const LOCAL_DB_STORAGE_KEY = 'campusgrid_local_db_v1';
+import {
+  DEFAULT_DEPARTMENTS,
+  DEFAULT_PASSWORDS,
+  DEFAULT_ROOMS,
+  getRichUniversitySeed,
+} from './seedData';
+
+export const LOCAL_DB_STORAGE_KEY = 'campusgrid_local_db_v4';
 export const LOCAL_BACKUPS_STORAGE_KEY = 'campusgrid_local_backups_v1';
 export const LOCAL_SESSION_STORAGE_KEY = 'campusgrid_auth_session_v1';
 export const LOCAL_DB_UPDATED_EVENT = 'campusgrid-db-updated';
 
-const CACHE_KEY = 'campusgrid_cached_state_v6';
+const CACHE_KEY = 'campusgrid_cached_state_v9';
 const SEMESTERS_COUNT = 8;
 
 const DEFAULT_SUPER_ADMIN_EMAIL = 'superadmin@campusgrid.edu';
 const DEFAULT_SUPER_ADMIN_PASSWORD = [65, 100, 109, 105, 110, 64, 49, 50, 51]
   .map((c) => String.fromCharCode(c))
   .join('');
-
-const DEFAULT_DEPARTMENTS: Department[] = [
-  { id: 'dept-cs', code: 'CS', name: 'Computer Science', faculty: 'Science' },
-  { id: 'dept-phy', code: 'PHY', name: 'Physics', faculty: 'Science' },
-  { id: 'dept-eng', code: 'ENG', name: 'English', faculty: 'Arts' },
-  { id: 'dept-eco', code: 'ECO', name: 'Economics', faculty: 'Arts' },
-];
-
-const DEFAULT_ROOMS: Room[] = [
-  {
-    id: 'rm-lh-101',
-    code: 'LH-101',
-    name: 'Main Lecture Hall 101',
-    type: 'Lecture Hall',
-    capacity: 70,
-    building: 'Academic Block A',
-    equipment: ['Projector', 'Smart Board'],
-    isOperational: true,
-  },
-  {
-    id: 'rm-lh-102',
-    code: 'LH-102',
-    name: 'Main Lecture Hall 102',
-    type: 'Lecture Hall',
-    capacity: 65,
-    building: 'Academic Block A',
-    equipment: ['Projector'],
-    isOperational: true,
-  },
-  {
-    id: 'rm-cs-lab1',
-    code: 'CS-LAB-1',
-    name: 'Computing Lab 1',
-    type: 'Computer Lab',
-    capacity: 45,
-    building: 'CS Block',
-    equipment: ['Workstations', 'Projector'],
-    isOperational: true,
-    departmentId: 'dept-cs',
-  },
-  {
-    id: 'rm-phy-lab1',
-    code: 'PHY-LAB-1',
-    name: 'Physics Lab 1',
-    type: 'Physics Lab',
-    capacity: 40,
-    building: 'Science Block',
-    equipment: ['Optics Bench', 'Oscilloscopes'],
-    isOperational: true,
-    departmentId: 'dept-phy',
-  },
-];
-
-const DEFAULT_PASSWORDS: Record<string, string> = {
-  'dept-cs': 'cs@1234',
-  'dept-phy': 'phy@1234',
-  'dept-eng': 'eng@1234',
-  'dept-eco': 'eco@1234',
-};
 
 interface StoredAdminUser {
   id: string;
@@ -581,7 +530,7 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
   // 2. Ensure every department has an adminUsers row & valid browser passwordHash
   const usedEmails = new Set(dbObj.adminUsers.map((a) => a.email.toLowerCase()));
   for (const dept of dbObj.departments) {
-    const defaultDeptPw = DEFAULT_PASSWORDS[dept.id] || `${dept.code.toLowerCase()}@1234`;
+    const defaultDeptPw = DEFAULT_PASSWORDS[dept.id] || DEFAULT_SUPER_ADMIN_PASSWORD;
     if (!dept.passwordHash || dept.passwordHash.startsWith('scrypt:')) {
       dept.passwordHash = hashPasswordLocal(defaultDeptPw);
       dirty = true;
@@ -626,14 +575,25 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
 function buildSeedDatabase(): CampusGridDatabase {
   const now = new Date().toISOString();
   const cachedState = loadCachedState();
+  const richSeed = getRichUniversitySeed();
+
+  const hasRichCachedData = Boolean(
+    cachedState &&
+      Array.isArray(cachedState.teachers) &&
+      cachedState.teachers.length > 0 &&
+      Array.isArray(cachedState.subjects) &&
+      cachedState.subjects.length > 0
+  );
 
   const seedDepartments =
-    cachedState?.departments && cachedState.departments.length > 0
+    hasRichCachedData && cachedState?.departments && cachedState.departments.length > 0
       ? cachedState.departments
-      : DEFAULT_DEPARTMENTS;
+      : richSeed.departments;
 
   const seedRooms =
-    cachedState?.rooms && cachedState.rooms.length > 0 ? cachedState.rooms : DEFAULT_ROOMS;
+    hasRichCachedData && cachedState?.rooms && cachedState.rooms.length > 0
+      ? cachedState.rooms
+      : richSeed.rooms;
 
   const depts: StoredDepartmentRecord[] = seedDepartments.map((d) => ({
     ...d,
@@ -641,17 +601,22 @@ function buildSeedDatabase(): CampusGridDatabase {
     createdAt: now,
   }));
 
-  const { timetable } =
-    cachedState?.timetable && cachedState.timetable.length > 0
-      ? { timetable: cachedState.timetable }
-      : generateTimetable({
-          departments: seedDepartments,
-          semestersCount: cachedState?.semestersCount || SEMESTERS_COUNT,
-          teachers: cachedState?.teachers || [],
-          rooms: seedRooms,
-          subjects: cachedState?.subjects || [],
-          seed: 202611,
-        });
+  const seedTeachers =
+    hasRichCachedData && cachedState?.teachers ? cachedState.teachers : richSeed.teachers;
+  const seedClasses =
+    hasRichCachedData && Array.isArray(cachedState?.classes)
+      ? cachedState.classes
+      : richSeed.classes;
+  const seedSections =
+    hasRichCachedData && Array.isArray(cachedState?.sections)
+      ? cachedState.sections
+      : richSeed.sections;
+  const seedSubjects =
+    hasRichCachedData && cachedState?.subjects ? cachedState.subjects : richSeed.subjects;
+  const seedTimetable =
+    hasRichCachedData && cachedState?.timetable && cachedState.timetable.length > 0
+      ? cachedState.timetable
+      : richSeed.timetable;
 
   const dbObj: CampusGridDatabase = {
     settings: {
@@ -667,12 +632,12 @@ function buildSeedDatabase(): CampusGridDatabase {
       updatedAt: now,
     },
     departments: depts,
-    classes: Array.isArray(cachedState?.classes) ? cachedState.classes : [],
-    sections: Array.isArray(cachedState?.sections) ? cachedState.sections : [],
-    teachers: Array.isArray(cachedState?.teachers) ? cachedState.teachers : [],
+    classes: seedClasses,
+    sections: seedSections,
+    teachers: seedTeachers,
     rooms: seedRooms.map((r) => ({ ...r })),
-    subjects: Array.isArray(cachedState?.subjects) ? cachedState.subjects : [],
-    timetable,
+    subjects: seedSubjects,
+    timetable: seedTimetable,
     absentRecords: Array.isArray(cachedState?.absentRecords) ? cachedState.absentRecords : [],
     adminUsers: [],
     adminSessions: [],
@@ -813,6 +778,11 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       code: s.code,
       name: s.name,
       departmentId: s.departmentId,
+      parentDepartmentId: s.parentDepartmentId || s.departmentId,
+      assignedDepartmentIds:
+        Array.isArray(s.assignedDepartmentIds) && s.assignedDepartmentIds.length > 0
+          ? Array.from(new Set([s.departmentId, ...s.assignedDepartmentIds]))
+          : [s.departmentId],
       classId: s.classId || undefined,
       sectionId: s.sectionId || undefined,
       semester: s.semester,
@@ -827,6 +797,8 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
           ? ('Physics Lab' as const)
           : s.preferredLabType === 'Computer Lab'
           ? ('Computer Lab' as const)
+          : s.preferredLabType === 'Lab'
+          ? ('Lab' as const)
           : undefined,
       requiredEquipment: s.requiredEquipment || undefined,
       lecturesPerWeek: s.lecturesPerWeek,
@@ -837,6 +809,7 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
   const mappedEntries: TimetableEntry[] = dbObj.timetable.map((e) => ({
     id: e.id,
     departmentId: e.departmentId,
+    parentDepartmentId: e.parentDepartmentId || undefined,
     classId: e.classId || undefined,
     sectionId: e.sectionId || undefined,
     semester: e.semester,
@@ -1583,7 +1556,11 @@ export async function loginAdminCredentials(payload: {
 
   if (payload.email?.trim()) {
     const normalizedEmail = payload.email.trim().toLowerCase();
-    const user = dbObj.adminUsers.find((a) => a.email.toLowerCase() === normalizedEmail);
+    const user =
+      dbObj.adminUsers.find((a) => a.email.toLowerCase() === normalizedEmail) ||
+      (normalizedEmail === 'admin@campusgrid.edu'
+        ? dbObj.adminUsers.find((a) => a.role === 'SUPER_ADMIN')
+        : undefined);
     if (!user) {
       throw new Error('Invalid administrator email or password.');
     }
@@ -2221,19 +2198,88 @@ export async function generateTimetableApi(
   const isDeptScoped =
     scopedDepts.length > 0 && scopedDepts.length < current.state.departments.length;
 
-  const isItemInScope = (item: {
+  const targetSectionObj = requestedSectionId
+    ? current.state.sections?.find((s) => s.id === requestedSectionId)
+    : undefined;
+  const targetClassObj = requestedClassId
+    ? current.state.classes?.find((c) => c.id === requestedClassId)
+    : targetSectionObj
+    ? current.state.classes?.find((c) => c.id === targetSectionObj.classId)
+    : undefined;
+
+  const isEntryInScope = (item: {
     departmentId: string;
     classId?: string;
     sectionId?: string;
+    semester?: number;
+    shift?: ShiftType;
+    section?: string;
   }) => {
-    if (requestedSectionId) return item.sectionId === requestedSectionId;
-    if (requestedClassId) return item.classId === requestedClassId;
+    if (requestedSectionId) {
+      if (item.sectionId === requestedSectionId) return true;
+      if (
+        targetClassObj &&
+        targetSectionObj &&
+        item.departmentId === targetClassObj.departmentId &&
+        item.semester === targetClassObj.semester &&
+        item.shift === targetClassObj.shift &&
+        (item.section || 'A') === targetSectionObj.name
+      ) {
+        return true;
+      }
+      return false;
+    }
+    if (requestedClassId) {
+      if (item.classId === requestedClassId) return true;
+      if (
+        targetClassObj &&
+        item.departmentId === targetClassObj.departmentId &&
+        item.semester === targetClassObj.semester &&
+        item.shift === targetClassObj.shift
+      ) {
+        return true;
+      }
+      return false;
+    }
     if (isDeptScoped) return scopedDepts.some((d) => d.id === item.departmentId);
     return true;
   };
 
-  const lockedEntries = current.state.timetable.filter((e) => !isItemInScope(e));
-  const scopedSubjects = current.state.subjects.filter((s) => isItemInScope(s));
+  const isSubjectInScope = (s: Subject) => {
+    if (requestedSectionId) {
+      if (s.sectionId === requestedSectionId) return true;
+      if (
+        targetClassObj &&
+        targetSectionObj &&
+        isSubjectAssignedToDepartment(s, targetClassObj.departmentId) &&
+        s.semester === targetClassObj.semester &&
+        s.shift === targetClassObj.shift &&
+        (s.section || 'A') === targetSectionObj.name
+      ) {
+        return true;
+      }
+      return false;
+    }
+    if (requestedClassId) {
+      if (s.classId === requestedClassId) return true;
+      if (
+        targetClassObj &&
+        isSubjectAssignedToDepartment(s, targetClassObj.departmentId) &&
+        s.semester === targetClassObj.semester &&
+        s.shift === targetClassObj.shift
+      ) {
+        return true;
+      }
+      return false;
+    }
+    if (isDeptScoped) {
+      return scopedDepts.some((d) => isSubjectAssignedToDepartment(s, d.id));
+    }
+    return true;
+  };
+
+  const lockedEntries = current.state.timetable.filter((e) => !isEntryInScope(e));
+  const scopedSubjects = current.state.subjects.filter((s) => isSubjectInScope(s));
 
   const { timetable } = generateTimetable({
     departments: scopedDepts,
@@ -3159,11 +3205,24 @@ export async function addSubjectApi(
     sectionId: resolvedSection?.id,
   });
 
+  const validDeptIds = new Set(dbObj.departments.map((d) => d.id));
+  const normalizedAssignedDepts = Array.from(
+    new Set([
+      deptId,
+      ...(Array.isArray(subject.assignedDepartmentIds)
+        ? subject.assignedDepartmentIds.filter((id) => validDeptIds.has(id) && canAccessDepartment(admin, id))
+        : []),
+    ])
+  );
+  const parentDept = subject.parentDepartmentId?.trim() || deptId;
+
   const newSubject: Subject = {
     id: `sub-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     code: subject.code.trim(),
     name: subject.name.trim(),
     departmentId: deptId,
+    parentDepartmentId: parentDept,
+    assignedDepartmentIds: normalizedAssignedDepts,
     classId: link.classId,
     sectionId: link.sectionId,
     semester: link.semester,
@@ -3179,7 +3238,7 @@ export async function addSubjectApi(
     subjectCategory: normalizeSubjectCategory(subject.subjectCategory),
     isLab,
     labHoursPerWeek,
-    preferredLabType: isLab ? subject.preferredLabType || 'Computer Lab' : undefined,
+    preferredLabType: isLab ? subject.preferredLabType || 'Lab' : undefined,
     requiredEquipment: isLab ? subject.requiredEquipment?.trim() || undefined : undefined,
     lecturesPerWeek: totalLectures,
     teacherId: normalizedTeacherId,
@@ -3314,6 +3373,8 @@ export async function bulkImportSubjectsApi(
       code,
       name,
       departmentId: deptId,
+      parentDepartmentId: (row as { parentDepartmentId?: string }).parentDepartmentId?.trim() || deptId,
+      assignedDepartmentIds: [deptId],
       classId: link.classId,
       sectionId: link.sectionId,
       semester: link.semester,
@@ -3323,11 +3384,7 @@ export async function bulkImportSubjectsApi(
       subjectCategory: normalizeSubjectCategory(row.subjectCategory ?? row.category),
       isLab,
       labHoursPerWeek,
-      preferredLabType: isLab
-        ? deptId === 'dept-phy'
-          ? 'Physics Lab'
-          : 'Computer Lab'
-        : undefined,
+      preferredLabType: isLab ? 'Lab' : undefined,
       lecturesPerWeek,
       teacherId: matchedTeacher?.id || '',
     });
@@ -3441,11 +3498,29 @@ export async function updateSubjectApi(
       resolvedSection?.id || (subject.sectionId === undefined ? existing.sectionId : undefined),
   });
 
+  const validDeptSet = new Set(dbObj.departments.map((d) => d.id));
+  const updatedAssignedDepts =
+    subject.assignedDepartmentIds !== undefined
+      ? Array.from(
+          new Set([
+            finalDeptId,
+            ...subject.assignedDepartmentIds.filter(
+              (id) => validDeptSet.has(id) && canAccessDepartment(admin, id)
+            ),
+          ])
+        )
+      : Array.from(new Set([finalDeptId, ...(existing.assignedDepartmentIds || [])]));
+
   const updated: Subject = {
     ...existing,
     code: subject.code?.trim() || existing.code,
     name: subject.name?.trim() || existing.name,
     departmentId: finalDeptId,
+    parentDepartmentId:
+      subject.parentDepartmentId !== undefined
+        ? subject.parentDepartmentId.trim() || finalDeptId
+        : existing.parentDepartmentId || finalDeptId,
+    assignedDepartmentIds: updatedAssignedDepts,
     classId: link.classId,
     sectionId: link.sectionId,
     semester: link.semester,
@@ -3462,7 +3537,7 @@ export async function updateSubjectApi(
     isLab: nextIsLab,
     labHoursPerWeek: nextLabHours,
     preferredLabType: nextIsLab
-      ? subject.preferredLabType || existing.preferredLabType || 'Computer Lab'
+      ? subject.preferredLabType || existing.preferredLabType || 'Lab'
       : undefined,
     requiredEquipment: nextIsLab
       ? subject.requiredEquipment?.trim() || existing.requiredEquipment || undefined
@@ -3481,11 +3556,14 @@ export async function updateSubjectApi(
   for (const e of dbObj.timetable) {
     if (e.subjectId === updated.id) {
       e.teacherId = updated.teacherId || '';
-      e.classId = link.classId;
-      e.sectionId = link.sectionId;
-      e.semester = link.semester;
-      e.shift = link.shift;
-      e.section = link.section;
+      e.parentDepartmentId = updated.parentDepartmentId || updated.departmentId;
+      if (e.departmentId === updated.departmentId) {
+        e.classId = link.classId;
+        e.sectionId = link.sectionId;
+        e.semester = link.semester;
+        e.shift = link.shift;
+        e.section = link.section;
+      }
       if (!nextIsLab) {
         e.sessionType = 'Theory';
       } else if (assignedLabCount < targetLabCount) {
@@ -3509,6 +3587,104 @@ export async function updateSubjectApi(
   );
   saveLocalDb(dbObj, 'state');
   return buildPublicAppState(dbObj);
+}
+
+export async function linkCrossDepartmentSubjectApi(
+  token: string,
+  payload: {
+    sourceSubjectId: string;
+    targetDepartmentId: string;
+    semester: number;
+    shift: ShiftType;
+    section?: string;
+    classId?: string;
+    sectionId?: string;
+    teacherId?: string;
+    customCode?: string;
+  }
+): Promise<{ subject: Subject; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requirePermissionCtx(dbObj, token, 'manageSubjects');
+
+  const source = dbObj.subjects.find((s) => s.id === payload.sourceSubjectId);
+  if (!source) {
+    throw new Error('Source subject not found.');
+  }
+
+  const targetDeptId = payload.targetDepartmentId?.trim() || admin.departmentId;
+  if (!dbObj.departments.some((d) => d.id === targetDeptId)) {
+    throw new Error('Selected target department does not exist.');
+  }
+  if (!canAccessDepartment(admin, targetDeptId)) {
+    throw new Error('You can only link courses into your authorized department(s).');
+  }
+
+  const resolvedTeacherId =
+    payload.teacherId !== undefined
+      ? payload.teacherId.trim() === '__TBA__'
+        ? ''
+        : payload.teacherId.trim()
+      : source.teacherId;
+  if (resolvedTeacherId && !dbObj.teachers.some((t) => t.id === resolvedTeacherId)) {
+    throw new Error('Selected teacher does not exist.');
+  }
+
+  const link = resolveSubjectClassSectionLink(dbObj, {
+    departmentId: targetDeptId,
+    semester: Math.max(1, Math.min(12, Number(payload.semester) || source.semester)),
+    shift: normalizeSubjectShift(payload.shift || source.shift),
+    section: payload.section?.trim() || 'A',
+    enrolledStudents: source.enrolledStudents ?? (source.isLab ? 36 : 42),
+    classId: payload.classId,
+    sectionId: payload.sectionId,
+  });
+
+  const targetDeptCode =
+    dbObj.departments.find((d) => d.id === targetDeptId)?.code || targetDeptId.toUpperCase();
+  const baseCode = payload.customCode?.trim() || source.code;
+  const normalizedCode =
+    source.departmentId === targetDeptId
+      ? baseCode
+      : baseCode.startsWith(`${targetDeptCode}-`)
+      ? baseCode
+      : `${targetDeptCode}-${baseCode}`;
+
+  const parentDept = source.parentDepartmentId || source.departmentId;
+  const linkedSubject: Subject = {
+    id: `sub-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    code: normalizedCode,
+    name: source.name,
+    departmentId: targetDeptId,
+    parentDepartmentId: parentDept,
+    assignedDepartmentIds: [targetDeptId],
+    classId: link.classId,
+    sectionId: link.sectionId,
+    semester: link.semester,
+    section: link.section,
+    enrolledStudents: source.enrolledStudents ?? (source.isLab ? 36 : 42),
+    shift: link.shift,
+    subjectCategory: source.subjectCategory || 'Interdisciplinary',
+    isLab: Boolean(source.isLab),
+    labHoursPerWeek: source.isLab ? source.labHoursPerWeek ?? source.lecturesPerWeek : undefined,
+    preferredLabType: source.isLab ? source.preferredLabType || 'Lab' : undefined,
+    requiredEquipment: source.requiredEquipment,
+    lecturesPerWeek: source.lecturesPerWeek,
+    teacherId: resolvedTeacherId,
+  };
+
+  dbObj.subjects.push(linkedSubject);
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'LINK_CROSS_DEPT_SUBJECT',
+    'subject',
+    `Linked "${linkedSubject.code} ${linkedSubject.name}" (Offered by: ${parentDept}) into ${targetDeptCode} Sem ${link.semester} (${link.shift}).`,
+    linkedSubject.id,
+    targetDeptId
+  );
+  saveLocalDb(dbObj, 'state');
+  return { subject: linkedSubject, ...buildPublicAppState(dbObj) };
 }
 
 export async function reassignSubjectTeacherApi(

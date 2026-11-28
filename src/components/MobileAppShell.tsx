@@ -207,7 +207,7 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
 
   const [studentPrefs, setStudentPrefs] = useState<StudentClassPrefs>(() => {
     const fallback: StudentClassPrefs = {
-      deptId: departments[0]?.id || 'dept-cs',
+      deptId: departments[0]?.id || 'dept-it',
       semester: 1,
       section: 'A',
       shift: 'Morning',

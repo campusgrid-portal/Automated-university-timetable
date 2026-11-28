@@ -28,7 +28,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { DAYS, TIME_SLOTS } from '../types/timetable';
+import { DAYS, HEC_OFFERING_UNITS, TIME_SLOTS } from '../types/timetable';
 import type {
   AcademicClass,
   AppState,
@@ -52,7 +52,11 @@ import {
   getHeaderGradientStyle,
   processLogoImageFile,
 } from '../utils/branding';
-import { isEntryLabSession } from '../utils/scheduler';
+import {
+  getParentDepartmentLabel,
+  isEntryLabSession,
+  isSubjectAssignedToDepartment,
+} from '../utils/scheduler';
 import { UniversityBrandMark } from './UniversityBrandMark';
 
 interface ManageDataTabProps {
@@ -124,6 +128,17 @@ interface ManageDataTabProps {
   onAddSubject: (subject: Omit<Subject, 'id'>) => Promise<{ ok: boolean; error?: string }> | void;
   onUpdateSubject: (subject: Subject) => Promise<{ ok: boolean; error?: string }> | void;
   onDeleteSubject: (subjectId: string) => void;
+  onLinkCrossDepartmentSubject?: (payload: {
+    sourceSubjectId: string;
+    targetDepartmentId: string;
+    semester: number;
+    shift: ShiftType;
+    section?: string;
+    classId?: string;
+    sectionId?: string;
+    teacherId?: string;
+    customCode?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onAddRoom: (room: Omit<Room, 'id'>) => void;
   onUpdateRoom: (room: Room) => void;
   onDeleteRoom: (roomId: string) => void;
@@ -239,6 +254,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   onAddSubject,
   onUpdateSubject,
   onDeleteSubject,
+  onLinkCrossDepartmentSubject,
   onAddRoom,
   onUpdateRoom,
   onDeleteRoom,
@@ -430,6 +446,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [sCode, setSCode] = useState('');
   const [sName, setSName] = useState('');
   const [sDept, setSDept] = useState(departments[0]?.id || 'dept-cs');
+  const [sParentDept, setSParentDept] = useState(departments[0]?.id || 'dept-cs');
+  const [sAssignedDepts, setSAssignedDepts] = useState<string[]>([]);
   const [sClassId, setSClassId] = useState<string>('');
   const [sSectionId, setSSectionId] = useState<string>('');
   const [sSem, setSSem] = useState(1);
@@ -441,12 +459,26 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [sTheoryHours, setSTheoryHours] = useState(2);
   const [sLabHours, setSLabHours] = useState(1);
   const [sIsLab, setSIsLab] = useState(false);
-  const [sLabType, setSLabType] = useState<'Computer Lab' | 'Physics Lab'>('Computer Lab');
+  const [sLabType, setSLabType] = useState<'Lab' | 'Computer Lab' | 'Physics Lab'>('Lab');
   const [sReqEquip, setSReqEquip] = useState('');
   const [sLectures, setSLectures] = useState(3);
   const [sTeacherId, setSTeacherId] = useState('');
   const [sError, setSError] = useState<string | null>(null);
   const [sSaving, setSSaving] = useState(false);
+
+  // Link Cross-Department / Compulsory Subject modal state
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [linkSearch, setLinkSearch] = useState('');
+  const [linkSourceId, setLinkSourceId] = useState('');
+  const [linkTargetDept, setLinkTargetDept] = useState(departments[0]?.id || 'dept-it');
+  const [linkClassId, setLinkClassId] = useState('');
+  const [linkSectionId, setLinkSectionId] = useState('');
+  const [linkSem, setLinkSem] = useState(1);
+  const [linkShift, setLinkShift] = useState<ShiftType>('Morning');
+  const [linkSection, setLinkSection] = useState('A');
+  const [linkTeacherId, setLinkTeacherId] = useState('');
+  const [linkSaving, setLinkSaving] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   // Room Form fields
   const [rCode, setRCode] = useState('');
@@ -612,7 +644,12 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   );
 
   const scopedSubjectsList = useMemo(
-    () => (scopedDeptIds ? subjects.filter((s) => scopedDeptIds.includes(s.departmentId)) : subjects),
+    () =>
+      scopedDeptIds
+        ? subjects.filter((s) =>
+            scopedDeptIds.some((deptId) => isSubjectAssignedToDepartment(s, deptId))
+          )
+        : subjects,
     [subjects, scopedDeptIds]
   );
 
@@ -689,18 +726,24 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const filteredSubjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return scopedSubjectsList.filter((s) => {
-      if (deptFilter !== 'all' && s.departmentId !== deptFilter) return false;
+      if (deptFilter !== 'all' && !isSubjectAssignedToDepartment(s, deptFilter)) return false;
       if (shiftFilter !== 'all' && s.shift !== shiftFilter) return false;
       if (!q) return true;
+      const parentLabel = getParentDepartmentLabel(
+        s.parentDepartmentId,
+        departments,
+        s.departmentId
+      ).toLowerCase();
       return (
         s.name.toLowerCase().includes(q) ||
         s.code.toLowerCase().includes(q) ||
         s.shift.toLowerCase().includes(q) ||
         (s.section || 'A').toLowerCase().includes(q) ||
+        parentLabel.includes(q) ||
         (teacherMap.get(s.teacherId)?.name.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [scopedSubjectsList, deptFilter, shiftFilter, searchQuery, teacherMap]);
+  }, [scopedSubjectsList, deptFilter, shiftFilter, searchQuery, teacherMap, departments]);
 
   const filteredRooms = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -726,8 +769,12 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       if (curr) curr.teachers += 1;
     }
     for (const s of subjects) {
-      const curr = map.get(s.departmentId);
-      if (curr) curr.subjects += 1;
+      for (const d of departments) {
+        if (isSubjectAssignedToDepartment(s, d.id)) {
+          const curr = map.get(d.id);
+          if (curr) curr.subjects += 1;
+        }
+      }
     }
     return map;
   }, [departments, teachers, subjects]);
@@ -876,6 +923,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSCode(`${deptCode}-${Math.floor(100 + Math.random() * 800)}${defaultShift === 'Evening' ? 'E' : ''}`);
     setSName('');
     setSDept(defaultDept);
+    setSParentDept(defaultDept);
+    setSAssignedDepts([defaultDept]);
     setSClassId(matchingClass?.id || '');
     setSSectionId(preset?.sectionId || '');
     setSSem(preset?.semester ?? matchingClass?.semester ?? 1);
@@ -887,7 +936,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSTheoryHours(2);
     setSLabHours(1);
     setSIsLab(false);
-    setSLabType(defaultDept === 'dept-phy' ? 'Physics Lab' : 'Computer Lab');
+    setSLabType('Lab');
     setSReqEquip('');
     setSLectures(3);
     setSTeacherId(eligibleTeacher?.id || '');
@@ -907,6 +956,12 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSCode(s.code);
     setSName(s.name);
     setSDept(s.departmentId);
+    setSParentDept(s.parentDepartmentId || s.departmentId);
+    setSAssignedDepts(
+      s.assignedDepartmentIds && s.assignedDepartmentIds.length > 0
+        ? Array.from(new Set([s.departmentId, ...s.assignedDepartmentIds]))
+        : [s.departmentId]
+    );
     setSClassId(s.classId || '');
     setSSectionId(s.sectionId || '');
     setSSem(s.semester);
@@ -918,13 +973,67 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSTheoryHours(Math.max(1, totalHrs - labHrs));
     setSLabHours(Math.max(1, labHrs));
     setSIsLab(s.isLab);
-    setSLabType(s.preferredLabType || 'Computer Lab');
+    setSLabType(s.preferredLabType || 'Lab');
     setSReqEquip(s.requiredEquipment || '');
     setSLectures(totalHrs);
     setSTeacherId(s.teacherId || '');
     setSError(null);
     setSSaving(false);
     setSubjectModal({ open: true, editing: s });
+  };
+
+  const openLinkSubjectModal = (preset?: {
+    targetDepartmentId?: string;
+    classId?: string;
+    sectionId?: string;
+    semester?: number;
+    section?: string;
+    shift?: ShiftType;
+  }) => {
+    const targetDept =
+      preset?.targetDepartmentId ||
+      (deptFilter !== 'all' ? deptFilter : visibleDepartments[0]?.id || departments[0]?.id || 'dept-it');
+    const firstExternal =
+      subjects.find((s) => s.departmentId !== targetDept || s.parentDepartmentId !== targetDept) ||
+      subjects[0];
+    setLinkSearch('');
+    setLinkSourceId(firstExternal?.id || '');
+    setLinkTargetDept(targetDept);
+    setLinkClassId(preset?.classId || '');
+    setLinkSectionId(preset?.sectionId || '');
+    setLinkSem(preset?.semester ?? 1);
+    setLinkShift(preset?.shift ?? 'Morning');
+    setLinkSection(preset?.section || 'A');
+    setLinkTeacherId(firstExternal?.teacherId || '');
+    setLinkError(null);
+    setLinkSaving(false);
+    setLinkModalOpen(true);
+  };
+
+  const handleSaveLinkedSubject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onLinkCrossDepartmentSubject || !linkSourceId) {
+      setLinkError('Please select a source subject to link.');
+      return;
+    }
+    setLinkError(null);
+    setLinkSaving(true);
+    const res = await onLinkCrossDepartmentSubject({
+      sourceSubjectId: linkSourceId,
+      targetDepartmentId: linkTargetDept,
+      semester: linkSem,
+      shift: linkShift,
+      section: linkSection,
+      classId: linkClassId || undefined,
+      sectionId: linkSectionId || undefined,
+      teacherId: linkTeacherId === '' ? '__TBA__' : linkTeacherId,
+    });
+    setLinkSaving(false);
+    if (!res.ok) {
+      setLinkError(res.error || 'Could not link course into target department.');
+      return;
+    }
+    setLinkModalOpen(false);
   };
 
   const openAddRoom = () => {
@@ -1160,6 +1269,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       code: sCode.trim(),
       name: sName.trim(),
       departmentId: sDept,
+      parentDepartmentId: sParentDept || sDept,
+      assignedDepartmentIds: Array.from(new Set([sDept, ...(isSuperAdmin ? sAssignedDepts : [])])),
       classId: sClassId || undefined,
       sectionId: resolvedSectionId || undefined,
       semester: Number(sSem),
@@ -1964,6 +2075,17 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   </button>
                 )}
 
+                {entityTab === 'subjects' && onLinkCrossDepartmentSubject && (
+                  <button
+                    type="button"
+                    onClick={() => openLinkSubjectModal()}
+                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-[#0F294A] shadow-xs transition-colors hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Link2 className="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
+                    Link Course from Any Dept
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -2147,7 +2269,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     (sub.section || 'A') === activeSectionObj.name) ||
                   (!sub.sectionId &&
                     !sub.classId &&
-                    sub.departmentId === activeClassObj.departmentId &&
+                    isSubjectAssignedToDepartment(sub, activeClassObj.departmentId) &&
                     sub.semester === activeClassObj.semester &&
                     sub.shift === activeClassObj.shift &&
                     (sub.section || 'A') === activeSectionObj.name)
@@ -2194,6 +2316,25 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                           >
                             <CalendarDays className="h-3.5 w-3.5 text-[#1D4ED8]" />
                             View Section Timetable
+                          </button>
+                        )}
+                        {onLinkCrossDepartmentSubject && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openLinkSubjectModal({
+                                targetDepartmentId: activeClassObj.departmentId,
+                                classId: activeClassObj.id,
+                                sectionId: activeSectionObj.id,
+                                semester: activeClassObj.semester,
+                                section: activeSectionObj.name,
+                                shift: activeClassObj.shift,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300/60 bg-amber-500/20 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-amber-500/30 cursor-pointer"
+                          >
+                            <Link2 className="h-3.5 w-3.5" />
+                            Link Course from Any Dept
                           </button>
                         )}
                         <button
@@ -2253,13 +2394,25 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                                         : ''}
                                     </div>
                                     <div className="font-bold text-[#0F294A]">{sub.name}</div>
-                                    <span className="text-[11px] font-semibold text-[#1D4ED8]">
-                                      {sub.isLab
-                                        ? theoryHrs > 0
-                                          ? `Theory (${theoryHrs}h) + ${sub.preferredLabType || 'Lab'} (${labHrs}h)`
-                                          : sub.preferredLabType || 'Practical Lab'
-                                        : 'Theory'}
-                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-[11px] font-semibold text-[#1D4ED8]">
+                                        {sub.isLab
+                                          ? theoryHrs > 0
+                                            ? `Theory (${theoryHrs}h) + ${sub.preferredLabType || 'Lab'} (${labHrs}h)`
+                                            : sub.preferredLabType || 'Practical Lab'
+                                          : 'Theory'}
+                                      </span>
+                                      {sub.parentDepartmentId &&
+                                        sub.parentDepartmentId !== activeClassObj.departmentId && (
+                                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">
+                                            Offered by:{' '}
+                                            {getParentDepartmentLabel(
+                                              sub.parentDepartmentId,
+                                              departments
+                                            )}
+                                          </span>
+                                        )}
+                                    </div>
                                   </td>
                                   <td className="px-4 py-3 text-xs font-semibold text-slate-700">
                                     {teacher?.name ?? 'TBA / Visiting'}
@@ -2283,7 +2436,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                                               }`}
                                             >
                                               {slotEntry.day.slice(0, 3)} {tm?.startTime} ·{' '}
-                                              {isLabSlot ? 'Lab' : 'Theory'} · {rm?.code || '?'}
+                                              {isLabSlot ? 'LAB' : 'THEORY'} · {rm?.code || '?'}
                                             </span>
                                           );
                                         })}
@@ -2642,11 +2795,26 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                         </td>
                         <td className="px-5 py-3">
                           <div className="font-bold text-[#0F294A]">{sub.name}</div>
-                          {sub.subjectCategory && sub.subjectCategory !== 'Core' && (
-                            <div className="mt-0.5 text-[11px] font-semibold text-amber-700">
-                              {sub.subjectCategory}
-                            </div>
-                          )}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                            {sub.subjectCategory && sub.subjectCategory !== 'Core' && (
+                              <span className="text-amber-700">{sub.subjectCategory}</span>
+                            )}
+                            {sub.parentDepartmentId &&
+                              sub.parentDepartmentId !== sub.departmentId && (
+                                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">
+                                  Offered by:{' '}
+                                  {getParentDepartmentLabel(sub.parentDepartmentId, departments)}
+                                </span>
+                              )}
+                            {sub.assignedDepartmentIds && sub.assignedDepartmentIds.length > 1 && (
+                              <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-[#1D4ED8] border border-blue-200">
+                                Mapped:{' '}
+                                {sub.assignedDepartmentIds
+                                  .map((id) => deptMap.get(id)?.code || id)
+                                  .join(', ')}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-5 py-3 font-medium text-slate-700 whitespace-nowrap">
                           {deptMap.get(sub.departmentId)?.code} · Sem {sub.semester} (Sec {sub.section || 'A'})
@@ -3246,10 +3414,36 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Department
+                    Offering / Parent Department (Owns Course)
+                  </label>
+                  <select
+                    value={sParentDept}
+                    onChange={(e) => setSParentDept(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    <optgroup label="Academic Departments">
+                      {departments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="HEC Compulsory / Supporting Units">
+                      {HEC_OFFERING_UNITS.map((unit) => (
+                        <option key={unit} value={unit}>
+                          {unit}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Target / Enrolled Department (Taught To)
                   </label>
                   <select
                     value={sDept}
@@ -3257,6 +3451,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     onChange={(e) => {
                       const nextDept = e.target.value;
                       setSDept(nextDept);
+                      setSAssignedDepts((prev) =>
+                        Array.from(new Set([nextDept, ...prev.filter((d) => d !== sDept)]))
+                      );
                       setSClassId('');
                       setSSectionId('');
                       const firstInDept = teachers.find(
@@ -3268,11 +3465,54 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   >
                     {visibleDepartments.map((d) => (
                       <option key={d.id} value={d.id}>
-                        {d.code}
+                        {d.code} — {d.name}
                       </option>
                     ))}
                   </select>
                 </div>
+              </div>
+
+              {isSuperAdmin && departments.length > 1 && (
+                <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                  <label className="block text-xs font-bold text-[#0F294A] mb-1.5">
+                    Also Assign / Map to Additional Departments (Optional — HEC Shared Course)
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {departments.map((d) => {
+                      const isPrimary = d.id === sDept;
+                      const isChecked = isPrimary || sAssignedDepts.includes(d.id);
+                      return (
+                        <label
+                          key={d.id}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold cursor-pointer ${
+                            isChecked
+                              ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
+                              : 'border-slate-300 bg-white text-slate-600'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            disabled={isPrimary}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSAssignedDepts((prev) => Array.from(new Set([...prev, d.id])));
+                              } else {
+                                setSAssignedDepts((prev) => prev.filter((id) => id !== d.id));
+                              }
+                            }}
+                            className="accent-[#1D4ED8]"
+                          />
+                          {d.code}
+                          {isPrimary ? ' (Primary)' : ''}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -3447,10 +3687,11 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     <select
                       value={sLabType}
                       onChange={(e) =>
-                        setSLabType(e.target.value as 'Computer Lab' | 'Physics Lab')
+                        setSLabType(e.target.value as 'Lab' | 'Computer Lab' | 'Physics Lab')
                       }
                       className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                     >
+                      <option value="Lab">General / Computing Lab</option>
                       <option value="Computer Lab">Computer Lab</option>
                       <option value="Physics Lab">Physics Lab</option>
                     </select>
@@ -3597,6 +3838,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                   >
                     <option value="Lecture Hall">Lecture Hall</option>
+                    <option value="Lab">Lab</option>
                     <option value="Computer Lab">Computer Lab</option>
                     <option value="Physics Lab">Physics Lab</option>
                   </select>
@@ -4466,6 +4708,213 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   className="rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-extrabold text-white shadow-xs hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
                 >
                   {secSaving ? 'Saving...' : sectionModal.editing ? 'Save Section' : 'Add Section'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Link Existing Course from Any Department Modal */}
+      {linkModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-2xl rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Link2 className="h-5 w-5 text-[#D97706]" aria-hidden="true" />
+                <div>
+                  <h2 className="font-display text-lg font-extrabold text-[#0F294A]">
+                    Link Course from Any Department (HEC Cross-Departmental Mapping)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Pick any compulsory, general education, or supporting course from any department and schedule it into your target department&apos;s semester.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLinkModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-[#0F294A] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveLinkedSubject} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Search &amp; Pick Source Course (Across All University Departments)
+                </label>
+                <div className="relative mb-2">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={linkSearch}
+                    onChange={(e) => setLinkSearch(e.target.value)}
+                    placeholder="Search e.g. Fahm-e-Quran, Probability & Statistics, System & Network Administration, English..."
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-1.5 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+                <select
+                  value={linkSourceId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setLinkSourceId(id);
+                    const src = subjects.find((s) => s.id === id);
+                    if (src && src.teacherId) setLinkTeacherId(src.teacherId);
+                  }}
+                  required
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  {subjects
+                    .filter((s) => {
+                      const q = linkSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      const parentLbl = getParentDepartmentLabel(
+                        s.parentDepartmentId,
+                        departments,
+                        s.departmentId
+                      ).toLowerCase();
+                      return (
+                        s.name.toLowerCase().includes(q) ||
+                        s.code.toLowerCase().includes(q) ||
+                        parentLbl.includes(q) ||
+                        (deptMap.get(s.departmentId)?.code.toLowerCase().includes(q) ?? false)
+                      );
+                    })
+                    .slice(0, 180)
+                    .map((s) => {
+                      const parentLbl = getParentDepartmentLabel(
+                        s.parentDepartmentId,
+                        departments,
+                        s.departmentId
+                      );
+                      const deptCode = deptMap.get(s.departmentId)?.code || s.departmentId;
+                      return (
+                        <option key={s.id} value={s.id}>
+                          [{s.code}] {s.name} — Offered by: {parentLbl} (In {deptCode} Sem {s.semester} · {s.isLab ? 'Theory+Lab' : 'Theory'})
+                        </option>
+                      );
+                    })}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Target Department
+                  </label>
+                  <select
+                    value={linkTargetDept}
+                    disabled={Boolean(scopedDeptIds && scopedDeptIds.length === 1)}
+                    onChange={(e) => {
+                      setLinkTargetDept(e.target.value);
+                      setLinkClassId('');
+                      setLinkSectionId('');
+                    }}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm font-medium text-[#0F172A] disabled:bg-slate-100 focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    {visibleDepartments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Target Semester
+                  </label>
+                  <select
+                    value={linkSem}
+                    onChange={(e) => setLinkSem(Number(e.target.value))}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    {Array.from({ length: semestersCount }, (_, i) => i + 1).map((sem) => (
+                      <option key={sem} value={sem}>
+                        Sem {sem}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Target Shift
+                  </label>
+                  <select
+                    value={linkShift}
+                    onChange={(e) => setLinkShift(e.target.value as ShiftType)}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    <option value="Morning">Morning</option>
+                    <option value="Evening">Evening</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Section
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={8}
+                    value={linkSection}
+                    onChange={(e) => setLinkSection(e.target.value.toUpperCase())}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm font-bold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Faculty Assignment (Keep Offering Dept Teacher or Reassign)
+                </label>
+                <select
+                  value={linkTeacherId}
+                  onChange={(e) => setLinkTeacherId(e.target.value)}
+                  className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  <option value="">TBA / Visiting Faculty (Assign Later)</option>
+                  {teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      [{deptMap.get(t.departmentId)?.code || 'DEPT'}] {t.name} (
+                      {formatTeacherShiftText(t.shift)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {linkError && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700"
+                >
+                  {linkError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={linkSaving}
+                  onClick={() => setLinkModalOpen(false)}
+                  className="rounded-xl border border-slate-300 bg-[#F8FAFC] px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={linkSaving}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-extrabold text-white shadow-xs hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
+                >
+                  {linkSaving ? 'Linking...' : 'Link Course to Target Department'}
                 </button>
               </div>
             </form>

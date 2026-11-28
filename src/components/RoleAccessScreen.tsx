@@ -54,7 +54,7 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
   // Admin Portal Mode: Department Admin vs Super Admin
   const [adminMode, setAdminMode] = useState<'department' | 'super'>('department');
   const [deptLoginByEmail, setDeptLoginByEmail] = useState(false);
-  const [adminDeptId, setAdminDeptId] = useState<string>(departments[0]?.id || 'dept-cs');
+  const [adminDeptId, setAdminDeptId] = useState<string>(departments[0]?.id || 'dept-it');
   const [deptAdminEmail, setDeptAdminEmail] = useState('');
   const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
@@ -595,10 +595,12 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                         <p className="font-sans font-bold text-[#0F294A] mb-1">
                           Default Dept Credentials:
                         </p>
-                        <p>CS: <strong>cs.admin@campusgrid.edu</strong> / <strong>cs@1234</strong></p>
-                        <p>Physics: <strong>phy.admin@campusgrid.edu</strong> / <strong>phy@1234</strong></p>
-                        <p>English: <strong>eng.admin@campusgrid.edu</strong> / <strong>eng@1234</strong></p>
-                        <p>Economics: <strong>eco.admin@campusgrid.edu</strong> / <strong>eco@1234</strong></p>
+                        {departments.map((d) => (
+                          <p key={d.id}>
+                            {d.code}: <strong>{d.code.toLowerCase()}.admin@campusgrid.edu</strong> /{' '}
+                            <strong>Admin@123</strong>
+                          </p>
+                        ))}
                       </div>
                     )}
 
@@ -649,7 +651,7 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                                 setDeptAdminEmail(e.target.value);
                                 setAdminError(null);
                               }}
-                              placeholder="cs.admin@campusgrid.edu"
+                              placeholder="it.admin@campusgrid.edu"
                               className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                             />
                           </div>

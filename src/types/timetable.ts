@@ -25,7 +25,7 @@ export const TIME_SLOTS: TimeSlot[] = [
   { index: 7, shift: 'Evening', label: '03:15 – 04:00', startTime: '03:15 PM', endTime: '04:00 PM' },
 ];
 
-export type RoomType = 'Lecture Hall' | 'Computer Lab' | 'Physics Lab';
+export type RoomType = 'Lecture Hall' | 'Lab' | 'Computer Lab' | 'Physics Lab';
 
 export interface Department {
   id: string;
@@ -96,11 +96,25 @@ export type SubjectCategory =
 
 export type SessionType = 'Theory' | 'Lab';
 
+export const HEC_OFFERING_UNITS = [
+  'Islamic Studies',
+  'Mathematics & Statistics',
+  'English & Humanities',
+  'Pakistan Studies',
+  'Management Sciences',
+  'General Education',
+] as const;
+
 export interface Subject {
   id: string;
   code: string;
   name: string;
+  /** Target / Enrolled Department where students take this course */
   departmentId: string;
+  /** Offering / Parent Department or Academic Unit owning the course/faculty */
+  parentDepartmentId?: string;
+  /** Additional target departments where this course is also scheduled */
+  assignedDepartmentIds?: string[];
   classId?: string;
   sectionId?: string;
   semester: number;
@@ -110,7 +124,7 @@ export interface Subject {
   subjectCategory?: SubjectCategory;
   isLab: boolean;
   labHoursPerWeek?: number;
-  preferredLabType?: 'Computer Lab' | 'Physics Lab';
+  preferredLabType?: 'Lab' | 'Computer Lab' | 'Physics Lab';
   requiredEquipment?: string;
   lecturesPerWeek: number;
   teacherId: string;
@@ -118,7 +132,10 @@ export interface Subject {
 
 export interface TimetableEntry {
   id: string;
+  /** Target / Enrolled Department whose cohort is attending this class */
   departmentId: string;
+  /** Offering / Parent Department if different from target department */
+  parentDepartmentId?: string;
   classId?: string;
   sectionId?: string;
   semester: number;
