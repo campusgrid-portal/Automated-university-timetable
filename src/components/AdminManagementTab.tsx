@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  Building2,
   Check,
   KeyRound,
   Pencil,
@@ -42,6 +43,7 @@ interface AdminManagementTabProps {
     }
   ) => Promise<{ ok: boolean; error?: string }>;
   onResetAdminPassword: (id: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  onOpenAddDepartment?: () => void;
 }
 
 const PERMISSION_LABELS: Array<{ key: keyof DepartmentAdminPermissions; label: string }> = [
@@ -61,6 +63,7 @@ export const AdminManagementTab: React.FC<AdminManagementTabProps> = ({
   onCreateAdminUser,
   onUpdateAdminUser,
   onResetAdminPassword,
+  onOpenAddDepartment,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [deptFilter, setDeptFilter] = useState('all');
@@ -229,14 +232,26 @@ export const AdminManagementTab: React.FC<AdminManagementTabProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex min-h-[42px] items-center justify-center gap-2 self-start rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-extrabold text-white shadow-sm hover:bg-[#1D4ED8] sm:self-auto whitespace-nowrap cursor-pointer"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          Create Department Admin
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {onOpenAddDepartment && (
+            <button
+              type="button"
+              onClick={onOpenAddDepartment}
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-extrabold text-[#0F294A] shadow-xs hover:border-[#1D4ED8] hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            >
+              <Building2 className="h-4 w-4 text-[#D97706]" aria-hidden="true" />
+              Add Department
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-extrabold text-white shadow-sm hover:bg-[#1D4ED8] whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Create Department Admin
+          </button>
+        </div>
       </div>
 
       {banner && (

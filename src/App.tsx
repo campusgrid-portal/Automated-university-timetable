@@ -126,6 +126,7 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [deptLogs, setDeptLogs] = useState<AuditLogEntry[]>([]);
   const [settingsTrigger, setSettingsTrigger] = useState(0);
+  const [addDeptTrigger, setAddDeptTrigger] = useState(0);
 
   // Email Notifications State
   const [smtpStatus, setSmtpStatus] = useState<SmtpStatusSummary>({ configured: false });
@@ -1482,6 +1483,14 @@ export default function App() {
             navigateToAppTab('manage');
           }
         }}
+        onJumpToDepartments={
+          isSuperAdmin
+            ? () => {
+                setManageJump({ tab: 'departments', key: Date.now() });
+                navigateToAppTab('manage');
+              }
+            : undefined
+        }
       >
         {actionError && (
           <div
@@ -1523,6 +1532,11 @@ export default function App() {
                   setSettingsTrigger((n) => n + 1);
                   navigateToAppTab('manage');
                 }}
+                onOpenAddDepartment={() => {
+                  setManageJump({ tab: 'departments', key: Date.now() });
+                  setAddDeptTrigger((n) => n + 1);
+                  navigateToAppTab('manage');
+                }}
                 onOpenChangePassword={openChangePasswordModal}
               />
             ) : (
@@ -1557,6 +1571,11 @@ export default function App() {
               onCreateAdminUser={handleCreateAdminUser}
               onUpdateAdminUser={handleUpdateAdminUser}
               onResetAdminPassword={handleResetAdminPassword}
+              onOpenAddDepartment={() => {
+                setManageJump({ tab: 'departments', key: Date.now() });
+                setAddDeptTrigger((n) => n + 1);
+                navigateToAppTab('manage');
+              }}
             />
           )}
 
@@ -1634,6 +1653,7 @@ export default function App() {
               isRegistrar={isSuperAdmin}
               isGenerating={isGenerating}
               openSettingsTrigger={settingsTrigger}
+              openAddDepartmentTrigger={addDeptTrigger}
               initialSubTab={manageJump}
               onUpdateUniversitySettings={handleUpdateUniversitySettings}
               onBulkImportTeachers={handleBulkImportTeachers}

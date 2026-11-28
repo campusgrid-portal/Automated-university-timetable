@@ -63,6 +63,7 @@ interface ManageDataTabProps {
   isRegistrar?: boolean;
   isGenerating?: boolean;
   openSettingsTrigger?: number;
+  openAddDepartmentTrigger?: number;
   initialSubTab?: {
     tab: 'classes' | 'teachers' | 'subjects' | 'rooms' | 'departments';
     key: number;
@@ -224,6 +225,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   isRegistrar = false,
   isGenerating = false,
   openSettingsTrigger,
+  openAddDepartmentTrigger,
   initialSubTab,
   onUpdateUniversitySettings,
   onBulkImportTeachers,
@@ -476,6 +478,19 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     isSuperAdmin,
     state,
   ]);
+
+  React.useEffect(() => {
+    if (isSuperAdmin && openAddDepartmentTrigger && openAddDepartmentTrigger > 0) {
+      setEntityTab('departments');
+      setDCode('');
+      setDName('');
+      setDFaculty('Science');
+      setDPassword('');
+      setShowDPassword(false);
+      setDError(null);
+      setDepartmentModal({ open: true });
+    }
+  }, [openAddDepartmentTrigger, isSuperAdmin]);
 
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
   const teacherMap = useMemo(() => new Map(teachers.map((t) => [t.id, t])), [teachers]);

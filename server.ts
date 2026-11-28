@@ -3179,6 +3179,14 @@ async function startServer() {
       }
     });
 
+    app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.send(
+        'export default function registerDevSW() {\n  /* HMR WebSocket disabled; SW registration is handled in src/main.tsx */\n}\n'
+      );
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');

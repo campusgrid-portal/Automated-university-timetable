@@ -13,6 +13,7 @@ import {
   HardDrive,
   KeyRound,
   Mail,
+  Plus,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -39,6 +40,7 @@ interface SuperAdminDashboardProps {
   onNavigateTab: (tab: ActiveTab) => void;
   onNavigateManage: (subTab: 'classes' | 'teachers' | 'subjects' | 'rooms' | 'departments') => void;
   onOpenUniversitySettings: () => void;
+  onOpenAddDepartment?: () => void;
   onOpenChangePassword?: () => void;
 }
 
@@ -60,6 +62,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   onNavigateTab,
   onNavigateManage,
   onOpenUniversitySettings,
+  onOpenAddDepartment,
   onOpenChangePassword,
 }) => {
   const { departments, teachers, subjects, rooms, timetable, verification, semestersCount } = state;
@@ -349,11 +352,19 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => (onOpenAddDepartment ? onOpenAddDepartment() : onNavigateManage('departments'))}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F294A] px-3.5 py-1.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#1D4ED8] cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Add Department
+          </button>
+          <button
+            type="button"
             onClick={() => onNavigateManage('departments')}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-[#0F294A] hover:bg-slate-50 cursor-pointer"
           >
             <Building2 className="h-3.5 w-3.5 text-[#D97706]" aria-hidden="true" />
-            Departments
+            Manage Departments ({departments.length})
           </button>
           <button
             type="button"
@@ -494,15 +505,25 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               Click any department to inspect its scoped overview on this dashboard.
             </p>
           </div>
-          {selectedDeptId !== 'all' && (
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedDeptId !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setSelectedDeptId('all')}
+                className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/25 cursor-pointer"
+              >
+                Show All Departments
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setSelectedDeptId('all')}
-              className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/25 cursor-pointer"
+              onClick={() => (onOpenAddDepartment ? onOpenAddDepartment() : onNavigateManage('departments'))}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#D97706] px-3 py-1.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#B45309] cursor-pointer"
             >
-              Show All Departments
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              Add Department
             </button>
-          )}
+          </div>
         </div>
 
         <div className="overflow-x-auto">

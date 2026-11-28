@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  Building2,
   CalendarDays,
   CheckCircle2,
   Database,
@@ -33,6 +34,7 @@ interface DesktopShellProps {
   onJumpToTeacherTimetable: (teacherId: string) => void;
   onJumpToCohortTimetable: (deptId: string, semester: number, shift?: ShiftType) => void;
   onJumpToManageRooms: () => void;
+  onJumpToDepartments?: () => void;
   children: React.ReactNode;
 }
 
@@ -47,6 +49,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   onJumpToTeacherTimetable,
   onJumpToCohortTimetable,
   onJumpToManageRooms,
+  onJumpToDepartments,
   children,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -269,26 +272,40 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  onSelectTab(item.id);
-                  setTabletDrawerOpen(false);
-                }}
-                aria-current={isActive ? 'page' : undefined}
-                className={`flex w-full min-h-[42px] items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-colors whitespace-nowrap cursor-pointer ${
-                  isActive
-                    ? 'bg-white text-[#0F294A] font-extrabold shadow-sm'
-                    : 'font-semibold text-slate-200 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Icon
-                  className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#1D4ED8]' : 'text-slate-300'}`}
-                  aria-hidden="true"
-                />
-                <span>{item.label}</span>
-              </button>
+              <React.Fragment key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectTab(item.id);
+                    setTabletDrawerOpen(false);
+                  }}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`flex w-full min-h-[42px] items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-colors whitespace-nowrap cursor-pointer ${
+                    isActive
+                      ? 'bg-white text-[#0F294A] font-extrabold shadow-sm'
+                      : 'font-semibold text-slate-200 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#1D4ED8]' : 'text-slate-300'}`}
+                    aria-hidden="true"
+                  />
+                  <span>{item.label}</span>
+                </button>
+                {item.id === 'admins' && isSuperAdmin && onJumpToDepartments && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onJumpToDepartments();
+                      setTabletDrawerOpen(false);
+                    }}
+                    className="flex w-full min-h-[42px] items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-200 transition-colors hover:bg-white/10 hover:text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <Building2 className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                    <span>Departments ({state.departments.length})</span>
+                  </button>
+                )}
+              </React.Fragment>
             );
           })}
         </nav>
