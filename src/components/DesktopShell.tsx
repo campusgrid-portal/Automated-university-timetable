@@ -21,6 +21,7 @@ import {
 import type { ActiveTab, AppState, AuthSession, ShiftType } from '../types/timetable';
 import { getBrandTheme } from '../utils/branding';
 import { isSubjectAssignedToDepartment } from '../utils/scheduler';
+import { CloudSyncLinkButton } from './CloudSyncLinkButton';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UniversityBrandMark } from './UniversityBrandMark';
 
@@ -538,7 +539,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
               </div>
             )}
 
-            {/* Schedule Status & Quick Logout */}
+            {/* Schedule Status, Sync Link & Quick Logout */}
             <div className="flex items-center gap-2.5 shrink-0">
               {state.verification.isValid && (
                 <div className="hidden xl:flex items-center gap-1.5 text-xs font-bold text-emerald-700 whitespace-nowrap">
@@ -546,6 +547,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                   <span>0 Teacher Clashes · Verified</span>
                 </div>
               )}
+              <CloudSyncLinkButton variant="light" />
               <button
                 type="button"
                 onClick={onSwitchRole}

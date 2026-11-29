@@ -45,21 +45,20 @@ import {
   DEFAULT_ROOMS,
   getRichUniversitySeed,
 } from './seedData';
+import { createInitialDemoState } from './storage';
 
 export const LOCAL_DB_STORAGE_KEY = 'campusgrid_local_db_v5';
 export const LOCAL_BACKUPS_STORAGE_KEY = 'campusgrid_local_backups_v1';
 export const LOCAL_SESSION_STORAGE_KEY = 'campusgrid_auth_session_v1';
 export const LOCAL_DB_UPDATED_EVENT = 'campusgrid-db-updated';
+export const CLOUD_SYNC_UPDATED_EVENT = 'campusgrid-cloud-sync-updated';
 
 const CACHE_KEY = 'campusgrid_cached_state_v10';
 const SEMESTERS_COUNT = 8;
 
 const CLOUD_JSON_API_BASE = 'https://jsonblob.com/api/jsonBlob';
-const DEFAULT_CLOUD_BLOB_ID = '1346258847291039744';
-const CLOUD_BLOB_ID_STORAGE_KEY = 'campusgrid_cloud_blob_id_v2';
-const CLOUD_POINTER_BASE = 'https://keyvalue.immanuel.co/api/KeyVal';
-const CLOUD_POINTER_APP_KEY = '0eq75r8d';
-const CLOUD_POINTER_KEY = 'campusgrid_sync_blob_v2';
+const CLOUD_BLOB_URL_STORAGE_KEY = 'campusgrid_cloud_blob_url_v1';
+const LEGACY_CLOUD_BLOB_ID_STORAGE_KEY = 'campusgrid_cloud_blob_id_v2';
 
 const DEFAULT_SUPER_ADMIN_EMAIL = 'superadmin@campusgrid.edu';
 const DEFAULT_SUPER_ADMIN_PASSWORD = [65, 100, 109, 105, 110, 64, 49, 50, 51]
@@ -1431,41 +1430,141 @@ function validateAndNormalizeBackupPayload(rawPayload: unknown): CampusGridDatab
 }
 
 // =========================================================================
-// Zero-Auth Cross-Device Cloud Sync (JSONBlob + Shared Pointer Discovery)
+// Zero-Auth Cross-Device Cloud Sync (Live JSONBlob URL + ?db= Share Link)
 // =========================================================================
 
-let resolvedCloudBlobId: string | null = null;
-let pointerLookupPromise: Promise<string> | null = null;
+let resolvedCloudBlobUrl: string | null = null;
+let createCloudBlobPromise: Promise<string | null> | null = null;
+let pendingForceCloudAdoptUrl: string | null = null;
 let pendingCloudSnapshot: CampusGridDatabase | null = null;
 let activeCloudPushPromise: Promise<void> | null = null;
 let lastLocalMutationAt = 0;
 
-function readStoredCloudBlobId(): string | null {
-  if (resolvedCloudBlobId) return resolvedCloudBlobId;
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const val = localStorage.getItem(CLOUD_BLOB_ID_STORAGE_KEY)?.trim();
-    if (val && /^[A-Za-z0-9_-]{8,80}$/.test(val)) {
-      resolvedCloudBlobId = val;
-      return val;
-    }
-  } catch {
-    // Ignore storage errors
+function parseCloudBlobId(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let candidate = trimmed;
+  if (trimmed.includes('/')) {
+    const cleanPath = trimmed.split('?')[0].split('#')[0];
+    const parts = cleanPath.split('/').filter(Boolean);
+    candidate = parts[parts.length - 1] || '';
+  }
+
+  if (candidate.toLowerCase() === 'jsonblob') return null;
+  if (/^[A-Za-z0-9_-]{8,80}$/.test(candidate)) {
+    return candidate;
   }
   return null;
 }
 
-function storeCloudBlobId(blobId: string): void {
-  const clean = blobId.trim();
-  if (!/^[A-Za-z0-9_-]{8,80}$/.test(clean)) return;
-  resolvedCloudBlobId = clean;
+function buildCloudBlobUrl(blobId: string): string {
+  return `${CLOUD_JSON_API_BASE}/${blobId}`;
+}
+
+function readUrlDbParam(): string | null {
+  if (typeof window === 'undefined' || !window.location) return null;
+  try {
+    const searchParams = new URLSearchParams(window.location.search || '');
+    const fromSearch = parseCloudBlobId(searchParams.get('db'));
+    if (fromSearch) return fromSearch;
+
+    const hash = window.location.hash || '';
+    const qIdx = hash.indexOf('?');
+    if (qIdx !== -1) {
+      const hashParams = new URLSearchParams(hash.slice(qIdx + 1));
+      const fromHash = parseCloudBlobId(hashParams.get('db'));
+      if (fromHash) return fromHash;
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+  return null;
+}
+
+function notifyCloudSyncUpdated(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(CLOUD_SYNC_UPDATED_EVENT));
+  } catch {
+    // Ignore custom event dispatch errors in restricted runtimes
+  }
+}
+
+function storeCloudBlobUrl(urlOrId: string): string | null {
+  const id = parseCloudBlobId(urlOrId);
+  if (!id) return null;
+  const fullUrl = buildCloudBlobUrl(id);
+  const changed = resolvedCloudBlobUrl !== fullUrl;
+  resolvedCloudBlobUrl = fullUrl;
   if (typeof localStorage !== 'undefined') {
     try {
-      localStorage.setItem(CLOUD_BLOB_ID_STORAGE_KEY, clean);
+      localStorage.setItem(CLOUD_BLOB_URL_STORAGE_KEY, fullUrl);
+      localStorage.removeItem(LEGACY_CLOUD_BLOB_ID_STORAGE_KEY);
     } catch {
       // Ignore storage quota errors
     }
   }
+  if (changed) notifyCloudSyncUpdated();
+  return fullUrl;
+}
+
+function clearStoredCloudBlobUrl(): void {
+  resolvedCloudBlobUrl = null;
+  pendingForceCloudAdoptUrl = null;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(CLOUD_BLOB_URL_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_CLOUD_BLOB_ID_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  notifyCloudSyncUpdated();
+}
+
+function readStoredCloudBlobUrl(): string | null {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(LEGACY_CLOUD_BLOB_ID_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  let storedInLocal: string | null = null;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(CLOUD_BLOB_URL_STORAGE_KEY)?.trim();
+      const parsedId = parseCloudBlobId(raw);
+      if (parsedId) {
+        storedInLocal = buildCloudBlobUrl(parsedId);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  const urlDbId = readUrlDbParam();
+  if (urlDbId) {
+    const urlTarget = buildCloudBlobUrl(urlDbId);
+    const previousKnown = resolvedCloudBlobUrl || storedInLocal;
+    if (previousKnown !== urlTarget) {
+      pendingForceCloudAdoptUrl = urlTarget;
+    }
+    if (resolvedCloudBlobUrl !== urlTarget || storedInLocal !== urlTarget) {
+      storeCloudBlobUrl(urlTarget);
+    }
+    return urlTarget;
+  }
+
+  if (resolvedCloudBlobUrl) return resolvedCloudBlobUrl;
+  if (storedInLocal) {
+    resolvedCloudBlobUrl = storedInLocal;
+    return storedInLocal;
+  }
+  return null;
 }
 
 async function fetchWithTimeout(
@@ -1504,12 +1603,15 @@ function sanitizeDbForCloud(dbObj: CampusGridDatabase): CampusGridDatabase {
   return clone;
 }
 
-function isValidCloudDbPayload(raw: unknown): raw is Partial<CampusGridDatabase> {
+function isValidCloudDbPayload(raw: unknown): raw is Partial<CampusGridDatabase> & Partial<AppState> {
   if (!raw || typeof raw !== 'object') return false;
-  const candidate = raw as Partial<CampusGridDatabase>;
+  const candidate = raw as Partial<CampusGridDatabase> & Partial<AppState>;
+  const hasSettingsOrIdentity = Boolean(
+    (candidate.settings && typeof candidate.settings === 'object') ||
+      typeof candidate.universityName === 'string'
+  );
   return Boolean(
-    candidate.settings &&
-      typeof candidate.settings === 'object' &&
+    hasSettingsOrIdentity &&
       Array.isArray(candidate.departments) &&
       candidate.departments.length > 0 &&
       Array.isArray(candidate.teachers) &&
@@ -1519,10 +1621,52 @@ function isValidCloudDbPayload(raw: unknown): raw is Partial<CampusGridDatabase>
   );
 }
 
-function normalizeCloudDbRecord(raw: Partial<CampusGridDatabase>): CampusGridDatabase {
+function normalizeCloudDbRecord(
+  raw: Partial<CampusGridDatabase> & Partial<AppState>
+): CampusGridDatabase {
+  const now = new Date().toISOString();
+  const rawSettings = raw.settings;
+  const normalizedSettings: StoredUniversitySettings =
+    rawSettings && typeof rawSettings === 'object'
+      ? {
+          universityName: rawSettings.universityName || 'CampusGrid University',
+          universityShortName: rawSettings.universityShortName || 'CG',
+          universityTagline: rawSettings.universityTagline || 'University Academic Scheduling ERP',
+          logoDataUrl: rawSettings.logoDataUrl || '',
+          brandPrimaryColor: rawSettings.brandPrimaryColor || '#0F294A',
+          brandAccentColor: rawSettings.brandAccentColor || '#D97706',
+          academicTerm: rawSettings.academicTerm || 'Fall 2026',
+          semestersCount: Number(rawSettings.semestersCount) || SEMESTERS_COUNT,
+          stateVersion: Number(rawSettings.stateVersion) || 1,
+          updatedAt: rawSettings.updatedAt || now,
+        }
+      : {
+          universityName: raw.universityName || 'CampusGrid University',
+          universityShortName: raw.universityShortName || 'CG',
+          universityTagline: raw.universityTagline || 'University Academic Scheduling ERP',
+          logoDataUrl: raw.logoDataUrl || '',
+          brandPrimaryColor: raw.brandPrimaryColor || '#0F294A',
+          brandAccentColor: raw.brandAccentColor || '#D97706',
+          academicTerm: raw.academicTerm || 'Fall 2026',
+          semestersCount: Number(raw.semestersCount) || SEMESTERS_COUNT,
+          stateVersion: 5,
+          updatedAt: now,
+        };
+
+  const normalizedDepts: StoredDepartmentRecord[] = (raw.departments || []).map((d) => {
+    const rec = d as Partial<StoredDepartmentRecord>;
+    return {
+      ...d,
+      passwordHash:
+        rec.passwordHash ||
+        hashPasswordLocal(DEFAULT_PASSWORDS[d.id] || `${d.code.toLowerCase()}@1234`),
+      createdAt: rec.createdAt || now,
+    };
+  });
+
   const normalized: CampusGridDatabase = {
-    settings: raw.settings!,
-    departments: raw.departments as StoredDepartmentRecord[],
+    settings: normalizedSettings,
+    departments: normalizedDepts,
     classes: Array.isArray(raw.classes) ? raw.classes : [],
     sections: Array.isArray(raw.sections) ? raw.sections : [],
     teachers: Array.isArray(raw.teachers) ? raw.teachers : [],
@@ -1541,102 +1685,86 @@ function normalizeCloudDbRecord(raw: Partial<CampusGridDatabase>): CampusGridDat
   return normalized;
 }
 
-async function publishSharedCloudBlobPointer(blobId: string): Promise<void> {
-  try {
-    const clean = encodeURIComponent(blobId.trim());
-    await fetchWithTimeout(
-      `${CLOUD_POINTER_BASE}/UpdateValue/${CLOUD_POINTER_APP_KEY}/${CLOUD_POINTER_KEY}/${clean}`,
-      { method: 'POST', mode: 'cors' },
-      2500
-    );
-  } catch {
-    // Non-fatal: blob ID still works locally + via default fallback
-  }
-}
-
-async function resolveSharedCloudBlobId(forcePointerRefresh = false): Promise<string> {
-  if (!forcePointerRefresh) {
-    const cached = readStoredCloudBlobId();
-    if (cached) return cached;
-  }
-
-  if (!pointerLookupPromise) {
-    pointerLookupPromise = (async () => {
-      try {
-        const res = await fetchWithTimeout(
-          `${CLOUD_POINTER_BASE}/GetValue/${CLOUD_POINTER_APP_KEY}/${CLOUD_POINTER_KEY}`,
-          { method: 'GET', mode: 'cors', cache: 'no-store' },
-          2500
-        );
-        if (res.ok) {
-          const text = (await res.text()).replace(/^"+|"+$/g, '').trim();
-          if (text && text !== 'null' && /^[A-Za-z0-9_-]{8,80}$/.test(text)) {
-            storeCloudBlobId(text);
-            return text;
-          }
-        }
-      } catch {
-        // Fallback to cached or hardcoded default ID
-      }
-      return readStoredCloudBlobId() || DEFAULT_CLOUD_BLOB_ID;
-    })().finally(() => {
-      pointerLookupPromise = null;
-    });
-  }
-
-  return pointerLookupPromise;
-}
-
-function extractBlobIdFromResponse(res: Response): string | null {
-  const headerId = res.headers.get('X-jsonblob-id') || res.headers.get('x-jsonblob-id');
-  if (headerId && /^[A-Za-z0-9_-]{8,80}$/.test(headerId.trim())) {
-    return headerId.trim();
-  }
+function extractCloudBlobUrlFromResponse(res: Response): string | null {
   const location = res.headers.get('Location') || res.headers.get('location');
   if (location) {
-    const tail = location.trim().split('/').filter(Boolean).pop();
-    if (tail && /^[A-Za-z0-9_-]{8,80}$/.test(tail)) {
-      return tail;
+    const idFromLocation = parseCloudBlobId(location);
+    if (idFromLocation) {
+      return buildCloudBlobUrl(idFromLocation);
     }
   }
+
+  const headerId =
+    res.headers.get('X-jsonblob') ||
+    res.headers.get('x-jsonblob') ||
+    res.headers.get('X-jsonblob-id') ||
+    res.headers.get('x-jsonblob-id');
+  if (headerId) {
+    const parsedId = parseCloudBlobId(headerId);
+    if (parsedId) {
+      return buildCloudBlobUrl(parsedId);
+    }
+  }
+
   return null;
 }
 
-async function createSharedCloudBlob(seedDb: CampusGridDatabase): Promise<string | null> {
-  try {
-    const payload = sanitizeDbForCloud(seedDb);
-    const res = await fetchWithTimeout(
-      CLOUD_JSON_API_BASE,
-      {
-        method: 'POST',
-        mode: 'cors',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+async function createSharedCloudBlob(seedDb?: CampusGridDatabase): Promise<string | null> {
+  if (createCloudBlobPromise) return createCloudBlobPromise;
+
+  createCloudBlobPromise = (async () => {
+    try {
+      const hasLocalEdits = Boolean(
+        seedDb &&
+          ((Number(seedDb.settings?.stateVersion) || 5) > 5 ||
+            seedDb.auditLogs.length > 0 ||
+            seedDb.teacherFeedback.length > 0 ||
+            seedDb.notificationLogs.length > 0)
+      );
+      const bodyPayload = hasLocalEdits && seedDb
+        ? sanitizeDbForCloud(seedDb)
+        : createInitialDemoState();
+
+      const res = await fetchWithTimeout(
+        CLOUD_JSON_API_BASE,
+        {
+          method: 'POST',
+          mode: 'cors',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(bodyPayload),
         },
-        body: JSON.stringify(payload),
-      },
-      6000
-    );
-    if (!res.ok) return null;
-    const createdId = extractBlobIdFromResponse(res);
-    if (!createdId) return null;
-    storeCloudBlobId(createdId);
-    void publishSharedCloudBlobPointer(createdId);
-    return createdId;
-  } catch {
-    return null;
-  }
+        6000
+      );
+      if (!res.ok) return null;
+      const createdUrl = extractCloudBlobUrlFromResponse(res);
+      if (!createdUrl) return null;
+      return storeCloudBlobUrl(createdUrl);
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    createCloudBlobPromise = null;
+  });
+
+  return createCloudBlobPromise;
 }
 
 async function executeCloudPut(dbSnapshot: CampusGridDatabase): Promise<void> {
-  const blobId = await resolveSharedCloudBlobId();
+  const existingUrl = readStoredCloudBlobUrl();
+  if (!existingUrl) {
+    await createSharedCloudBlob(dbSnapshot);
+    return;
+  }
+
   const payload = sanitizeDbForCloud(dbSnapshot);
   const body = JSON.stringify(payload);
 
   try {
     const putRes = await fetchWithTimeout(
-      `${CLOUD_JSON_API_BASE}/${blobId}`,
+      existingUrl,
       {
         method: 'PUT',
         mode: 'cors',
@@ -1649,10 +1777,11 @@ async function executeCloudPut(dbSnapshot: CampusGridDatabase): Promise<void> {
       6500
     );
     if (putRes.ok) {
-      storeCloudBlobId(blobId);
+      storeCloudBlobUrl(existingUrl);
       return;
     }
     if (putRes.status === 404 || putRes.status === 410) {
+      clearStoredCloudBlobUrl();
       await createSharedCloudBlob(payload);
     }
   } catch {
@@ -1715,9 +1844,16 @@ async function pullCloudDbSnapshot(options?: {
   const timeoutMs = options?.timeoutMs ?? 4500;
 
   try {
-    let blobId = await resolveSharedCloudBlobId(false);
-    let res = await fetchWithTimeout(
-      `${CLOUD_JSON_API_BASE}/${blobId}`,
+    const cloudBlobUrl = readStoredCloudBlobUrl();
+    if (!cloudBlobUrl) {
+      if (options?.allowInitializeIfMissing !== false) {
+        await createSharedCloudBlob(localDb);
+      }
+      return { adopted: false, db: localDb };
+    }
+
+    const res = await fetchWithTimeout(
+      cloudBlobUrl,
       {
         method: 'GET',
         mode: 'cors',
@@ -1727,26 +1863,9 @@ async function pullCloudDbSnapshot(options?: {
       timeoutMs
     );
 
-    // If default hardcoded ID returned 404, double-check shared pointer first in case another device created one
-    if ((res.status === 404 || res.status === 410) && blobId === DEFAULT_CLOUD_BLOB_ID) {
-      const pointerBlobId = await resolveSharedCloudBlobId(true);
-      if (pointerBlobId && pointerBlobId !== blobId) {
-        blobId = pointerBlobId;
-        res = await fetchWithTimeout(
-          `${CLOUD_JSON_API_BASE}/${blobId}`,
-          {
-            method: 'GET',
-            mode: 'cors',
-            cache: 'no-store',
-            headers: { Accept: 'application/json' },
-          },
-          timeoutMs
-        );
-      }
-    }
-
     if (res.status === 404 || res.status === 410) {
-      if (options?.allowInitializeIfMissing !== false) {
+      clearStoredCloudBlobUrl();
+      if (options?.allowInitializeIfMissing !== false && !readUrlDbParam()) {
         await createSharedCloudBlob(localDb);
       }
       return { adopted: false, db: localDb };
@@ -1765,14 +1884,19 @@ async function pullCloudDbSnapshot(options?: {
     }
 
     const remoteDb = normalizeCloudDbRecord(remoteRaw);
-    storeCloudBlobId(blobId);
+    storeCloudBlobUrl(cloudBlobUrl);
 
     // Re-check guard after network await
     if (pendingCloudSnapshot || activeCloudPushPromise || Date.now() - lastLocalMutationAt < 1800) {
       return { adopted: false, db: getLocalDb() };
     }
 
-    if (shouldAdoptRemoteDb(localDb, remoteDb, hadExistingLocal)) {
+    const forceAdopt = pendingForceCloudAdoptUrl === cloudBlobUrl;
+    if (forceAdopt) {
+      pendingForceCloudAdoptUrl = null;
+    }
+
+    if (forceAdopt || shouldAdoptRemoteDb(localDb, remoteDb, hadExistingLocal)) {
       // Always preserve this device's active login sessions
       remoteDb.adminSessions = Array.isArray(localDb.adminSessions) ? localDb.adminSessions : [];
       saveLocalDb(remoteDb, false, { skipCloudPush: true });
@@ -1790,6 +1914,30 @@ async function pullCloudDbSnapshot(options?: {
   } catch {
     return { adopted: false, db: localDb };
   }
+}
+
+export interface CloudSyncInfo {
+  blobId: string | null;
+  cloudBlobUrl: string | null;
+  shareUrl: string | null;
+}
+
+export function getCloudSyncInfo(): CloudSyncInfo {
+  const cloudBlobUrl = readStoredCloudBlobUrl();
+  const blobId = parseCloudBlobId(cloudBlobUrl);
+  const shareUrl =
+    blobId && typeof window !== 'undefined' && window.location
+      ? `${window.location.origin}${window.location.pathname}?db=${encodeURIComponent(blobId)}`
+      : null;
+  return { blobId, cloudBlobUrl, shareUrl };
+}
+
+export async function ensureCloudSyncUrl(): Promise<CloudSyncInfo> {
+  const existing = getCloudSyncInfo();
+  if (existing.blobId) return existing;
+  const localDb = getLocalDb();
+  await createSharedCloudBlob(localDb);
+  return getCloudSyncInfo();
 }
 
 // =========================================================================
@@ -1817,7 +1965,11 @@ export async function syncCloudStateApi(): Promise<{
   version: number;
   state: AppState;
 }> {
-  const pulled = await pullCloudDbSnapshot({ timeoutMs: 3500, allowInitializeIfMissing: false });
+  const hasUrl = Boolean(readStoredCloudBlobUrl());
+  const pulled = await pullCloudDbSnapshot({
+    timeoutMs: 3500,
+    allowInitializeIfMissing: !hasUrl,
+  });
   const result = buildPublicAppState(pulled.db);
   if (pulled.adopted) {
     saveCachedState(result.state);
