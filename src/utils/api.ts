@@ -54,6 +54,13 @@ export const LOCAL_DB_UPDATED_EVENT = 'campusgrid-db-updated';
 const CACHE_KEY = 'campusgrid_cached_state_v10';
 const SEMESTERS_COUNT = 8;
 
+const CLOUD_JSON_API_BASE = 'https://jsonblob.com/api/jsonBlob';
+const DEFAULT_CLOUD_BLOB_ID = '1346258847291039744';
+const CLOUD_BLOB_ID_STORAGE_KEY = 'campusgrid_cloud_blob_id_v2';
+const CLOUD_POINTER_BASE = 'https://keyvalue.immanuel.co/api/KeyVal';
+const CLOUD_POINTER_APP_KEY = '0eq75r8d';
+const CLOUD_POINTER_KEY = 'campusgrid_sync_blob_v2';
+
 const DEFAULT_SUPER_ADMIN_EMAIL = 'superadmin@campusgrid.edu';
 const DEFAULT_SUPER_ADMIN_PASSWORD = [65, 100, 109, 105, 110, 64, 49, 50, 51]
   .map((c) => String.fromCharCode(c))
@@ -571,6 +578,22 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
     }
   }
 
+  // 3. Upgrade any legacy seeded Lab rooms whose capacity was < 50 seats
+  // so multiple subjects with labs (45-55 students) distribute cleanly across labs
+  const defaultLabCapMap = new Map(
+    DEFAULT_ROOMS.filter((r) => r.type === 'Lab' || r.id.startsWith('rm-lab-')).map((r) => [
+      r.id,
+      r.capacity,
+    ])
+  );
+  for (const room of dbObj.rooms) {
+    const targetCap = defaultLabCapMap.get(room.id);
+    if (targetCap && room.capacity < targetCap) {
+      room.capacity = targetCap;
+      dirty = true;
+    }
+  }
+
   return dirty;
 }
 
@@ -684,7 +707,7 @@ function getLocalDb(): CampusGridDatabase {
         };
         const migrated = syncAdminAndCohortMigrations(dbObj);
         if (migrated) {
-          saveLocalDb(dbObj, false);
+          saveLocalDb(dbObj, false, { skipCloudPush: true });
         }
         return dbObj;
       }
@@ -694,13 +717,14 @@ function getLocalDb(): CampusGridDatabase {
   }
 
   const fresh = buildSeedDatabase();
-  saveLocalDb(fresh, false);
+  saveLocalDb(fresh, false, { skipCloudPush: true });
   return fresh;
 }
 
 function saveLocalDb(
   dbObj: CampusGridDatabase,
-  emitKind: 'state' | 'notifications' | 'feedback' | false = 'state'
+  emitKind: 'state' | 'notifications' | 'feedback' | false = 'state',
+  options?: { skipCloudPush?: boolean; pushCloud?: boolean }
 ): void {
   memoryFallbackDb = dbObj;
   if (typeof localStorage !== 'undefined') {
@@ -721,6 +745,11 @@ function saveLocalDb(
   saveCachedState(publicSnapshot.state);
   if (emitKind) {
     emitLocalDbUpdated(emitKind);
+  }
+  const shouldPushCloud =
+    !options?.skipCloudPush && (Boolean(emitKind) || Boolean(options?.pushCloud));
+  if (shouldPushCloud) {
+    void pushLocalDbToCloud(dbObj);
   }
 }
 
@@ -900,7 +929,7 @@ function resolveSessionContext(dbObj: CampusGridDatabase, token: string): AdminC
     const adminRow = dbObj.adminUsers.find((a) => a.id === sessionRow.adminUserId);
     if (!adminRow || !adminRow.isActive) {
       dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.token !== token);
-      saveLocalDb(dbObj, false);
+      saveLocalDb(dbObj, false, { skipCloudPush: true });
       return null;
     }
 
@@ -1402,14 +1431,401 @@ function validateAndNormalizeBackupPayload(rawPayload: unknown): CampusGridDatab
 }
 
 // =========================================================================
-// Public Client API Functions (100% LocalStorage, Zero Network Calls)
+// Zero-Auth Cross-Device Cloud Sync (JSONBlob + Shared Pointer Discovery)
 // =========================================================================
 
-export async function fetchServerState(): Promise<{ version: number; state: AppState }> {
+let resolvedCloudBlobId: string | null = null;
+let pointerLookupPromise: Promise<string> | null = null;
+let pendingCloudSnapshot: CampusGridDatabase | null = null;
+let activeCloudPushPromise: Promise<void> | null = null;
+let lastLocalMutationAt = 0;
+
+function readStoredCloudBlobId(): string | null {
+  if (resolvedCloudBlobId) return resolvedCloudBlobId;
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const val = localStorage.getItem(CLOUD_BLOB_ID_STORAGE_KEY)?.trim();
+    if (val && /^[A-Za-z0-9_-]{8,80}$/.test(val)) {
+      resolvedCloudBlobId = val;
+      return val;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function storeCloudBlobId(blobId: string): void {
+  const clean = blobId.trim();
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(clean)) return;
+  resolvedCloudBlobId = clean;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(CLOUD_BLOB_ID_STORAGE_KEY, clean);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  if (typeof fetch !== 'function') {
+    throw new Error('fetch is unavailable');
+  }
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sanitizeDbForCloud(dbObj: CampusGridDatabase): CampusGridDatabase {
+  const clone = JSON.parse(JSON.stringify(dbObj)) as CampusGridDatabase;
+  // Never sync active login session tokens across devices
+  clone.adminSessions = [];
+  if (Array.isArray(clone.auditLogs) && clone.auditLogs.length > 300) {
+    clone.auditLogs = clone.auditLogs.slice(0, 300);
+  }
+  if (Array.isArray(clone.notificationLogs) && clone.notificationLogs.length > 200) {
+    clone.notificationLogs = clone.notificationLogs.slice(0, 200);
+  }
+  if (Array.isArray(clone.teacherFeedback) && clone.teacherFeedback.length > 500) {
+    clone.teacherFeedback = clone.teacherFeedback.slice(0, 500);
+  }
+  return clone;
+}
+
+function isValidCloudDbPayload(raw: unknown): raw is Partial<CampusGridDatabase> {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Partial<CampusGridDatabase>;
+  return Boolean(
+    candidate.settings &&
+      typeof candidate.settings === 'object' &&
+      Array.isArray(candidate.departments) &&
+      candidate.departments.length > 0 &&
+      Array.isArray(candidate.teachers) &&
+      Array.isArray(candidate.rooms) &&
+      Array.isArray(candidate.subjects) &&
+      Array.isArray(candidate.timetable)
+  );
+}
+
+function normalizeCloudDbRecord(raw: Partial<CampusGridDatabase>): CampusGridDatabase {
+  const normalized: CampusGridDatabase = {
+    settings: raw.settings!,
+    departments: raw.departments as StoredDepartmentRecord[],
+    classes: Array.isArray(raw.classes) ? raw.classes : [],
+    sections: Array.isArray(raw.sections) ? raw.sections : [],
+    teachers: Array.isArray(raw.teachers) ? raw.teachers : [],
+    rooms: Array.isArray(raw.rooms) ? raw.rooms : DEFAULT_ROOMS.map((r) => ({ ...r })),
+    subjects: Array.isArray(raw.subjects) ? raw.subjects : [],
+    timetable: Array.isArray(raw.timetable) ? raw.timetable : [],
+    absentRecords: Array.isArray(raw.absentRecords) ? raw.absentRecords : [],
+    adminUsers: Array.isArray(raw.adminUsers) ? raw.adminUsers : [],
+    adminSessions: [],
+    auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : [],
+    notificationLogs: Array.isArray(raw.notificationLogs) ? raw.notificationLogs : [],
+    teacherFeedback: Array.isArray(raw.teacherFeedback) ? raw.teacherFeedback : [],
+    unscheduledSubjects: Array.isArray(raw.unscheduledSubjects) ? raw.unscheduledSubjects : [],
+  };
+  syncAdminAndCohortMigrations(normalized);
+  return normalized;
+}
+
+async function publishSharedCloudBlobPointer(blobId: string): Promise<void> {
+  try {
+    const clean = encodeURIComponent(blobId.trim());
+    await fetchWithTimeout(
+      `${CLOUD_POINTER_BASE}/UpdateValue/${CLOUD_POINTER_APP_KEY}/${CLOUD_POINTER_KEY}/${clean}`,
+      { method: 'POST', mode: 'cors' },
+      2500
+    );
+  } catch {
+    // Non-fatal: blob ID still works locally + via default fallback
+  }
+}
+
+async function resolveSharedCloudBlobId(forcePointerRefresh = false): Promise<string> {
+  if (!forcePointerRefresh) {
+    const cached = readStoredCloudBlobId();
+    if (cached) return cached;
+  }
+
+  if (!pointerLookupPromise) {
+    pointerLookupPromise = (async () => {
+      try {
+        const res = await fetchWithTimeout(
+          `${CLOUD_POINTER_BASE}/GetValue/${CLOUD_POINTER_APP_KEY}/${CLOUD_POINTER_KEY}`,
+          { method: 'GET', mode: 'cors', cache: 'no-store' },
+          2500
+        );
+        if (res.ok) {
+          const text = (await res.text()).replace(/^"+|"+$/g, '').trim();
+          if (text && text !== 'null' && /^[A-Za-z0-9_-]{8,80}$/.test(text)) {
+            storeCloudBlobId(text);
+            return text;
+          }
+        }
+      } catch {
+        // Fallback to cached or hardcoded default ID
+      }
+      return readStoredCloudBlobId() || DEFAULT_CLOUD_BLOB_ID;
+    })().finally(() => {
+      pointerLookupPromise = null;
+    });
+  }
+
+  return pointerLookupPromise;
+}
+
+function extractBlobIdFromResponse(res: Response): string | null {
+  const headerId = res.headers.get('X-jsonblob-id') || res.headers.get('x-jsonblob-id');
+  if (headerId && /^[A-Za-z0-9_-]{8,80}$/.test(headerId.trim())) {
+    return headerId.trim();
+  }
+  const location = res.headers.get('Location') || res.headers.get('location');
+  if (location) {
+    const tail = location.trim().split('/').filter(Boolean).pop();
+    if (tail && /^[A-Za-z0-9_-]{8,80}$/.test(tail)) {
+      return tail;
+    }
+  }
+  return null;
+}
+
+async function createSharedCloudBlob(seedDb: CampusGridDatabase): Promise<string | null> {
+  try {
+    const payload = sanitizeDbForCloud(seedDb);
+    const res = await fetchWithTimeout(
+      CLOUD_JSON_API_BASE,
+      {
+        method: 'POST',
+        mode: 'cors',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+      },
+      6000
+    );
+    if (!res.ok) return null;
+    const createdId = extractBlobIdFromResponse(res);
+    if (!createdId) return null;
+    storeCloudBlobId(createdId);
+    void publishSharedCloudBlobPointer(createdId);
+    return createdId;
+  } catch {
+    return null;
+  }
+}
+
+async function executeCloudPut(dbSnapshot: CampusGridDatabase): Promise<void> {
+  const blobId = await resolveSharedCloudBlobId();
+  const payload = sanitizeDbForCloud(dbSnapshot);
+  const body = JSON.stringify(payload);
+
+  try {
+    const putRes = await fetchWithTimeout(
+      `${CLOUD_JSON_API_BASE}/${blobId}`,
+      {
+        method: 'PUT',
+        mode: 'cors',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body,
+      },
+      6500
+    );
+    if (putRes.ok) {
+      storeCloudBlobId(blobId);
+      return;
+    }
+    if (putRes.status === 404 || putRes.status === 410) {
+      await createSharedCloudBlob(payload);
+    }
+  } catch {
+    // Offline or transient CORS/network error: localStorage still holds truth
+  }
+}
+
+async function pushLocalDbToCloud(dbObj: CampusGridDatabase): Promise<void> {
+  lastLocalMutationAt = Date.now();
+  pendingCloudSnapshot = sanitizeDbForCloud(dbObj);
+  if (activeCloudPushPromise) return activeCloudPushPromise;
+
+  activeCloudPushPromise = (async () => {
+    while (pendingCloudSnapshot) {
+      const next = pendingCloudSnapshot;
+      pendingCloudSnapshot = null;
+      await executeCloudPut(next);
+    }
+  })().finally(() => {
+    activeCloudPushPromise = null;
+  });
+
+  return activeCloudPushPromise;
+}
+
+function shouldAdoptRemoteDb(
+  localDb: CampusGridDatabase,
+  remoteDb: CampusGridDatabase,
+  hadExistingLocalStorage: boolean
+): boolean {
+  if (!hadExistingLocalStorage) return true;
+  const localVer = Number(localDb.settings?.stateVersion) || 0;
+  const remoteVer = Number(remoteDb.settings?.stateVersion) || 0;
+  if (remoteVer > localVer) return true;
+  if (remoteVer < localVer) return false;
+
+  const localTs = Date.parse(localDb.settings?.updatedAt || '') || 0;
+  const remoteTs = Date.parse(remoteDb.settings?.updatedAt || '') || 0;
+  if (remoteTs > localTs + 1000) {
+    const localDigest = `${localDb.subjects.length}:${localDb.timetable.length}:${localDb.teachers.length}:${localDb.rooms.length}:${localDb.classes.length}:${localDb.teacherFeedback.length}`;
+    const remoteDigest = `${remoteDb.subjects.length}:${remoteDb.timetable.length}:${remoteDb.teachers.length}:${remoteDb.rooms.length}:${remoteDb.classes.length}:${remoteDb.teacherFeedback.length}`;
+    if (localDigest !== remoteDigest) return true;
+  }
+  return false;
+}
+
+async function pullCloudDbSnapshot(options?: {
+  timeoutMs?: number;
+  allowInitializeIfMissing?: boolean;
+}): Promise<{ adopted: boolean; db: CampusGridDatabase }> {
+  const hadExistingLocal =
+    typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(LOCAL_DB_STORAGE_KEY));
+  const localDb = getLocalDb();
+
+  // Never let a background pull clobber an in-flight local mutation
+  if (pendingCloudSnapshot || activeCloudPushPromise || Date.now() - lastLocalMutationAt < 1800) {
+    return { adopted: false, db: localDb };
+  }
+
+  const timeoutMs = options?.timeoutMs ?? 4500;
+
+  try {
+    let blobId = await resolveSharedCloudBlobId(false);
+    let res = await fetchWithTimeout(
+      `${CLOUD_JSON_API_BASE}/${blobId}`,
+      {
+        method: 'GET',
+        mode: 'cors',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      },
+      timeoutMs
+    );
+
+    // If default hardcoded ID returned 404, double-check shared pointer first in case another device created one
+    if ((res.status === 404 || res.status === 410) && blobId === DEFAULT_CLOUD_BLOB_ID) {
+      const pointerBlobId = await resolveSharedCloudBlobId(true);
+      if (pointerBlobId && pointerBlobId !== blobId) {
+        blobId = pointerBlobId;
+        res = await fetchWithTimeout(
+          `${CLOUD_JSON_API_BASE}/${blobId}`,
+          {
+            method: 'GET',
+            mode: 'cors',
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+          },
+          timeoutMs
+        );
+      }
+    }
+
+    if (res.status === 404 || res.status === 410) {
+      if (options?.allowInitializeIfMissing !== false) {
+        await createSharedCloudBlob(localDb);
+      }
+      return { adopted: false, db: localDb };
+    }
+
+    if (!res.ok) {
+      return { adopted: false, db: localDb };
+    }
+
+    const remoteRaw = (await res.json()) as unknown;
+    if (!isValidCloudDbPayload(remoteRaw)) {
+      if (options?.allowInitializeIfMissing !== false) {
+        await pushLocalDbToCloud(localDb);
+      }
+      return { adopted: false, db: localDb };
+    }
+
+    const remoteDb = normalizeCloudDbRecord(remoteRaw);
+    storeCloudBlobId(blobId);
+
+    // Re-check guard after network await
+    if (pendingCloudSnapshot || activeCloudPushPromise || Date.now() - lastLocalMutationAt < 1800) {
+      return { adopted: false, db: getLocalDb() };
+    }
+
+    if (shouldAdoptRemoteDb(localDb, remoteDb, hadExistingLocal)) {
+      // Always preserve this device's active login sessions
+      remoteDb.adminSessions = Array.isArray(localDb.adminSessions) ? localDb.adminSessions : [];
+      saveLocalDb(remoteDb, false, { skipCloudPush: true });
+      return { adopted: true, db: remoteDb };
+    }
+
+    // If local state is genuinely ahead of remote, push local up so other devices catch up
+    const localVer = Number(localDb.settings?.stateVersion) || 0;
+    const remoteVer = Number(remoteDb.settings?.stateVersion) || 0;
+    if (localVer > remoteVer) {
+      void pushLocalDbToCloud(localDb);
+    }
+
+    return { adopted: false, db: localDb };
+  } catch {
+    return { adopted: false, db: localDb };
+  }
+}
+
+// =========================================================================
+// Public Client API Functions (Cloud-Synced + LocalStorage Offline Fallback)
+// =========================================================================
+
+export async function fetchServerState(options?: {
+  skipCloud?: boolean;
+}): Promise<{ version: number; state: AppState }> {
+  if (!options?.skipCloud) {
+    const pulled = await pullCloudDbSnapshot({ timeoutMs: 4500, allowInitializeIfMissing: true });
+    const result = buildPublicAppState(pulled.db);
+    saveCachedState(result.state);
+    return result;
+  }
+
   const dbObj = getLocalDb();
   const result = buildPublicAppState(dbObj);
   saveCachedState(result.state);
   return result;
+}
+
+export async function syncCloudStateApi(): Promise<{
+  updated: boolean;
+  version: number;
+  state: AppState;
+}> {
+  const pulled = await pullCloudDbSnapshot({ timeoutMs: 3500, allowInitializeIfMissing: false });
+  const result = buildPublicAppState(pulled.db);
+  if (pulled.adopted) {
+    saveCachedState(result.state);
+  }
+  return {
+    updated: pulled.adopted,
+    ...result,
+  };
 }
 
 export interface AdminLoginResponse {
@@ -1503,7 +1919,8 @@ export async function bootstrapSuperAdminApi(payload: {
     createdAt: now,
   });
 
-  saveLocalDb(dbObj, false);
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, false, { pushCloud: true });
 
   return {
     token,
@@ -1631,7 +2048,7 @@ export async function loginAdminCredentials(payload: {
       createdAt: now,
     });
 
-    saveLocalDb(dbObj, false);
+    saveLocalDb(dbObj, false, { skipCloudPush: true });
 
     return {
       token,
@@ -1712,7 +2129,7 @@ export async function loginAdminCredentials(payload: {
     createdAt: now,
   });
 
-  saveLocalDb(dbObj, false);
+  saveLocalDb(dbObj, false, { skipCloudPush: true });
 
   return {
     token,
@@ -1739,7 +2156,7 @@ export async function logoutDepartmentAdmin(token?: string | null): Promise<void
   if (token) {
     const dbObj = getLocalDb();
     dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.token !== token);
-    saveLocalDb(dbObj, false);
+    saveLocalDb(dbObj, false, { skipCloudPush: true });
   }
   saveAuthSession(null);
 }
@@ -1778,7 +2195,8 @@ export async function changeAdminPasswordApi(
       targetDepartmentId,
       targetDepartmentId
     );
-    saveLocalDb(dbObj, false);
+    bumpVersion(dbObj);
+    saveLocalDb(dbObj, false, { pushCloud: true });
     return { ok: true };
   }
 
@@ -1809,7 +2227,8 @@ export async function changeAdminPasswordApi(
     admin.adminUserId,
     isSuper ? null : admin.departmentId
   );
-  saveLocalDb(dbObj, false);
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, false, { pushCloud: true });
   return { ok: true };
 }
 
@@ -1887,7 +2306,8 @@ export async function createAdminUserApi(
     summary.id,
     summary.primaryDepartmentId
   );
-  saveLocalDb(dbObj, false);
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, false, { pushCloud: true });
   return { adminUser: summary };
 }
 
@@ -1983,7 +2403,8 @@ export async function updateAdminUserApi(
     summary.primaryDepartmentId
   );
 
-  saveLocalDb(dbObj, false);
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, false, { pushCloud: true });
   return { adminUser: summary };
 }
 
@@ -2021,7 +2442,8 @@ export async function resetAdminUserPasswordApi(
     target.primaryDepartmentId
   );
 
-  saveLocalDb(dbObj, false);
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, false, { pushCloud: true });
   return { ok: true };
 }
 
@@ -3280,13 +3702,18 @@ export async function addSubjectApi(
   }
 
   const totalLectures = Math.max(1, Math.min(6, Number(subject.lecturesPerWeek) || 3));
-  const isLab = Boolean(subject.isLab);
+  const parsedAddLabHours =
+    subject.labHoursPerWeek !== undefined ? Number(subject.labHoursPerWeek) : undefined;
+  const isLab =
+    Boolean(subject.isLab) || (parsedAddLabHours !== undefined && parsedAddLabHours > 0);
   const labHoursPerWeek = isLab
     ? Math.max(
         1,
         Math.min(
           totalLectures,
-          subject.labHoursPerWeek !== undefined ? Number(subject.labHoursPerWeek) : totalLectures
+          parsedAddLabHours !== undefined && parsedAddLabHours > 0
+            ? parsedAddLabHours
+            : totalLectures
         )
       )
     : undefined;
@@ -3318,7 +3745,7 @@ export async function addSubjectApi(
     enrolledStudents:
       Number(subject.enrolledStudents) ||
       effectiveResolvedSection?.enrolledStudents ||
-      (isLab ? 32 : 48),
+      (isLab ? 32 : 45),
     classId: effectiveResolvedClass?.id,
     sectionId: effectiveResolvedSection?.id,
   });
@@ -3335,7 +3762,7 @@ export async function addSubjectApi(
   const parentDept = subject.parentDepartmentId?.trim() || deptId;
 
   const newSubject: Subject = {
-    id: `sub-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: `sub-${Date.now()}-${randomHex(3)}`,
     code: subject.code.trim(),
     name: subject.name.trim(),
     departmentId: deptId,
@@ -3488,7 +3915,7 @@ export async function bulkImportSubjectsApi(
     });
 
     toInsert.push({
-      id: `sub-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+      id: `sub-${Date.now()}-${idx}-${randomHex(3)}`,
       code,
       name,
       departmentId: deptId,
@@ -3586,7 +4013,12 @@ export async function updateSubjectApi(
   const nextLectures = subject.lecturesPerWeek
     ? Math.max(1, Math.min(6, Number(subject.lecturesPerWeek)))
     : existing.lecturesPerWeek;
-  const nextIsLab = typeof subject.isLab === 'boolean' ? subject.isLab : existing.isLab;
+  const nextIsLab =
+    typeof subject.isLab === 'boolean'
+      ? subject.isLab
+      : subject.labHoursPerWeek !== undefined && Number(subject.labHoursPerWeek) > 0
+      ? true
+      : existing.isLab;
   const nextLabHours = nextIsLab
     ? Math.max(
         1,
@@ -3626,7 +4058,7 @@ export async function updateSubjectApi(
     enrolledStudents:
       subject.enrolledStudents !== undefined
         ? Math.max(5, Math.min(250, Number(subject.enrolledStudents) || 45))
-        : existing.enrolledStudents ?? (nextIsLab ? 32 : 48),
+        : existing.enrolledStudents ?? (nextIsLab ? 32 : 45),
     classId: effectiveResolvedClass?.id,
     sectionId: effectiveResolvedSection?.id,
   });
@@ -3675,7 +4107,9 @@ export async function updateSubjectApi(
       ? subject.preferredLabType || existing.preferredLabType || 'Lab'
       : undefined,
     requiredEquipment: nextIsLab
-      ? subject.requiredEquipment?.trim() || existing.requiredEquipment || undefined
+      ? subject.requiredEquipment !== undefined
+        ? subject.requiredEquipment.trim() || undefined
+        : existing.requiredEquipment || undefined
       : undefined,
     lecturesPerWeek: nextLectures,
     teacherId: nextTeacherId,
@@ -3777,7 +4211,7 @@ export async function linkCrossDepartmentSubjectApi(
 
   const parentDept = source.parentDepartmentId || source.departmentId;
   const linkedSubject: Subject = {
-    id: `sub-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: `sub-${Date.now()}-${randomHex(3)}`,
     code: normalizedCode,
     name: source.name,
     departmentId: targetDeptId,
@@ -4586,6 +5020,7 @@ export async function sendEmailNotificationApi(
       : admin.departmentId
   );
 
+  bumpVersion(dbObj);
   saveLocalDb(dbObj, 'notifications');
   return {
     sentCount: 0,
@@ -4628,7 +5063,7 @@ export async function createBackupApi(
     `Created recovery snapshot "${backup.label}" (${backup.id}).`,
     backup.id
   );
-  saveLocalDb(dbObj, false);
+  saveLocalDb(dbObj, false, { skipCloudPush: true });
   return { backup };
 }
 
@@ -4786,7 +5221,7 @@ export async function deleteBackupApi(
     `Deleted backup snapshot ${backupId}.`,
     backupId
   );
-  saveLocalDb(dbObj, false);
+  saveLocalDb(dbObj, false, { skipCloudPush: true });
   return { ok: true };
 }
 
@@ -4932,6 +5367,7 @@ export async function submitTeacherFeedbackApi(payload: {
   if (dbObj.teacherFeedback.length > 1500) {
     dbObj.teacherFeedback = dbObj.teacherFeedback.slice(0, 1500);
   }
+  bumpVersion(dbObj);
   saveLocalDb(dbObj, 'feedback');
   return { feedback: entry };
 }
@@ -4963,6 +5399,7 @@ export async function deleteTeacherFeedbackApi(
     feedbackId,
     target.departmentId
   );
+  bumpVersion(dbObj);
   saveLocalDb(dbObj, 'feedback');
   return { ok: true };
 }

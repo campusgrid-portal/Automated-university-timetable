@@ -134,7 +134,8 @@ export function doesRoomMatchSubject(
   room: Room | undefined,
   subject: Subject | undefined,
   day: DayOfWeek,
-  sessionTypeOverride?: SessionType
+  sessionTypeOverride?: SessionType,
+  relaxCapacityOrEquip?: boolean
 ): { ok: boolean; reason?: 'not_operational' | 'lab_unavailable' | 'type_mismatch' | 'capacity' | 'equipment' } {
   if (!room || !subject) return { ok: false, reason: 'type_mismatch' };
   if (room.isOperational === false) return { ok: false, reason: 'not_operational' };
@@ -147,6 +148,7 @@ export function doesRoomMatchSubject(
   if (isLabSession) {
     if (room.type === 'Lecture Hall') return { ok: false, reason: 'type_mismatch' };
     if (
+      !relaxCapacityOrEquip &&
       subject.preferredLabType &&
       subject.preferredLabType !== 'Lab' &&
       room.type !== 'Lab' &&
@@ -159,11 +161,11 @@ export function doesRoomMatchSubject(
   }
 
   const enrolled = subject.enrolledStudents ?? (isLabSession ? 30 : 45);
-  if (room.capacity < enrolled) {
+  if (!relaxCapacityOrEquip && room.capacity < enrolled) {
     return { ok: false, reason: 'capacity' };
   }
 
-  if (isLabSession && subject.requiredEquipment?.trim()) {
+  if (!relaxCapacityOrEquip && isLabSession && subject.requiredEquipment?.trim()) {
     const req = subject.requiredEquipment.trim().toLowerCase();
     const hasEquip = (room.equipment ?? []).some((eq) => eq.toLowerCase().includes(req));
     if (!hasEquip) {
@@ -940,9 +942,22 @@ export function generateTimetable(params: {
               if (curTCount >= maxDay || curWCount >= maxWeek) continue;
 
               const candidateRooms = getCandidateRooms(sub, rooms, cand.day, sessionType);
-              const chosenRoom = candidateRooms.find(
+              let chosenRoom = candidateRooms.find(
                 (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, cand.day, sessionType).ok
               );
+              if (!chosenRoom && relaxCaps && sessionType === 'Lab') {
+                // Only fall back to largest available operational Lab if strict capacity/equipment blocked all labs
+                const strictMatchesAny = rooms.some(
+                  (r) => doesRoomMatchSubject(r, sub, cand.day, 'Lab').ok
+                );
+                if (!strictMatchesAny) {
+                  chosenRoom = candidateRooms.find(
+                    (r) =>
+                      !rBusy.has(r.id) &&
+                      doesRoomMatchSubject(r, sub, cand.day, sessionType, true).ok
+                  );
+                }
+              }
               if (!chosenRoom) continue;
 
               tBusy.add(sub.teacherId);
@@ -961,9 +976,21 @@ export function generateTimetable(params: {
               break;
             } else {
               const candidateRooms = getCandidateRooms(sub, rooms, cand.day, sessionType);
-              const chosenRoom = candidateRooms.find(
+              let chosenRoom = candidateRooms.find(
                 (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, cand.day, sessionType).ok
               );
+              if (!chosenRoom && relaxCaps && sessionType === 'Lab') {
+                const strictMatchesAny = rooms.some(
+                  (r) => doesRoomMatchSubject(r, sub, cand.day, 'Lab').ok
+                );
+                if (!strictMatchesAny) {
+                  chosenRoom = candidateRooms.find(
+                    (r) =>
+                      !rBusy.has(r.id) &&
+                      doesRoomMatchSubject(r, sub, cand.day, sessionType, true).ok
+                  );
+                }
+              }
               if (!chosenRoom) continue;
 
               rBusy.add(chosenRoom.id);
@@ -987,29 +1014,43 @@ export function generateTimetable(params: {
       }
     }
 
-    // Diagnose any missing or partially scheduled subjects across scoped departments
+    // Diagnose any missing or partially scheduled subjects (Theory or Lab) across scoped departments
     const unscheduledSubjects: UnscheduledSubjectWarning[] = [];
     const scheduledCountByDeptSubject = new Map<string, number>();
+    const scheduledLabCountByDeptSubject = new Map<string, number>();
     for (const e of entries) {
       const k = `${e.departmentId}|${e.subjectId}`;
       scheduledCountByDeptSubject.set(k, (scheduledCountByDeptSubject.get(k) || 0) + 1);
+      if (e.sessionType === 'Lab') {
+        scheduledLabCountByDeptSubject.set(k, (scheduledLabCountByDeptSubject.get(k) || 0) + 1);
+      }
     }
+
+    const operationalLabs = rooms.filter((r) => r.isOperational !== false && r.type !== 'Lecture Hall');
+    const maxOperationalLabCap = operationalLabs.reduce((m, r) => Math.max(m, r.capacity), 0);
 
     for (const dept of departments) {
       const deptSubs = subjects.filter((s) => isSubjectAssignedToDepartment(s, dept.id));
       for (const sub of deptSubs) {
         const expected = Math.max(1, sub.lecturesPerWeek || 1);
+        const expectedLabs = sub.isLab
+          ? Math.max(0, Math.min(expected, Math.round(sub.labHoursPerWeek ?? expected)))
+          : 0;
         const scheduled = scheduledCountByDeptSubject.get(`${dept.id}|${sub.id}`) || 0;
-        if (scheduled >= expected) continue;
+        const scheduledLabs = scheduledLabCountByDeptSubject.get(`${dept.id}|${sub.id}`) || 0;
+        if (scheduled >= expected && scheduledLabs >= expectedLabs) continue;
 
         const teacher = sub.teacherId ? teacherMap.get(sub.teacherId) : undefined;
+        const enrolled = sub.enrolledStudents ?? (sub.isLab ? 30 : 45);
         let reason = 'No clash-free slot available in this shift.';
         if (sub.teacherId && sub.teacherId !== '__TBA__' && !teacher) {
           reason = `Assigned teacher ID (${sub.teacherId}) not found in faculty directory.`;
         } else if (teacher && !isTeacherEligibleForShift(teacher, sub.shift)) {
           reason = `Teacher ${teacher.name} is assigned to ${teacher.shift} shift only (cannot teach ${sub.shift}).`;
-        } else if (sub.isLab && !rooms.some((r) => r.isOperational !== false && r.type !== 'Lecture Hall')) {
+        } else if (sub.isLab && operationalLabs.length === 0) {
           reason = 'No operational Lab room available.';
+        } else if (sub.isLab && scheduledLabs < expectedLabs && enrolled > maxOperationalLabCap) {
+          reason = `Enrolled count (${enrolled}) exceeds largest Lab capacity (${maxOperationalLabCap}).`;
         } else if (!sub.isLab && !rooms.some((r) => r.isOperational !== false && r.type === 'Lecture Hall')) {
           reason = 'No operational Lecture Hall available.';
         } else if (teacher) {

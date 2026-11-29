@@ -12,7 +12,7 @@ import type {
   TimetableEntry,
   VerificationReport,
 } from '../types/timetable';
-import { generateTimetable, isSubjectAssignedToDepartment } from './scheduler';
+import { generateTimetable } from './scheduler';
 
 export const DEFAULT_DEPARTMENTS: Department[] = [
   { id: 'dept-it', code: 'IT', name: 'Information Technology', faculty: 'Science' },
@@ -63,7 +63,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-01',
     name: 'Programming Lab 1',
     type: 'Lab',
-    capacity: 48,
+    capacity: 52,
     building: 'Computing Block',
     departmentId: 'dept-cs',
     equipment: ['Workstations', 'Projector', 'C++/Python IDE'],
@@ -74,7 +74,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-02',
     name: 'Programming Lab 2',
     type: 'Lab',
-    capacity: 48,
+    capacity: 52,
     building: 'Computing Block',
     departmentId: 'dept-it',
     equipment: ['Workstations', 'Projector', 'VS Code'],
@@ -85,7 +85,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-03',
     name: 'Networking Lab',
     type: 'Lab',
-    capacity: 45,
+    capacity: 50,
     building: 'IT & Networks Wing',
     departmentId: 'dept-it',
     equipment: ['Cisco Routers', 'Switches', 'Workstations', 'Packet Tracer'],
@@ -96,7 +96,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-04',
     name: 'Database Lab',
     type: 'Lab',
-    capacity: 46,
+    capacity: 52,
     building: 'Computing Block',
     departmentId: 'dept-cs',
     equipment: ['Workstations', 'PostgreSQL Server', 'Projector'],
@@ -107,7 +107,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-05',
     name: 'AI & Data Science Lab',
     type: 'Lab',
-    capacity: 46,
+    capacity: 52,
     building: 'Data Science Center',
     departmentId: 'dept-ds',
     equipment: ['GPU Workstations', 'JupyterHub', 'Projector'],
@@ -118,7 +118,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-06',
     name: 'Software Engineering Lab',
     type: 'Lab',
-    capacity: 46,
+    capacity: 52,
     building: 'SE Innovation Wing',
     departmentId: 'dept-se',
     equipment: ['Workstations', 'CASE Tools', 'Projector'],
@@ -129,7 +129,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-07',
     name: 'Hardware & Digital Logic Lab',
     type: 'Lab',
-    capacity: 45,
+    capacity: 50,
     building: 'Electronics & DLD Wing',
     departmentId: null,
     equipment: ['Oscilloscopes', 'Logic Trainers', 'FPGA Kits', 'Multimeters'],
@@ -140,7 +140,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-08',
     name: 'Web & Mobile App Lab',
     type: 'Lab',
-    capacity: 46,
+    capacity: 52,
     building: 'IT & SE Wing',
     departmentId: 'dept-it',
     equipment: ['Workstations', 'Android Emulators', 'Projector'],
@@ -151,7 +151,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-09',
     name: 'Cyber Security & Forensics Lab',
     type: 'Lab',
-    capacity: 45,
+    capacity: 50,
     building: 'IT & Networks Wing',
     departmentId: 'dept-it',
     equipment: ['Workstations', 'Virtualization Sandbox', 'Wireshark Suite'],
@@ -162,7 +162,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-10',
     name: 'Big Data & Cloud Computing Lab',
     type: 'Lab',
-    capacity: 46,
+    capacity: 52,
     building: 'Data Science Center',
     departmentId: 'dept-ds',
     equipment: ['Cluster Nodes', 'GPU Workstations', 'Docker Swarm'],
@@ -173,7 +173,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-11',
     name: 'Operating Systems & Architecture Lab',
     type: 'Lab',
-    capacity: 46,
+    capacity: 52,
     building: 'Computing Block',
     departmentId: 'dept-cs',
     equipment: ['Linux Workstations', 'Assembly Simulators', 'Projector'],
@@ -184,7 +184,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-12',
     name: 'Machine Learning & Vision Lab',
     type: 'Lab',
-    capacity: 45,
+    capacity: 50,
     building: 'Data Science Center',
     departmentId: 'dept-ds',
     equipment: ['RTX GPU Workstations', 'Python ML Stack', 'Smart Board'],
@@ -195,7 +195,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-13',
     name: 'Software Quality & Testing Lab',
     type: 'Lab',
-    capacity: 45,
+    capacity: 50,
     building: 'SE Innovation Wing',
     departmentId: 'dept-se',
     equipment: ['Workstations', 'Selenium/CI Suites', 'Projector'],
@@ -206,7 +206,7 @@ const DEDICATED_LABS: Room[] = [
     code: 'LAB-14',
     name: 'FYP & Computing Innovation Lab',
     type: 'Lab',
-    capacity: 50,
+    capacity: 56,
     building: 'Central Computing Complex',
     departmentId: null,
     equipment: ['Workstations', 'Smart Board', 'IoT Kits', 'Projector'],
@@ -864,23 +864,14 @@ export function getRichUniversitySeed(): RichUniversitySeed {
   const rooms = DEFAULT_ROOMS.map((r) => ({ ...r }));
   const { classes, sections, subjects } = buildCohortsAndSubjects(departments, teachers);
 
-  // Pre-generate clash-free initial timetable for IT (Semesters 1–8), CS (Semesters 1–4), and BBA (Semesters 1–2)
-  const initialScopeDepts = departments.filter(
-    (d) => d.id === 'dept-it' || d.id === 'dept-cs' || d.id === 'dept-bba'
-  );
-  const initialScopeSubjects = subjects.filter(
-    (s) =>
-      isSubjectAssignedToDepartment(s, 'dept-it') ||
-      (isSubjectAssignedToDepartment(s, 'dept-cs') && s.semester >= 1 && s.semester <= 4) ||
-      (isSubjectAssignedToDepartment(s, 'dept-bba') && s.semester >= 1 && s.semester <= 2)
-  );
-
+  // Pre-generate clash-free initial timetable across ALL departments and semesters
+  // so every subject (including all Practical/Lab courses across IT, CS, SE, DS, BBA) is live on first load.
   const { timetable, verification } = generateTimetable({
-    departments: initialScopeDepts,
+    departments,
     semestersCount: 8,
     teachers,
     rooms,
-    subjects: initialScopeSubjects,
+    subjects,
     seed: 202611,
   });
 

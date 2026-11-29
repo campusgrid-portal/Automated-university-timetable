@@ -88,6 +88,7 @@ import {
   saveCachedState,
   sendEmailNotificationApi,
   submitTeacherFeedbackApi,
+  syncCloudStateApi,
   updateAdminUserApi,
   updateClassApi,
   updateDepartmentApi,
@@ -363,7 +364,7 @@ export default function App() {
   useEffect(() => {
     const syncFromLocalDb = (kind?: 'state' | 'notifications' | 'feedback') => {
       if (!kind || kind === 'state') {
-        void fetchServerState()
+        void fetchServerState({ skipCloud: true })
           .then((res) => {
             setState(res.state);
             saveCachedState(res.state);
@@ -401,6 +402,63 @@ export default function App() {
       window.removeEventListener('storage', handleStorageEvent);
     };
   }, [loadFeedbackData, loadNotificationsData]);
+
+  // Automatic Cross-Device Cloud Sync: poll every 4 seconds + on window focus/online
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let active = true;
+    let pollInFlight = false;
+
+    const runCloudSync = async () => {
+      if (!active || pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const res = await syncCloudStateApi();
+        if (!active || !res.updated) return;
+        setState(res.state);
+        saveCachedState(res.state);
+        setNeedsRegeneration(false);
+        void loadFeedbackData();
+        if (sessionRef.current?.role === 'admin') {
+          void loadAdminSecurityData(sessionRef.current);
+        }
+      } catch {
+        // Offline or transient cloud failure: ignore silently
+      } finally {
+        pollInFlight = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void runCloudSync();
+      }
+    }, 4000);
+
+    const handleFocus = () => {
+      void runCloudSync();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runCloudSync();
+      }
+    };
+    const handleOnline = () => {
+      void runCloudSync();
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [loadAdminSecurityData, loadFeedbackData]);
 
   const pushHistoryView = (
     cgView: AppScreen | 'teacher-form',

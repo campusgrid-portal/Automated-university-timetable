@@ -949,7 +949,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSSectionId(preset?.sectionId || '');
     setSSem(preset?.semester ?? matchingClass?.semester ?? 1);
     setSSection(preset?.section || 'A');
-    setSStudents(preset?.enrolledStudents ?? 48);
+    setSStudents(preset?.enrolledStudents ?? 45);
     setSShift(defaultShift);
     setSCategory('Core');
     setSFormatMode('theory');
