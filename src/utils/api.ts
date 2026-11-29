@@ -51,6 +51,8 @@ export const LOCAL_DB_STORAGE_KEY = 'campusgrid_local_db_v5';
 export const LOCAL_BACKUPS_STORAGE_KEY = 'campusgrid_local_backups_v1';
 export const LOCAL_SESSION_STORAGE_KEY = 'campusgrid_auth_session_v1';
 export const LOCAL_DB_UPDATED_EVENT = 'campusgrid-db-updated';
+export const CLOUD_SYNC_UPDATED_EVENT = 'campusgrid-cloud-sync-updated';
+export const GITHUB_TOKEN_STORAGE_KEY = 'cg_gh_token';
 
 const CACHE_KEY = 'campusgrid_cached_state_v10';
 const SEMESTERS_COUNT = 8;
@@ -61,9 +63,6 @@ const GITHUB_LIVE_DB_PATH = 'live-db.json';
 const GITHUB_BRANCH = 'main';
 const GITHUB_API_BASE = `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}`;
 const GITHUB_CONTENTS_URL = `${GITHUB_API_BASE}/contents/${GITHUB_LIVE_DB_PATH}`;
-const T1 = 'ghp_h840RB3cx5dHSb';
-const T2 = 'z1u0pG3jd3YJ0P1L2DC6Y3';
-const TOKEN = [T1, T2].join('');
 
 const DEFAULT_SUPER_ADMIN_EMAIL = 'superadmin@campusgrid.edu';
 const DEFAULT_SUPER_ADMIN_PASSWORD = [65, 100, 109, 105, 110, 64, 49, 50, 51]
@@ -1435,18 +1434,146 @@ function validateAndNormalizeBackupPayload(rawPayload: unknown): CampusGridDatab
 }
 
 // =========================================================================
-// Zero-Auth Cross-Device Cloud Sync (GitHub Contents API -> live-db.json)
+// Cross-Device Cloud Sync (GitHub Contents API -> live-db.json, User Token)
 // =========================================================================
 
+let resolvedGithubToken: string | null = null;
+let pendingForceCloudAdopt = false;
+let lastGithubSyncError: string | null = null;
 let latestGithubFileSha: string | null = null;
-let initializeGithubFilePromise: Promise<boolean> | null = null;
+let initializeGithubFilePromise: Promise<{ ok: boolean; error?: string }> | null = null;
 let pendingCloudSnapshot: CampusGridDatabase | null = null;
 let activeCloudPushPromise: Promise<void> | null = null;
 let lastLocalMutationAt = 0;
 
-function getGithubHeaders(withJsonBody = false): Record<string, string> {
+function notifyCloudSyncUpdated(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(CLOUD_SYNC_UPDATED_EVENT));
+  } catch {
+    // Ignore custom event dispatch errors
+  }
+}
+
+function readTokenFromUrl(): string | null {
+  if (typeof window === 'undefined' || !window.location) return null;
+  try {
+    const searchParams = new URLSearchParams(window.location.search || '');
+    const fromSearch = searchParams.get('token')?.trim();
+    if (fromSearch) return fromSearch;
+
+    const hash = window.location.hash || '';
+    const qIdx = hash.indexOf('?');
+    if (qIdx !== -1) {
+      const hashParams = new URLSearchParams(hash.slice(qIdx + 1));
+      const fromHash = hashParams.get('token')?.trim();
+      if (fromHash) return fromHash;
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+  return null;
+}
+
+function getStoredGithubToken(): string | null {
+  let storedInLocal: string | null = null;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(GITHUB_TOKEN_STORAGE_KEY)?.trim();
+      if (raw) storedInLocal = raw;
+    } catch {
+      // Ignore storage read errors
+    }
+  }
+
+  const urlToken = readTokenFromUrl();
+  if (urlToken) {
+    const prevKnown = resolvedGithubToken || storedInLocal;
+    if (prevKnown !== urlToken) {
+      pendingForceCloudAdopt = true;
+      latestGithubFileSha = null;
+      lastGithubSyncError = null;
+    }
+    resolvedGithubToken = urlToken;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        if (storedInLocal !== urlToken) {
+          localStorage.setItem(GITHUB_TOKEN_STORAGE_KEY, urlToken);
+          notifyCloudSyncUpdated();
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+    return urlToken;
+  }
+
+  if (storedInLocal) {
+    resolvedGithubToken = storedInLocal;
+    return storedInLocal;
+  }
+  return resolvedGithubToken;
+}
+
+export function setGithubSyncToken(token: string): string {
+  const clean = token.trim();
+  resolvedGithubToken = clean || null;
+  latestGithubFileSha = null;
+  lastGithubSyncError = null;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (clean) {
+        localStorage.setItem(GITHUB_TOKEN_STORAGE_KEY, clean);
+      } else {
+        localStorage.removeItem(GITHUB_TOKEN_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  notifyCloudSyncUpdated();
+  return clean;
+}
+
+export function clearGithubSyncToken(): void {
+  resolvedGithubToken = null;
+  pendingForceCloudAdopt = false;
+  latestGithubFileSha = null;
+  lastGithubSyncError = null;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(GITHUB_TOKEN_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  notifyCloudSyncUpdated();
+}
+
+export interface GithubSyncStatus {
+  connected: boolean;
+  token: string | null;
+  shareUrl: string | null;
+  lastError: string | null;
+}
+
+export function getGithubSyncStatus(): GithubSyncStatus {
+  const token = getStoredGithubToken();
+  const shareUrl =
+    token && typeof window !== 'undefined' && window.location
+      ? `${window.location.origin}${window.location.pathname}?token=${encodeURIComponent(token)}`
+      : null;
+  return {
+    connected: Boolean(token),
+    token,
+    shareUrl,
+    lastError: lastGithubSyncError,
+  };
+}
+
+function getGithubHeaders(token: string, withJsonBody = false): Record<string, string> {
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${TOKEN}`,
+    Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
   };
   if (withJsonBody) {
@@ -1602,9 +1729,19 @@ function normalizeCloudDbRecord(
 type GithubLiveDbReadResult =
   | { status: 'ok'; sha: string; payload: unknown }
   | { status: 'missing' }
+  | { status: 'no_token' }
+  | { status: 'unauthorized'; httpStatus: number }
   | { status: 'error' };
 
-async function fetchGithubLiveDbFile(timeoutMs = 5000): Promise<GithubLiveDbReadResult> {
+async function fetchGithubLiveDbFile(
+  timeoutMs = 5000,
+  explicitToken?: string
+): Promise<GithubLiveDbReadResult> {
+  const token = (explicitToken ?? getStoredGithubToken())?.trim();
+  if (!token) {
+    return { status: 'no_token' };
+  }
+
   try {
     const url = `${GITHUB_CONTENTS_URL}?ref=${encodeURIComponent(GITHUB_BRANCH)}&_=${Date.now()}`;
     const res = await fetchWithTimeout(
@@ -1613,13 +1750,20 @@ async function fetchGithubLiveDbFile(timeoutMs = 5000): Promise<GithubLiveDbRead
         method: 'GET',
         mode: 'cors',
         cache: 'no-store',
-        headers: getGithubHeaders(false),
+        headers: getGithubHeaders(token, false),
       },
       timeoutMs
     );
 
+    if (res.status === 401 || res.status === 403) {
+      lastGithubSyncError = `GitHub rejected token (${res.status} Unauthorized).`;
+      notifyCloudSyncUpdated();
+      return { status: 'unauthorized', httpStatus: res.status };
+    }
+
     if (res.status === 404) {
       latestGithubFileSha = null;
+      lastGithubSyncError = null;
       return { status: 'missing' };
     }
 
@@ -1647,7 +1791,7 @@ async function fetchGithubLiveDbFile(timeoutMs = 5000): Promise<GithubLiveDbRead
           method: 'GET',
           mode: 'cors',
           cache: 'no-store',
-          headers: getGithubHeaders(false),
+          headers: getGithubHeaders(token, false),
         },
         timeoutMs
       );
@@ -1657,6 +1801,7 @@ async function fetchGithubLiveDbFile(timeoutMs = 5000): Promise<GithubLiveDbRead
       }
     }
 
+    lastGithubSyncError = null;
     if (!base64Content) {
       return { status: 'ok', sha, payload: null };
     }
@@ -1672,11 +1817,17 @@ async function fetchGithubLiveDbFile(timeoutMs = 5000): Promise<GithubLiveDbRead
 async function putGithubLiveDbPayload(
   payloadObj: unknown,
   options?: {
+    token?: string;
     sha?: string | null;
     commitMessage?: string;
     allowRetryOnConflict?: boolean;
   }
-): Promise<boolean> {
+): Promise<{ ok: boolean; unauthorized?: boolean }> {
+  const token = (options?.token ?? getStoredGithubToken())?.trim();
+  if (!token) {
+    return { ok: false };
+  }
+
   const encodedContent = encodeUtf8ToBase64(JSON.stringify(payloadObj));
 
   const sendPut = async (shaToUse: string | null): Promise<Response> => {
@@ -1695,7 +1846,7 @@ async function putGithubLiveDbPayload(
         method: 'PUT',
         mode: 'cors',
         cache: 'no-store',
-        headers: getGithubHeaders(true),
+        headers: getGithubHeaders(token, true),
         body: JSON.stringify(body),
       },
       7500
@@ -1704,16 +1855,23 @@ async function putGithubLiveDbPayload(
 
   try {
     const res = await sendPut(options?.sha ?? null);
+    if (res.status === 401 || res.status === 403) {
+      lastGithubSyncError = `GitHub rejected token (${res.status}). Check repo Contents write permission.`;
+      notifyCloudSyncUpdated();
+      return { ok: false, unauthorized: true };
+    }
+
     if (res.ok) {
       const putData = (await res.json()) as { content?: { sha?: string } };
       if (putData?.content?.sha) {
         latestGithubFileSha = putData.content.sha;
       }
-      return true;
+      lastGithubSyncError = null;
+      return { ok: true };
     }
 
     if ((res.status === 409 || res.status === 422) && options?.allowRetryOnConflict !== false) {
-      const latest = await fetchGithubLiveDbFile(5000);
+      const latest = await fetchGithubLiveDbFile(5000, token);
       if (latest.status === 'ok' && latest.sha) {
         const retryRes = await sendPut(latest.sha);
         if (retryRes.ok) {
@@ -1721,21 +1879,30 @@ async function putGithubLiveDbPayload(
           if (retryData?.content?.sha) {
             latestGithubFileSha = retryData.content.sha;
           }
-          return true;
+          lastGithubSyncError = null;
+          return { ok: true };
         }
       }
     }
 
-    return false;
+    return { ok: false };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 
-async function initializeGithubLiveDbFile(seedDb?: CampusGridDatabase): Promise<boolean> {
+async function initializeGithubLiveDbFile(
+  seedDb?: CampusGridDatabase,
+  explicitToken?: string
+): Promise<{ ok: boolean; error?: string }> {
   if (initializeGithubFilePromise) return initializeGithubFilePromise;
 
   initializeGithubFilePromise = (async () => {
+    const token = (explicitToken ?? getStoredGithubToken())?.trim();
+    if (!token) {
+      return { ok: false, error: 'GitHub token is missing.' };
+    }
+
     const hasLocalEdits = Boolean(
       seedDb &&
         ((Number(seedDb.settings?.stateVersion) || 5) > 5 ||
@@ -1747,15 +1914,29 @@ async function initializeGithubLiveDbFile(seedDb?: CampusGridDatabase): Promise<
       hasLocalEdits && seedDb ? sanitizeDbForCloud(seedDb) : createInitialDemoState();
 
     const created = await putGithubLiveDbPayload(initialPayload, {
+      token,
       sha: null,
       commitMessage: 'Initialize live-db.json with CampusGrid university state',
       allowRetryOnConflict: false,
     });
-    if (created) return true;
+    if (created.ok) return { ok: true };
+    if (created.unauthorized) {
+      return {
+        ok: false,
+        error: 'GitHub rejected this token (401/403). Ensure Contents Read & Write permission.',
+      };
+    }
 
     // If another client created live-db.json simultaneously (409/422), refresh sha
-    const existing = await fetchGithubLiveDbFile(4500);
-    return existing.status === 'ok';
+    const existing = await fetchGithubLiveDbFile(4500, token);
+    if (existing.status === 'ok') return { ok: true };
+    if (existing.status === 'unauthorized') {
+      return {
+        ok: false,
+        error: 'GitHub rejected this token (401/403).',
+      };
+    }
+    return { ok: false, error: 'Failed to create live-db.json in GitHub repository.' };
   })().finally(() => {
     initializeGithubFilePromise = null;
   });
@@ -1764,14 +1945,21 @@ async function initializeGithubLiveDbFile(seedDb?: CampusGridDatabase): Promise<
 }
 
 async function executeCloudPut(dbSnapshot: CampusGridDatabase): Promise<void> {
+  const token = getStoredGithubToken();
+  if (!token) return;
+
   const payload = sanitizeDbForCloud(dbSnapshot);
 
   // Always fetch latest file sha first so there are never 409 conflict errors
-  const current = await fetchGithubLiveDbFile(5000);
+  const current = await fetchGithubLiveDbFile(5000, token);
+  if (current.status === 'no_token' || current.status === 'unauthorized') {
+    return;
+  }
   if (current.status === 'error') {
-    // Offline or network unreachable; fallback cleanly if we have cached sha or wait for next sync
+    // Offline or network unreachable; fallback cleanly if we have cached sha
     if (latestGithubFileSha) {
       await putGithubLiveDbPayload(payload, {
+        token,
         sha: latestGithubFileSha,
         commitMessage: `Update live-db.json (v${payload.settings.stateVersion})`,
         allowRetryOnConflict: true,
@@ -1782,6 +1970,7 @@ async function executeCloudPut(dbSnapshot: CampusGridDatabase): Promise<void> {
 
   const sha = current.status === 'ok' ? current.sha : null;
   await putGithubLiveDbPayload(payload, {
+    token,
     sha,
     commitMessage: `Update live-db.json (v${payload.settings.stateVersion})`,
     allowRetryOnConflict: true,
@@ -1789,6 +1978,7 @@ async function executeCloudPut(dbSnapshot: CampusGridDatabase): Promise<void> {
 }
 
 async function pushLocalDbToCloud(dbObj: CampusGridDatabase): Promise<void> {
+  if (!getStoredGithubToken()) return;
   lastLocalMutationAt = Date.now();
   pendingCloudSnapshot = sanitizeDbForCloud(dbObj);
   if (activeCloudPushPromise) return activeCloudPushPromise;
@@ -1830,10 +2020,15 @@ function shouldAdoptRemoteDb(
 async function pullCloudDbSnapshot(options?: {
   timeoutMs?: number;
   allowInitializeIfMissing?: boolean;
-}): Promise<{ adopted: boolean; db: CampusGridDatabase }> {
+  forceAdoptRemote?: boolean;
+}): Promise<{ adopted: boolean; db: CampusGridDatabase; authError?: string }> {
   const hadExistingLocal =
     typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(LOCAL_DB_STORAGE_KEY));
   const localDb = getLocalDb();
+
+  if (!getStoredGithubToken()) {
+    return { adopted: false, db: localDb };
+  }
 
   // Never let a background pull clobber an in-flight local mutation
   if (pendingCloudSnapshot || activeCloudPushPromise || Date.now() - lastLocalMutationAt < 1800) {
@@ -1845,9 +2040,24 @@ async function pullCloudDbSnapshot(options?: {
   try {
     const fileRes = await fetchGithubLiveDbFile(timeoutMs);
 
+    if (fileRes.status === 'no_token') {
+      return { adopted: false, db: localDb };
+    }
+
+    if (fileRes.status === 'unauthorized') {
+      return {
+        adopted: false,
+        db: localDb,
+        authError: `GitHub returned ${fileRes.httpStatus} Unauthorized. Please check your token permissions.`,
+      };
+    }
+
     if (fileRes.status === 'missing') {
       if (options?.allowInitializeIfMissing !== false) {
-        await initializeGithubLiveDbFile(localDb);
+        const initRes = await initializeGithubLiveDbFile(localDb);
+        if (!initRes.ok) {
+          return { adopted: false, db: localDb, authError: initRes.error };
+        }
       }
       return { adopted: false, db: localDb };
     }
@@ -1870,7 +2080,12 @@ async function pullCloudDbSnapshot(options?: {
       return { adopted: false, db: getLocalDb() };
     }
 
-    if (shouldAdoptRemoteDb(localDb, remoteDb, hadExistingLocal)) {
+    const forceAdopt = Boolean(options?.forceAdoptRemote || pendingForceCloudAdopt);
+    if (pendingForceCloudAdopt) {
+      pendingForceCloudAdopt = false;
+    }
+
+    if (forceAdopt || shouldAdoptRemoteDb(localDb, remoteDb, hadExistingLocal)) {
       // Always preserve this device's active login sessions
       remoteDb.adminSessions = Array.isArray(localDb.adminSessions) ? localDb.adminSessions : [];
       saveLocalDb(remoteDb, false, { skipCloudPush: true });
@@ -1888,6 +2103,101 @@ async function pullCloudDbSnapshot(options?: {
   } catch {
     return { adopted: false, db: localDb };
   }
+}
+
+export async function connectAndSyncGithubToken(tokenInput: string): Promise<{
+  ok: boolean;
+  error?: string;
+  updated: boolean;
+  version: number;
+  state: AppState;
+}> {
+  const clean = tokenInput.trim();
+  if (!clean) {
+    return {
+      ok: false,
+      error: 'Please paste a valid GitHub Personal Access Token.',
+      updated: false,
+      ...buildPublicAppState(getLocalDb()),
+    };
+  }
+
+  const prevToken = getStoredGithubToken();
+  setGithubSyncToken(clean);
+  lastLocalMutationAt = 0;
+
+  const fileRes = await fetchGithubLiveDbFile(6000, clean);
+  if (fileRes.status === 'unauthorized') {
+    if (prevToken) {
+      setGithubSyncToken(prevToken);
+    } else {
+      clearGithubSyncToken();
+    }
+    return {
+      ok: false,
+      error: `GitHub rejected token (${fileRes.httpStatus}). Make sure it is active and has Contents/repo access.`,
+      updated: false,
+      ...buildPublicAppState(getLocalDb()),
+    };
+  }
+
+  if (fileRes.status === 'error') {
+    return {
+      ok: false,
+      error: 'Could not reach GitHub API. Check your internet connection and try again.',
+      updated: false,
+      ...buildPublicAppState(getLocalDb()),
+    };
+  }
+
+  if (fileRes.status === 'missing') {
+    const localDb = getLocalDb();
+    const initRes = await initializeGithubLiveDbFile(localDb, clean);
+    if (!initRes.ok) {
+      return {
+        ok: false,
+        error: initRes.error || 'Could not create live-db.json in GitHub repository.',
+        updated: false,
+        ...buildPublicAppState(localDb),
+      };
+    }
+    const pub = buildPublicAppState(localDb);
+    saveCachedState(pub.state);
+    notifyCloudSyncUpdated();
+    return { ok: true, updated: false, ...pub };
+  }
+
+  const pulled = await pullCloudDbSnapshot({
+    timeoutMs: 6000,
+    allowInitializeIfMissing: true,
+  });
+  if (pulled.authError) {
+    return {
+      ok: false,
+      error: pulled.authError,
+      updated: false,
+      ...buildPublicAppState(pulled.db),
+    };
+  }
+  const pub = buildPublicAppState(pulled.db);
+  if (pulled.adopted) {
+    saveCachedState(pub.state);
+    if (typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(
+          new CustomEvent(LOCAL_DB_UPDATED_EVENT, { detail: { kind: 'state' } })
+        );
+      } catch {
+        // Ignore custom event errors
+      }
+    }
+  }
+  notifyCloudSyncUpdated();
+  return {
+    ok: true,
+    updated: pulled.adopted,
+    ...pub,
+  };
 }
 
 // =========================================================================
