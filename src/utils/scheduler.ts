@@ -130,6 +130,65 @@ export function isTeacherAvailableAt(
   return true;
 }
 
+export function getEffectiveTeacherLimits(
+  teacher: Teacher | undefined,
+  subjects: Subject[],
+  entries?: TimetableEntry[]
+): {
+  baseMaxDay: number;
+  baseMaxWeek: number;
+  labBonusWeek: number;
+  labBonusDay: number;
+  maxDay: number;
+  maxWeek: number;
+} {
+  const baseMaxDay = teacher?.maxLecturesPerDay ?? 3;
+  const baseMaxWeek = teacher?.maxLecturesPerWeek ?? (teacher?.shift === 'Both' ? 16 : 12);
+  if (!teacher) {
+    return {
+      baseMaxDay,
+      baseMaxWeek,
+      labBonusWeek: 0,
+      labBonusDay: 0,
+      maxDay: baseMaxDay,
+      maxWeek: baseMaxWeek,
+    };
+  }
+
+  const labSubjects = subjects.filter((s) => s.teacherId === teacher.id && Boolean(s.isLab));
+  const seenLabSubIds = new Set(labSubjects.map((s) => s.id));
+  let labBonusWeek = labSubjects.reduce((sum, s) => {
+    const total = Math.max(1, s.lecturesPerWeek || 1);
+    return sum + total;
+  }, 0);
+  let labCourseCount = labSubjects.length;
+
+  // Include Lab entries from locked/cross-dept schedules if outside scoped subjects
+  if (Array.isArray(entries) && entries.length > 0) {
+    const extraLabSubCounts = new Map<string, number>();
+    for (const e of entries) {
+      if (e.teacherId === teacher.id && e.sessionType === 'Lab' && !seenLabSubIds.has(e.subjectId)) {
+        extraLabSubCounts.set(e.subjectId, (extraLabSubCounts.get(e.subjectId) || 0) + 1);
+      }
+    }
+    for (const count of extraLabSubCounts.values()) {
+      labBonusWeek += Math.max(2, count);
+      labCourseCount += 1;
+    }
+  }
+
+  const labBonusDay = labCourseCount > 0 ? Math.min(2, labCourseCount) : 0;
+  const shiftDailyCap = teacher.shift === 'Both' ? 8 : 4;
+  return {
+    baseMaxDay,
+    baseMaxWeek,
+    labBonusWeek,
+    labBonusDay,
+    maxDay: Math.min(Math.max(baseMaxDay, shiftDailyCap), baseMaxDay + labBonusDay),
+    maxWeek: baseMaxWeek + labBonusWeek,
+  };
+}
+
 export function doesRoomMatchSubject(
   room: Room | undefined,
   subject: Subject | undefined,
@@ -286,7 +345,7 @@ function buildCohortDayPlans(
           for (const sub of orderedSubjects) {
             const teacher = sub.teacherId ? teacherMap.get(sub.teacherId) : undefined;
             const hasTeacher = Boolean(teacher && sub.teacherId && sub.teacherId !== '__TBA__');
-            const tMaxDay = teacher?.maxLecturesPerDay ?? 3;
+            const tMaxDay = getEffectiveTeacherLimits(teacher, subjects).maxDay;
             const sessionTypes = getSubjectSessionTypes(sub);
             let sIdx = 0;
 
@@ -447,13 +506,15 @@ export function findAlternativeSlotsForEntry(params: {
 
   const suggestions: AlternativeSlotSuggestion[] = [];
 
+  const effectiveTeacherDayLimit = getEffectiveTeacherLimits(teacher, subjects, timetable).maxDay;
+
   for (const day of DAYS) {
     const teacherDayCount = hasAssignedTeacher
       ? timetable.filter(
           (e) => e.id !== entry.id && e.teacherId === entry.teacherId && e.day === day
         ).length
       : 0;
-    if (hasAssignedTeacher && teacher && teacherDayCount >= teacher.maxLecturesPerDay && day !== entry.day) {
+    if (hasAssignedTeacher && teacher && teacherDayCount >= effectiveTeacherDayLimit && day !== entry.day) {
       continue;
     }
 
@@ -538,6 +599,9 @@ export function generateTimetable(params: {
   const baseSeed = params.seed ?? Math.floor(Date.now() % 100000);
 
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
+  const teacherLimitsMap = new Map(
+    teachers.map((t) => [t.id, getEffectiveTeacherLimits(t, subjects, lockedEntries)])
+  );
   const morningSlots = getShiftSlotIndices('Morning');
   const eveningSlots = getShiftSlotIndices('Evening');
 
@@ -712,8 +776,12 @@ export function generateTimetable(params: {
 
             if (hasTeacher) {
               if (!isTeacherAvailableAt(teacher, plan.day, slotIndex, plan.shift)) continue;
-              const maxDay = teacher?.maxLecturesPerDay ?? 3;
-              const maxWeek = teacher?.maxLecturesPerWeek ?? (teacher?.shift === 'Both' ? 16 : 12);
+              const tLimits = teacherLimitsMap.get(sub.teacherId);
+              const maxDay = tLimits?.maxDay ?? teacher?.maxLecturesPerDay ?? 3;
+              const maxWeek =
+                tLimits?.maxWeek ??
+                teacher?.maxLecturesPerWeek ??
+                (teacher?.shift === 'Both' ? 16 : 12);
               const tDayKey = `${sub.teacherId}|${plan.day}`;
               const curTCount = teacherDailyCount.get(tDayKey) || 0;
               const curWCount = teacherWeeklyCount.get(sub.teacherId) || 0;
@@ -820,8 +888,12 @@ export function generateTimetable(params: {
 
             if (hasTeacher) {
               if (!isTeacherAvailableAt(teacher, plan.day, slotIndex, plan.shift)) continue;
-              const maxDay = teacher?.maxLecturesPerDay ?? 3;
-              const maxWeek = teacher?.maxLecturesPerWeek ?? (teacher?.shift === 'Both' ? 16 : 12);
+              const tLimits = teacherLimitsMap.get(sub.teacherId);
+              const maxDay = tLimits?.maxDay ?? teacher?.maxLecturesPerDay ?? 3;
+              const maxWeek =
+                tLimits?.maxWeek ??
+                teacher?.maxLecturesPerWeek ??
+                (teacher?.shift === 'Both' ? 16 : 12);
               const tDayKey = `${sub.teacherId}|${plan.day}`;
               const curTCount = teacherDailyCount.get(tDayKey) || 0;
               const curWCount = teacherWeeklyCount.get(sub.teacherId) || 0;
@@ -899,9 +971,11 @@ export function generateTimetable(params: {
         const hasTeacher = Boolean(teacher && sub.teacherId && sub.teacherId !== '__TBA__');
 
         let rescued = false;
-        // Stage 0: strict caps; Stage 1: +1 daily / +4 weekly slack for shared/visiting faculty
-        for (const relaxCaps of [false, true]) {
+        // Stage 0: lab-adjusted caps; Stage 1: +1 daily / +4 weekly slack;
+        // Stage 2: emergency rescue (ignore weekly/daily cap if teacher & room are clash-free, especially for Lab subjects)
+        for (const rescueStage of [0, 1, 2] as const) {
           if (rescued) break;
+          const relaxCaps = rescueStage >= 1;
 
           // Score candidate (day, slotIndex) pairs: prefer days without same subject and adjacent to existing cohort classes (0 gaps)
           const candidates: Array<{ day: DayOfWeek; slotIndex: number; score: number }> = [];
@@ -931,10 +1005,24 @@ export function generateTimetable(params: {
 
             if (hasTeacher) {
               if (!isTeacherAvailableAt(teacher, cand.day, cand.slotIndex, plan.shift)) continue;
-              const maxDay = (teacher?.maxLecturesPerDay ?? 3) + (relaxCaps ? 1 : 0);
+              const tLimits = teacherLimitsMap.get(sub.teacherId);
+              const baseDay = tLimits?.maxDay ?? teacher?.maxLecturesPerDay ?? 3;
+              const baseWeek =
+                tLimits?.maxWeek ??
+                teacher?.maxLecturesPerWeek ??
+                (teacher?.shift === 'Both' ? 16 : 12);
+              const maxDay =
+                rescueStage === 0
+                  ? baseDay
+                  : rescueStage === 1
+                  ? baseDay + 1
+                  : shiftSlots.length;
               const maxWeek =
-                (teacher?.maxLecturesPerWeek ?? (teacher?.shift === 'Both' ? 16 : 12)) +
-                (relaxCaps ? 4 : 0);
+                rescueStage === 0
+                  ? baseWeek
+                  : rescueStage === 1
+                  ? baseWeek + 4
+                  : Number.MAX_SAFE_INTEGER;
               const tDayKey = `${sub.teacherId}|${cand.day}`;
               const curTCount = teacherDailyCount.get(tDayKey) || 0;
               const curWCount = teacherWeeklyCount.get(sub.teacherId) || 0;
@@ -1042,6 +1130,39 @@ export function generateTimetable(params: {
 
         const teacher = sub.teacherId ? teacherMap.get(sub.teacherId) : undefined;
         const enrolled = sub.enrolledStudents ?? (sub.isLab ? 30 : 45);
+        const cohortSlotsInShift = sub.shift === 'Morning' ? morningSlots : eveningSlots;
+        const cohortKeyStr = getCohortKey({
+          departmentId: dept.id,
+          classId: sub.departmentId === dept.id ? sub.classId : undefined,
+          sectionId: sub.departmentId === dept.id ? sub.sectionId : undefined,
+          semester: sub.semester,
+          section: (sub.section || 'A').trim() || 'A',
+          shift: sub.shift,
+        });
+        const occupiedCohortSlots = new Set(
+          entries
+            .filter(
+              (e) =>
+                getCohortKey({
+                  departmentId: e.departmentId,
+                  classId: e.classId,
+                  sectionId: e.sectionId,
+                  semester: e.semester,
+                  section: e.section || 'A',
+                  shift: e.shift,
+                }) === cohortKeyStr
+            )
+            .map((e) => `${e.day}|${e.slotIndex}`)
+        );
+        const lectureHalls = rooms.filter((r) => r.isOperational !== false && r.type === 'Lecture Hall');
+        const hasOpenSlotWithFreeLectureHall = DAYS.some((d) =>
+          cohortSlotsInShift.some((si) => {
+            if (occupiedCohortSlots.has(`${d}|${si}`)) return false;
+            const rBusy = roomBusy.get(`${d}|${si}`);
+            return lectureHalls.some((lh) => !rBusy?.has(lh.id));
+          })
+        );
+
         let reason = 'No clash-free slot available in this shift.';
         if (sub.teacherId && sub.teacherId !== '__TBA__' && !teacher) {
           reason = `Assigned teacher ID (${sub.teacherId}) not found in faculty directory.`;
@@ -1051,10 +1172,12 @@ export function generateTimetable(params: {
           reason = 'No operational Lab room available.';
         } else if (sub.isLab && scheduledLabs < expectedLabs && enrolled > maxOperationalLabCap) {
           reason = `Enrolled count (${enrolled}) exceeds largest Lab capacity (${maxOperationalLabCap}).`;
-        } else if (!sub.isLab && !rooms.some((r) => r.isOperational !== false && r.type === 'Lecture Hall')) {
+        } else if (!sub.isLab && lectureHalls.length === 0) {
           reason = 'No operational Lecture Hall available.';
+        } else if (!sub.isLab && !hasOpenSlotWithFreeLectureHall) {
+          reason = `All Lecture Halls are occupied during this cohort's open ${sub.shift} slots.`;
         } else if (teacher) {
-          reason = `Teacher ${teacher.name} reached weekly/daily slot limit or clashed across all open ${sub.shift} slots.`;
+          reason = `Teacher ${teacher.name} clashed with another class across all open ${sub.shift} slots.`;
         }
 
         unscheduledSubjects.push({
@@ -1334,10 +1457,17 @@ export function verifyTimetable(params: {
     }
   }
 
+  const teacherLimitsMap = new Map(
+    teachers.map((t) => [t.id, getEffectiveTeacherLimits(t, subjects, timetable)])
+  );
+
   let dailyLimitViolations = 0;
   for (const [key, count] of teacherDailyCounts.entries()) {
     const teacherId = key.split('|')[0];
-    const limit = teacherMap.get(teacherId)?.maxLecturesPerDay ?? 3;
+    const limit =
+      teacherLimitsMap.get(teacherId)?.maxDay ??
+      teacherMap.get(teacherId)?.maxLecturesPerDay ??
+      3;
     if (count > limit) {
       dailyLimitViolations += count - limit;
     }
@@ -1353,7 +1483,10 @@ export function verifyTimetable(params: {
     totalWeeklyLoad += load;
     if (load < minTeacherWeeklyLoad) minTeacherWeeklyLoad = load;
     if (load > maxTeacherWeeklyLoad) maxTeacherWeeklyLoad = load;
-    const weeklyCap = teacher.maxLecturesPerWeek ?? (teacher.shift === 'Both' ? 16 : 12);
+    const weeklyCap =
+      teacherLimitsMap.get(teacher.id)?.maxWeek ??
+      teacher.maxLecturesPerWeek ??
+      (teacher.shift === 'Both' ? 16 : 12);
     if (load > weeklyCap) {
       workloadImbalanceCount++;
       const sampleEntry = timetable.find((e) => e.teacherId === teacher.id);

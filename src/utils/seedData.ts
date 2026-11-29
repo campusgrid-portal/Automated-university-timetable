@@ -30,10 +30,10 @@ export const DEFAULT_PASSWORDS: Record<string, string> = {
   'dept-bba': 'Admin@123',
 };
 
-// 22 Lecture Rooms (Room 101–112, Room 201–210, capacities 50–70)
-// + 14 Dedicated Labs (explicitly type: 'Lab') = 36 Rooms Total
+// 30 Lecture Rooms (Room 101–115, Room 201–215, capacities 50–70)
+// + 14 Dedicated Labs (explicitly type: 'Lab') = 44 Rooms Total
 const LECTURE_ROOMS: Room[] = [
-  ...[101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112].map((num, idx): Room => ({
+  ...[101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115].map((num, idx): Room => ({
     id: `rm-lh-${num}`,
     code: `Room ${num}`,
     name: `Lecture Room ${num}`,
@@ -44,7 +44,7 @@ const LECTURE_ROOMS: Room[] = [
     equipment: idx % 2 === 0 ? ['Projector', 'Smart Board', 'Whiteboard'] : ['Projector', 'Whiteboard'],
     isOperational: true,
   })),
-  ...[201, 202, 203, 204, 205, 206, 207, 208, 209, 210].map((num, idx): Room => ({
+  ...[201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215].map((num, idx): Room => ({
     id: `rm-lh-${num}`,
     code: `Room ${num}`,
     name: `Lecture Room ${num}`,

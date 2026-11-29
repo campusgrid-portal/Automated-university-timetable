@@ -24,6 +24,7 @@ import type {
 import {
   doesRoomMatchSubject,
   findAlternativeSlotsForEntry,
+  getEffectiveTeacherLimits,
   getParentDepartmentLabel,
   isEntryLabSession,
   isSubjectAssignedToDepartment,
@@ -1511,9 +1512,10 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                         >
                           {deptCands.map((t) => {
                             const load = timetable.filter((en) => en.teacherId === t.id).length;
+                            const weeklyCap = getEffectiveTeacherLimits(t, subjects, timetable).maxWeek;
                             return (
                               <option key={t.id} value={t.id}>
-                                [{dept.code}] {t.name} ({t.shift} · {load}/{t.maxLecturesPerWeek ?? 12} hrs)
+                                [{dept.code}] {t.name} ({t.shift} · {load}/{weeklyCap} hrs)
                               </option>
                             );
                           })}
