@@ -33,7 +33,6 @@ import type {
 import { getBrandTheme, getSafeExportPrefix } from '../utils/branding';
 import { MOBILE_ADMIN_RESTRICTION_MESSAGE } from '../utils/device';
 import { isEntryLabSession } from '../utils/scheduler';
-import { CloudSyncLinkButton } from './CloudSyncLinkButton';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UniversityBrandMark } from './UniversityBrandMark';
 
@@ -705,7 +704,6 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <CloudSyncLinkButton variant="dark" />
           <PWAInstallButton />
           <button
             type="button"

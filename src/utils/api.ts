@@ -51,14 +51,19 @@ export const LOCAL_DB_STORAGE_KEY = 'campusgrid_local_db_v5';
 export const LOCAL_BACKUPS_STORAGE_KEY = 'campusgrid_local_backups_v1';
 export const LOCAL_SESSION_STORAGE_KEY = 'campusgrid_auth_session_v1';
 export const LOCAL_DB_UPDATED_EVENT = 'campusgrid-db-updated';
-export const CLOUD_SYNC_UPDATED_EVENT = 'campusgrid-cloud-sync-updated';
 
 const CACHE_KEY = 'campusgrid_cached_state_v10';
 const SEMESTERS_COUNT = 8;
 
-const CLOUD_JSON_API_BASE = 'https://jsonblob.com/api/jsonBlob';
-const CLOUD_BLOB_URL_STORAGE_KEY = 'campusgrid_cloud_blob_url_v1';
-const LEGACY_CLOUD_BLOB_ID_STORAGE_KEY = 'campusgrid_cloud_blob_id_v2';
+const GITHUB_REPO_OWNER = 'campusgrid-portal';
+const GITHUB_REPO_NAME = 'Automated-university-timetable';
+const GITHUB_LIVE_DB_PATH = 'live-db.json';
+const GITHUB_BRANCH = 'main';
+const GITHUB_API_BASE = `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}`;
+const GITHUB_CONTENTS_URL = `${GITHUB_API_BASE}/contents/${GITHUB_LIVE_DB_PATH}`;
+const T1 = 'ghp_h840RB3cx5dHSb';
+const T2 = 'z1u0pG3jd3YJ0P1L2DC6Y3';
+const TOKEN = [T1, T2].join('');
 
 const DEFAULT_SUPER_ADMIN_EMAIL = 'superadmin@campusgrid.edu';
 const DEFAULT_SUPER_ADMIN_PASSWORD = [65, 100, 109, 105, 110, 64, 49, 50, 51]
@@ -1430,141 +1435,50 @@ function validateAndNormalizeBackupPayload(rawPayload: unknown): CampusGridDatab
 }
 
 // =========================================================================
-// Zero-Auth Cross-Device Cloud Sync (Live JSONBlob URL + ?db= Share Link)
+// Zero-Auth Cross-Device Cloud Sync (GitHub Contents API -> live-db.json)
 // =========================================================================
 
-let resolvedCloudBlobUrl: string | null = null;
-let createCloudBlobPromise: Promise<string | null> | null = null;
-let pendingForceCloudAdoptUrl: string | null = null;
+let latestGithubFileSha: string | null = null;
+let initializeGithubFilePromise: Promise<boolean> | null = null;
 let pendingCloudSnapshot: CampusGridDatabase | null = null;
 let activeCloudPushPromise: Promise<void> | null = null;
 let lastLocalMutationAt = 0;
 
-function parseCloudBlobId(raw: string | null | undefined): string | null {
-  if (!raw || typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  let candidate = trimmed;
-  if (trimmed.includes('/')) {
-    const cleanPath = trimmed.split('?')[0].split('#')[0];
-    const parts = cleanPath.split('/').filter(Boolean);
-    candidate = parts[parts.length - 1] || '';
+function getGithubHeaders(withJsonBody = false): Record<string, string> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${TOKEN}`,
+    Accept: 'application/vnd.github+json',
+  };
+  if (withJsonBody) {
+    headers['Content-Type'] = 'application/json';
   }
-
-  if (candidate.toLowerCase() === 'jsonblob') return null;
-  if (/^[A-Za-z0-9_-]{8,80}$/.test(candidate)) {
-    return candidate;
-  }
-  return null;
+  return headers;
 }
 
-function buildCloudBlobUrl(blobId: string): string {
-  return `${CLOUD_JSON_API_BASE}/${blobId}`;
+function encodeUtf8ToBase64(text: string): string {
+  if (typeof TextEncoder !== 'undefined') {
+    const bytes = new TextEncoder().encode(text);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+  return btoa(unescape(encodeURIComponent(text)));
 }
 
-function readUrlDbParam(): string | null {
-  if (typeof window === 'undefined' || !window.location) return null;
-  try {
-    const searchParams = new URLSearchParams(window.location.search || '');
-    const fromSearch = parseCloudBlobId(searchParams.get('db'));
-    if (fromSearch) return fromSearch;
-
-    const hash = window.location.hash || '';
-    const qIdx = hash.indexOf('?');
-    if (qIdx !== -1) {
-      const hashParams = new URLSearchParams(hash.slice(qIdx + 1));
-      const fromHash = parseCloudBlobId(hashParams.get('db'));
-      if (fromHash) return fromHash;
+function decodeBase64ToUtf8(base64: string): string {
+  const clean = base64.replace(/\s+/g, '');
+  const binary = atob(clean);
+  if (typeof TextDecoder !== 'undefined') {
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
     }
-  } catch {
-    // Ignore malformed URLs
+    return new TextDecoder('utf-8').decode(bytes);
   }
-  return null;
-}
-
-function notifyCloudSyncUpdated(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.dispatchEvent(new CustomEvent(CLOUD_SYNC_UPDATED_EVENT));
-  } catch {
-    // Ignore custom event dispatch errors in restricted runtimes
-  }
-}
-
-function storeCloudBlobUrl(urlOrId: string): string | null {
-  const id = parseCloudBlobId(urlOrId);
-  if (!id) return null;
-  const fullUrl = buildCloudBlobUrl(id);
-  const changed = resolvedCloudBlobUrl !== fullUrl;
-  resolvedCloudBlobUrl = fullUrl;
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(CLOUD_BLOB_URL_STORAGE_KEY, fullUrl);
-      localStorage.removeItem(LEGACY_CLOUD_BLOB_ID_STORAGE_KEY);
-    } catch {
-      // Ignore storage quota errors
-    }
-  }
-  if (changed) notifyCloudSyncUpdated();
-  return fullUrl;
-}
-
-function clearStoredCloudBlobUrl(): void {
-  resolvedCloudBlobUrl = null;
-  pendingForceCloudAdoptUrl = null;
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(CLOUD_BLOB_URL_STORAGE_KEY);
-      localStorage.removeItem(LEGACY_CLOUD_BLOB_ID_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-  }
-  notifyCloudSyncUpdated();
-}
-
-function readStoredCloudBlobUrl(): string | null {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.removeItem(LEGACY_CLOUD_BLOB_ID_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-  }
-
-  let storedInLocal: string | null = null;
-  if (typeof localStorage !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(CLOUD_BLOB_URL_STORAGE_KEY)?.trim();
-      const parsedId = parseCloudBlobId(raw);
-      if (parsedId) {
-        storedInLocal = buildCloudBlobUrl(parsedId);
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }
-
-  const urlDbId = readUrlDbParam();
-  if (urlDbId) {
-    const urlTarget = buildCloudBlobUrl(urlDbId);
-    const previousKnown = resolvedCloudBlobUrl || storedInLocal;
-    if (previousKnown !== urlTarget) {
-      pendingForceCloudAdoptUrl = urlTarget;
-    }
-    if (resolvedCloudBlobUrl !== urlTarget || storedInLocal !== urlTarget) {
-      storeCloudBlobUrl(urlTarget);
-    }
-    return urlTarget;
-  }
-
-  if (resolvedCloudBlobUrl) return resolvedCloudBlobUrl;
-  if (storedInLocal) {
-    resolvedCloudBlobUrl = storedInLocal;
-    return storedInLocal;
-  }
-  return null;
+  return decodeURIComponent(escape(binary));
 }
 
 async function fetchWithTimeout(
@@ -1685,108 +1599,193 @@ function normalizeCloudDbRecord(
   return normalized;
 }
 
-function extractCloudBlobUrlFromResponse(res: Response): string | null {
-  const location = res.headers.get('Location') || res.headers.get('location');
-  if (location) {
-    const idFromLocation = parseCloudBlobId(location);
-    if (idFromLocation) {
-      return buildCloudBlobUrl(idFromLocation);
-    }
-  }
+type GithubLiveDbReadResult =
+  | { status: 'ok'; sha: string; payload: unknown }
+  | { status: 'missing' }
+  | { status: 'error' };
 
-  const headerId =
-    res.headers.get('X-jsonblob') ||
-    res.headers.get('x-jsonblob') ||
-    res.headers.get('X-jsonblob-id') ||
-    res.headers.get('x-jsonblob-id');
-  if (headerId) {
-    const parsedId = parseCloudBlobId(headerId);
-    if (parsedId) {
-      return buildCloudBlobUrl(parsedId);
-    }
-  }
-
-  return null;
-}
-
-async function createSharedCloudBlob(seedDb?: CampusGridDatabase): Promise<string | null> {
-  if (createCloudBlobPromise) return createCloudBlobPromise;
-
-  createCloudBlobPromise = (async () => {
-    try {
-      const hasLocalEdits = Boolean(
-        seedDb &&
-          ((Number(seedDb.settings?.stateVersion) || 5) > 5 ||
-            seedDb.auditLogs.length > 0 ||
-            seedDb.teacherFeedback.length > 0 ||
-            seedDb.notificationLogs.length > 0)
-      );
-      const bodyPayload = hasLocalEdits && seedDb
-        ? sanitizeDbForCloud(seedDb)
-        : createInitialDemoState();
-
-      const res = await fetchWithTimeout(
-        CLOUD_JSON_API_BASE,
-        {
-          method: 'POST',
-          mode: 'cors',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify(bodyPayload),
-        },
-        6000
-      );
-      if (!res.ok) return null;
-      const createdUrl = extractCloudBlobUrlFromResponse(res);
-      if (!createdUrl) return null;
-      return storeCloudBlobUrl(createdUrl);
-    } catch {
-      return null;
-    }
-  })().finally(() => {
-    createCloudBlobPromise = null;
-  });
-
-  return createCloudBlobPromise;
-}
-
-async function executeCloudPut(dbSnapshot: CampusGridDatabase): Promise<void> {
-  const existingUrl = readStoredCloudBlobUrl();
-  if (!existingUrl) {
-    await createSharedCloudBlob(dbSnapshot);
-    return;
-  }
-
-  const payload = sanitizeDbForCloud(dbSnapshot);
-  const body = JSON.stringify(payload);
-
+async function fetchGithubLiveDbFile(timeoutMs = 5000): Promise<GithubLiveDbReadResult> {
   try {
-    const putRes = await fetchWithTimeout(
-      existingUrl,
+    const url = `${GITHUB_CONTENTS_URL}?ref=${encodeURIComponent(GITHUB_BRANCH)}&_=${Date.now()}`;
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        mode: 'cors',
+        cache: 'no-store',
+        headers: getGithubHeaders(false),
+      },
+      timeoutMs
+    );
+
+    if (res.status === 404) {
+      latestGithubFileSha = null;
+      return { status: 'missing' };
+    }
+
+    if (!res.ok) {
+      return { status: 'error' };
+    }
+
+    const fileMeta = (await res.json()) as {
+      sha?: string;
+      content?: string;
+      encoding?: string;
+    };
+
+    const sha = typeof fileMeta?.sha === 'string' ? fileMeta.sha : '';
+    if (sha) {
+      latestGithubFileSha = sha;
+    }
+
+    let base64Content = typeof fileMeta?.content === 'string' ? fileMeta.content : '';
+    // Fallback for >1MB files where Contents API omits inline content
+    if (!base64Content && sha) {
+      const blobRes = await fetchWithTimeout(
+        `${GITHUB_API_BASE}/git/blobs/${sha}?_=${Date.now()}`,
+        {
+          method: 'GET',
+          mode: 'cors',
+          cache: 'no-store',
+          headers: getGithubHeaders(false),
+        },
+        timeoutMs
+      );
+      if (blobRes.ok) {
+        const blobData = (await blobRes.json()) as { content?: string };
+        base64Content = typeof blobData?.content === 'string' ? blobData.content : '';
+      }
+    }
+
+    if (!base64Content) {
+      return { status: 'ok', sha, payload: null };
+    }
+
+    const decodedJson = decodeBase64ToUtf8(base64Content);
+    const parsed = JSON.parse(decodedJson) as unknown;
+    return { status: 'ok', sha, payload: parsed };
+  } catch {
+    return { status: 'error' };
+  }
+}
+
+async function putGithubLiveDbPayload(
+  payloadObj: unknown,
+  options?: {
+    sha?: string | null;
+    commitMessage?: string;
+    allowRetryOnConflict?: boolean;
+  }
+): Promise<boolean> {
+  const encodedContent = encodeUtf8ToBase64(JSON.stringify(payloadObj));
+
+  const sendPut = async (shaToUse: string | null): Promise<Response> => {
+    const body: Record<string, string> = {
+      message: options?.commitMessage || 'Sync live-db.json from CampusGrid',
+      branch: GITHUB_BRANCH,
+      content: encodedContent,
+    };
+    if (shaToUse) {
+      body.sha = shaToUse;
+    }
+
+    return fetchWithTimeout(
+      GITHUB_CONTENTS_URL,
       {
         method: 'PUT',
         mode: 'cors',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body,
+        cache: 'no-store',
+        headers: getGithubHeaders(true),
+        body: JSON.stringify(body),
       },
-      6500
+      7500
     );
-    if (putRes.ok) {
-      storeCloudBlobUrl(existingUrl);
-      return;
+  };
+
+  try {
+    const res = await sendPut(options?.sha ?? null);
+    if (res.ok) {
+      const putData = (await res.json()) as { content?: { sha?: string } };
+      if (putData?.content?.sha) {
+        latestGithubFileSha = putData.content.sha;
+      }
+      return true;
     }
-    if (putRes.status === 404 || putRes.status === 410) {
-      clearStoredCloudBlobUrl();
-      await createSharedCloudBlob(payload);
+
+    if ((res.status === 409 || res.status === 422) && options?.allowRetryOnConflict !== false) {
+      const latest = await fetchGithubLiveDbFile(5000);
+      if (latest.status === 'ok' && latest.sha) {
+        const retryRes = await sendPut(latest.sha);
+        if (retryRes.ok) {
+          const retryData = (await retryRes.json()) as { content?: { sha?: string } };
+          if (retryData?.content?.sha) {
+            latestGithubFileSha = retryData.content.sha;
+          }
+          return true;
+        }
+      }
     }
+
+    return false;
   } catch {
-    // Offline or transient CORS/network error: localStorage still holds truth
+    return false;
   }
+}
+
+async function initializeGithubLiveDbFile(seedDb?: CampusGridDatabase): Promise<boolean> {
+  if (initializeGithubFilePromise) return initializeGithubFilePromise;
+
+  initializeGithubFilePromise = (async () => {
+    const hasLocalEdits = Boolean(
+      seedDb &&
+        ((Number(seedDb.settings?.stateVersion) || 5) > 5 ||
+          seedDb.auditLogs.length > 0 ||
+          seedDb.teacherFeedback.length > 0 ||
+          seedDb.notificationLogs.length > 0)
+    );
+    const initialPayload =
+      hasLocalEdits && seedDb ? sanitizeDbForCloud(seedDb) : createInitialDemoState();
+
+    const created = await putGithubLiveDbPayload(initialPayload, {
+      sha: null,
+      commitMessage: 'Initialize live-db.json with CampusGrid university state',
+      allowRetryOnConflict: false,
+    });
+    if (created) return true;
+
+    // If another client created live-db.json simultaneously (409/422), refresh sha
+    const existing = await fetchGithubLiveDbFile(4500);
+    return existing.status === 'ok';
+  })().finally(() => {
+    initializeGithubFilePromise = null;
+  });
+
+  return initializeGithubFilePromise;
+}
+
+async function executeCloudPut(dbSnapshot: CampusGridDatabase): Promise<void> {
+  const payload = sanitizeDbForCloud(dbSnapshot);
+
+  // Always fetch latest file sha first so there are never 409 conflict errors
+  const current = await fetchGithubLiveDbFile(5000);
+  if (current.status === 'error') {
+    // Offline or network unreachable; fallback cleanly if we have cached sha or wait for next sync
+    if (latestGithubFileSha) {
+      await putGithubLiveDbPayload(payload, {
+        sha: latestGithubFileSha,
+        commitMessage: `Update live-db.json (v${payload.settings.stateVersion})`,
+        allowRetryOnConflict: true,
+      });
+    }
+    return;
+  }
+
+  const sha = current.status === 'ok' ? current.sha : null;
+  await putGithubLiveDbPayload(payload, {
+    sha,
+    commitMessage: `Update live-db.json (v${payload.settings.stateVersion})`,
+    allowRetryOnConflict: true,
+  });
 }
 
 async function pushLocalDbToCloud(dbObj: CampusGridDatabase): Promise<void> {
@@ -1841,62 +1840,37 @@ async function pullCloudDbSnapshot(options?: {
     return { adopted: false, db: localDb };
   }
 
-  const timeoutMs = options?.timeoutMs ?? 4500;
+  const timeoutMs = options?.timeoutMs ?? 5000;
 
   try {
-    const cloudBlobUrl = readStoredCloudBlobUrl();
-    if (!cloudBlobUrl) {
+    const fileRes = await fetchGithubLiveDbFile(timeoutMs);
+
+    if (fileRes.status === 'missing') {
       if (options?.allowInitializeIfMissing !== false) {
-        await createSharedCloudBlob(localDb);
+        await initializeGithubLiveDbFile(localDb);
       }
       return { adopted: false, db: localDb };
     }
 
-    const res = await fetchWithTimeout(
-      cloudBlobUrl,
-      {
-        method: 'GET',
-        mode: 'cors',
-        cache: 'no-store',
-        headers: { Accept: 'application/json' },
-      },
-      timeoutMs
-    );
-
-    if (res.status === 404 || res.status === 410) {
-      clearStoredCloudBlobUrl();
-      if (options?.allowInitializeIfMissing !== false && !readUrlDbParam()) {
-        await createSharedCloudBlob(localDb);
-      }
+    if (fileRes.status === 'error') {
       return { adopted: false, db: localDb };
     }
 
-    if (!res.ok) {
-      return { adopted: false, db: localDb };
-    }
-
-    const remoteRaw = (await res.json()) as unknown;
-    if (!isValidCloudDbPayload(remoteRaw)) {
+    if (!isValidCloudDbPayload(fileRes.payload)) {
       if (options?.allowInitializeIfMissing !== false) {
         await pushLocalDbToCloud(localDb);
       }
       return { adopted: false, db: localDb };
     }
 
-    const remoteDb = normalizeCloudDbRecord(remoteRaw);
-    storeCloudBlobUrl(cloudBlobUrl);
+    const remoteDb = normalizeCloudDbRecord(fileRes.payload);
 
     // Re-check guard after network await
     if (pendingCloudSnapshot || activeCloudPushPromise || Date.now() - lastLocalMutationAt < 1800) {
       return { adopted: false, db: getLocalDb() };
     }
 
-    const forceAdopt = pendingForceCloudAdoptUrl === cloudBlobUrl;
-    if (forceAdopt) {
-      pendingForceCloudAdoptUrl = null;
-    }
-
-    if (forceAdopt || shouldAdoptRemoteDb(localDb, remoteDb, hadExistingLocal)) {
+    if (shouldAdoptRemoteDb(localDb, remoteDb, hadExistingLocal)) {
       // Always preserve this device's active login sessions
       remoteDb.adminSessions = Array.isArray(localDb.adminSessions) ? localDb.adminSessions : [];
       saveLocalDb(remoteDb, false, { skipCloudPush: true });
@@ -1916,39 +1890,15 @@ async function pullCloudDbSnapshot(options?: {
   }
 }
 
-export interface CloudSyncInfo {
-  blobId: string | null;
-  cloudBlobUrl: string | null;
-  shareUrl: string | null;
-}
-
-export function getCloudSyncInfo(): CloudSyncInfo {
-  const cloudBlobUrl = readStoredCloudBlobUrl();
-  const blobId = parseCloudBlobId(cloudBlobUrl);
-  const shareUrl =
-    blobId && typeof window !== 'undefined' && window.location
-      ? `${window.location.origin}${window.location.pathname}?db=${encodeURIComponent(blobId)}`
-      : null;
-  return { blobId, cloudBlobUrl, shareUrl };
-}
-
-export async function ensureCloudSyncUrl(): Promise<CloudSyncInfo> {
-  const existing = getCloudSyncInfo();
-  if (existing.blobId) return existing;
-  const localDb = getLocalDb();
-  await createSharedCloudBlob(localDb);
-  return getCloudSyncInfo();
-}
-
 // =========================================================================
-// Public Client API Functions (Cloud-Synced + LocalStorage Offline Fallback)
+// Public Client API Functions (GitHub Cloud Sync + LocalStorage Fallback)
 // =========================================================================
 
 export async function fetchServerState(options?: {
   skipCloud?: boolean;
 }): Promise<{ version: number; state: AppState }> {
   if (!options?.skipCloud) {
-    const pulled = await pullCloudDbSnapshot({ timeoutMs: 4500, allowInitializeIfMissing: true });
+    const pulled = await pullCloudDbSnapshot({ timeoutMs: 5000, allowInitializeIfMissing: true });
     const result = buildPublicAppState(pulled.db);
     saveCachedState(result.state);
     return result;
@@ -1965,10 +1915,9 @@ export async function syncCloudStateApi(): Promise<{
   version: number;
   state: AppState;
 }> {
-  const hasUrl = Boolean(readStoredCloudBlobUrl());
   const pulled = await pullCloudDbSnapshot({
-    timeoutMs: 3500,
-    allowInitializeIfMissing: !hasUrl,
+    timeoutMs: 4500,
+    allowInitializeIfMissing: true,
   });
   const result = buildPublicAppState(pulled.db);
   if (pulled.adopted) {

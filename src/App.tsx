@@ -403,7 +403,7 @@ export default function App() {
     };
   }, [loadFeedbackData, loadNotificationsData]);
 
-  // Automatic Cross-Device Cloud Sync: poll every 4 seconds + on window focus/online
+  // Automatic Cross-Device Cloud Sync: poll every 5 seconds + on window focus/online
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let active = true;
@@ -433,7 +433,7 @@ export default function App() {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         void runCloudSync();
       }
-    }, 4000);
+    }, 5000);
 
     const handleFocus = () => {
       void runCloudSync();
