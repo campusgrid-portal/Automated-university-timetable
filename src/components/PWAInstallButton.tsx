@@ -48,6 +48,24 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
   const handleDirectClick = async () => {
     if (isPreparing) return;
 
+    const activePrompt =
+      typeof window !== 'undefined'
+        ? ((window.deferredPrompt || window.__cgDeferredPrompt) as
+            | { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }
+            | null
+            | undefined)
+        : null;
+
+    if (activePrompt) {
+      setIsPreparing(true);
+      try {
+        await waitForPromptAndInstall(0, () => setIsPreparing(false));
+      } finally {
+        setIsPreparing(false);
+      }
+      return;
+    }
+
     if (isIOS) {
       setShowInstallGuide(true);
       return;
@@ -58,23 +76,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
       return;
     }
 
-    if (isInstallable) {
-      const outcome = await waitForPromptAndInstall(0, () => setIsPreparing(false));
-      if (outcome === 'unavailable') {
-        setShowInstallGuide(true);
-      }
-      return;
-    }
-
-    setIsPreparing(true);
-    try {
-      const outcome = await waitForPromptAndInstall(4500, () => setIsPreparing(false));
-      if (outcome === 'unavailable') {
-        setShowInstallGuide(true);
-      }
-    } finally {
-      setIsPreparing(false);
-    }
+    setShowInstallGuide(true);
   };
 
   const buttonClasses =
@@ -108,7 +110,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
           type="button"
           onClick={handleDirectClick}
           disabled={isPreparing}
-          title="Download and Install Offline Mobile & Desktop App"
+          title={
+            isInstallable
+              ? 'Install Mobile & Desktop App'
+              : 'Install Offline Mobile & Desktop App'
+          }
           className={buttonClasses}
         >
           {isPreparing ? (
@@ -150,7 +156,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
                   id="pwa-install-title"
                   className="font-display text-lg font-extrabold text-[#0F294A]"
                 >
-                  {isIOS ? 'Install on iPhone / iPad' : 'Install Offline App'}
+                  {isIOS ? 'Install on iPhone / iPad' : 'Install as App'}
                 </h3>
               </div>
               <button

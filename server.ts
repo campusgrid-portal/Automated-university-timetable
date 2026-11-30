@@ -3160,7 +3160,7 @@ async function startServer() {
       appType: 'spa',
     });
 
-    app.get('/@vite/client', async (_req, res, next) => {
+    app.get(['/@vite/client', '/Automated-university-timetable/@vite/client'], async (_req, res, next) => {
       try {
         const result = await vite.transformRequest('/@vite/client');
         if (!result?.code) {
@@ -3179,12 +3179,21 @@ async function startServer() {
       }
     });
 
-    app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req, res) => {
+    app.get(
+      ['/@vite-plugin-pwa/pwa-entry-point-loaded', '/Automated-university-timetable/@vite-plugin-pwa/pwa-entry-point-loaded'],
+      (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(
+          'export default function registerDevSW() {\n  /* HMR WebSocket disabled; SW registration is handled in src/main.tsx */\n}\n'
+        );
+      }
+    );
+
+    app.get(['/sw.js', '/Automated-university-timetable/sw.js'], (_req, res) => {
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache');
-      res.send(
-        'export default function registerDevSW() {\n  /* HMR WebSocket disabled; SW registration is handled in src/main.tsx */\n}\n'
-      );
+      res.sendFile(path.join(__dirname, 'sw.js'));
     });
 
     app.use(vite.middlewares);

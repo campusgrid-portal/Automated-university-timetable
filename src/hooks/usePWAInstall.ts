@@ -7,8 +7,12 @@ interface BeforeInstallPromptEvent extends Event {
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() => {
-    if (typeof window !== 'undefined' && window.__cgDeferredPrompt) {
-      return window.__cgDeferredPrompt as BeforeInstallPromptEvent;
+    if (typeof window !== 'undefined') {
+      return (
+        (window.deferredPrompt as BeforeInstallPromptEvent | null | undefined) ||
+        (window.__cgDeferredPrompt as BeforeInstallPromptEvent | null | undefined) ||
+        null
+      );
     }
     return null;
   });
@@ -25,24 +29,32 @@ export function usePWAInstall() {
     const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
     setIsIOS(isIOSDevice);
 
-    if (window.__cgDeferredPrompt) {
-      setDeferredPrompt(window.__cgDeferredPrompt as BeforeInstallPromptEvent);
+    const initialPrompt =
+      (window.deferredPrompt as BeforeInstallPromptEvent | null | undefined) ||
+      (window.__cgDeferredPrompt as BeforeInstallPromptEvent | null | undefined);
+    if (initialPrompt) {
+      setDeferredPrompt(initialPrompt);
     }
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
+      window.deferredPrompt = e;
       window.__cgDeferredPrompt = e;
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
 
     const handleEarlyPromptReady = () => {
-      if (window.__cgDeferredPrompt) {
-        setDeferredPrompt(window.__cgDeferredPrompt as BeforeInstallPromptEvent);
+      const readyPrompt =
+        (window.deferredPrompt as BeforeInstallPromptEvent | null | undefined) ||
+        (window.__cgDeferredPrompt as BeforeInstallPromptEvent | null | undefined);
+      if (readyPrompt) {
+        setDeferredPrompt(readyPrompt);
       }
     };
 
     const handleAppInstalled = () => {
       setIsInstalled(true);
+      window.deferredPrompt = null;
       window.__cgDeferredPrompt = null;
       setDeferredPrompt(null);
     };
@@ -66,6 +78,7 @@ export function usePWAInstall() {
       await promptEvent.prompt();
       onPromptShown?.();
       const { outcome } = await promptEvent.userChoice;
+      window.deferredPrompt = null;
       window.__cgDeferredPrompt = null;
       setDeferredPrompt(null);
       if (outcome === 'accepted') {
@@ -75,6 +88,7 @@ export function usePWAInstall() {
       return 'dismissed';
     } catch {
       onPromptShown?.();
+      window.deferredPrompt = null;
       window.__cgDeferredPrompt = null;
       setDeferredPrompt(null);
       return 'unavailable';
@@ -82,14 +96,16 @@ export function usePWAInstall() {
   };
 
   const waitForPromptAndInstall = async (
-    timeoutMs = 3000,
+    timeoutMs = 0,
     onPromptShown?: () => void
   ): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
     const existing =
-      deferredPrompt ||
       (typeof window !== 'undefined'
-        ? (window.__cgDeferredPrompt as BeforeInstallPromptEvent | null | undefined)
-        : null);
+        ? ((window.deferredPrompt || window.__cgDeferredPrompt) as
+            | BeforeInstallPromptEvent
+            | null
+            | undefined)
+        : null) || deferredPrompt;
     if (existing) {
       return triggerPrompt(existing, onPromptShown);
     }
@@ -107,13 +123,17 @@ export function usePWAInstall() {
       };
       const onBip = (e: Event) => {
         e.preventDefault();
+        window.deferredPrompt = e;
         window.__cgDeferredPrompt = e;
         setDeferredPrompt(e as BeforeInstallPromptEvent);
         done(e as BeforeInstallPromptEvent);
       };
       const onReady = () => {
-        if (window.__cgDeferredPrompt) {
-          done(window.__cgDeferredPrompt as BeforeInstallPromptEvent);
+        const readyPrompt =
+          (window.deferredPrompt as BeforeInstallPromptEvent | null | undefined) ||
+          (window.__cgDeferredPrompt as BeforeInstallPromptEvent | null | undefined);
+        if (readyPrompt) {
+          done(readyPrompt);
         }
       };
       const timer = window.setTimeout(() => done(null), timeoutMs);

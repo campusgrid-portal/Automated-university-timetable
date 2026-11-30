@@ -9,26 +9,119 @@
     <meta property="og:description" content="University Timetable Management System with clash-free continuous auto-scheduling, email notifications, backup recovery, and student feedback." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#0F294A" />
+    <meta name="theme-color" content="#0f172a" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="CampusGrid" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" id="cg-pwa-manifest" href="" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <script>
+      window.deferredPrompt = null;
       window.__cgDeferredPrompt = null;
+
       window.addEventListener('beforeinstallprompt', function (e) {
         e.preventDefault();
+        window.deferredPrompt = e;
         window.__cgDeferredPrompt = e;
         window.dispatchEvent(new Event('cg-install-ready'));
       });
+
       window.addEventListener('appinstalled', function () {
+        window.deferredPrompt = null;
         window.__cgDeferredPrompt = null;
       });
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js').catch(function () {});
+      }
+
+      (function initDynamicPwaManifest() {
+        function createIconBlobUrl(size) {
+          return new Promise(function (resolve) {
+            try {
+              var canvas = document.createElement('canvas');
+              canvas.width = size;
+              canvas.height = size;
+              var ctx = canvas.getContext('2d');
+              if (!ctx) {
+                resolve(null);
+                return;
+              }
+              ctx.fillStyle = '#0f172a';
+              ctx.fillRect(0, 0, size, size);
+
+              ctx.fillStyle = '#ffffff';
+              ctx.font = '800 ' + Math.round(size * 0.42) + 'px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText('CG', size / 2, size / 2 + size * 0.02);
+
+              canvas.toBlob(function (blob) {
+                if (blob) {
+                  resolve(URL.createObjectURL(blob));
+                } else {
+                  resolve(null);
+                }
+              }, 'image/png');
+            } catch (err) {
+              resolve(null);
+            }
+          });
+        }
+
+        Promise.all([createIconBlobUrl(192), createIconBlobUrl(512)]).then(function (urls) {
+          var icon192 = urls[0];
+          var icon512 = urls[1];
+          var icons = [];
+          if (icon192) {
+            icons.push({ src: icon192, sizes: '192x192', type: 'image/png' });
+          }
+          if (icon512) {
+            icons.push({ src: icon512, sizes: '512x512', type: 'image/png' });
+          }
+          if (icons.length === 0) {
+            var baseFallback = window.location.pathname.indexOf('/Automated-university-timetable') === 0
+              ? '/Automated-university-timetable/'
+              : '/';
+            icons = [
+              { src: window.location.origin + baseFallback + 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+              { src: window.location.origin + baseFallback + 'pwa-512x512.png', sizes: '512x512', type: 'image/png' }
+            ];
+          }
+
+          var scopePath = window.location.pathname.indexOf('/Automated-university-timetable') === 0
+            ? '/Automated-university-timetable/'
+            : '/';
+          var scopeUrl = window.location.origin + scopePath;
+
+          var manifestData = {
+            name: 'CampusGrid University',
+            short_name: 'CampusGrid',
+            start_url: window.location.origin + '/Automated-university-timetable/',
+            scope: scopeUrl,
+            display: 'standalone',
+            background_color: '#ffffff',
+            theme_color: '#0f172a',
+            icons: icons
+          };
+
+          var manifestBlob = new Blob([JSON.stringify(manifestData)], { type: 'application/manifest+json' });
+          var manifestUrl = URL.createObjectURL(manifestBlob);
+
+          var link = document.getElementById('cg-pwa-manifest') || document.querySelector('link[rel="manifest"]');
+          if (!link) {
+            link = document.createElement('link');
+            link.setAttribute('rel', 'manifest');
+            document.head.appendChild(link);
+          }
+          link.setAttribute('href', manifestUrl);
+        });
+      })();
     </script>
   </head>
   <body class="bg-[#E6ECF2] text-[#0F172A] antialiased selection:bg-[#1D4ED8] selection:text-white">
