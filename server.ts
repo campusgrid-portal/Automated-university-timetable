@@ -3196,6 +3196,12 @@ async function startServer() {
       res.sendFile(path.join(__dirname, 'sw.js'));
     });
 
+    app.get(['/manifest.json', '/Automated-university-timetable/manifest.json'], (_req, res) => {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(__dirname, 'public', 'manifest.json'));
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');

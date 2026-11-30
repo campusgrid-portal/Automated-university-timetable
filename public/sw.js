@@ -1,5 +1,5 @@
-const CACHE_NAME = 'campusgrid-offline-v1';
-const CORE_ASSETS = ['./', './index.html'];
+const CACHE_NAME = 'campusgrid-offline-v2';
+const CORE_ASSETS = ['./', './index.html', './manifest.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
