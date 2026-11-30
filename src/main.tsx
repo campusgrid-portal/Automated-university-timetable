@@ -9,11 +9,6 @@ declare global {
   }
 }
 
-if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  const swUrl = import.meta.env.DEV ? '/dev-sw.js?dev-sw' : '/sw.js';
-  navigator.serviceWorker.register(swUrl, { scope: '/', type: 'classic' }).catch(() => {});
-}
-
 registerSW({
   immediate: true,
   onRegisterError(error) {

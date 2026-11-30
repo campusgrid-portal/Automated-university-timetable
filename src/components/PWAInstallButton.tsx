@@ -6,6 +6,11 @@ interface PWAInstallButtonProps {
   variant?: 'header' | 'hero';
 }
 
+function isAndroidDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android/i.test(navigator.userAgent || '');
+}
+
 function shouldLaunchInAndroidChrome(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
@@ -13,6 +18,12 @@ function shouldLaunchInAndroidChrome(): boolean {
   return /; wv\)|GSA\/|FBAN|FBAV|Instagram|WhatsApp|Telegram|Snapchat|Line\/|MicroMessenger|BytedanceWebview|TikTok|MiuiBrowser|UCBrowser/i.test(
     ua
   );
+}
+
+function getAndroidChromeIntentUrl(): string {
+  if (typeof window === 'undefined') return '#';
+  const target = window.location.href.replace(/^https?:\/\//i, '');
+  return `intent://${target}#Intent;scheme=https;package=com.android.chrome;end`;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'header' }) => {
@@ -43,14 +54,21 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
     }
 
     if (shouldLaunchInAndroidChrome() && typeof window !== 'undefined') {
-      const target = window.location.href.replace(/^https?:\/\//i, '');
-      window.location.href = `intent://${target}#Intent;scheme=https;package=com.android.chrome;end`;
+      window.location.href = getAndroidChromeIntentUrl();
+      return;
+    }
+
+    if (isInstallable) {
+      const outcome = await waitForPromptAndInstall(0, () => setIsPreparing(false));
+      if (outcome === 'unavailable') {
+        setShowInstallGuide(true);
+      }
       return;
     }
 
     setIsPreparing(true);
     try {
-      const outcome = await waitForPromptAndInstall(2500);
+      const outcome = await waitForPromptAndInstall(2500, () => setIsPreparing(false));
       if (outcome === 'unavailable') {
         setShowInstallGuide(true);
       }
@@ -65,11 +83,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
       : 'inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#D97706] border border-amber-400/40 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#B45309] whitespace-nowrap shrink-0 cursor-pointer';
 
   const label = isPreparing
-    ? 'Preparing App...'
+    ? 'Opening...'
     : variant === 'hero'
-    ? isInstallable
-      ? 'Install Mobile App'
-      : 'Install / Mobile App'
+    ? 'Install Mobile App'
     : 'Install App';
 
   return (
@@ -92,7 +108,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
           type="button"
           onClick={handleDirectClick}
           disabled={isPreparing}
-          title="Install as Mobile or Desktop App"
+          title="Download and Install Offline Mobile & Desktop App"
           className={buttonClasses}
         >
           {isPreparing ? (
@@ -134,7 +150,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
                   id="pwa-install-title"
                   className="font-display text-lg font-extrabold text-[#0F294A]"
                 >
-                  {isIOS ? 'Install on iPhone / iPad' : 'Install as App'}
+                  {isIOS ? 'Install on iPhone / iPad' : 'Install Offline App'}
                 </h3>
               </div>
               <button
@@ -163,18 +179,29 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
                   <strong className="font-bold text-[#0F294A]">Add to Home screen</strong>.
                 </p>
                 <p>
-                  <strong className="font-bold text-[#0F294A]">Desktop (Chrome / Edge):</strong> Click the install icon in the browser address bar to run as a standalone app.
+                  <strong className="font-bold text-[#0F294A]">Desktop (Chrome / Edge):</strong> Click the install icon in the browser address bar to run offline as a standalone app.
                 </p>
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => setShowInstallGuide(false)}
-              className="mt-5 w-full rounded-xl bg-[#0F294A] py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] cursor-pointer"
-            >
-              Got it
-            </button>
+            <div className="mt-5 flex flex-col gap-2">
+              {!isIOS && isAndroidDevice() && (
+                <a
+                  href={getAndroidChromeIntentUrl()}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#1D4ED8] py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1E40AF]"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  <span>Open in Chrome to Install</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowInstallGuide(false)}
+                className="w-full rounded-xl bg-[#0F294A] py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] cursor-pointer"
+              >
+                Got it
+              </button>
+            </div>
           </div>
         </div>
       )}

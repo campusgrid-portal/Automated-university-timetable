@@ -59,10 +59,12 @@ export function usePWAInstall() {
   }, []);
 
   const triggerPrompt = async (
-    promptEvent: BeforeInstallPromptEvent
+    promptEvent: BeforeInstallPromptEvent,
+    onPromptShown?: () => void
   ): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
     try {
       await promptEvent.prompt();
+      onPromptShown?.();
       const { outcome } = await promptEvent.userChoice;
       window.__cgDeferredPrompt = null;
       setDeferredPrompt(null);
@@ -72,6 +74,7 @@ export function usePWAInstall() {
       }
       return 'dismissed';
     } catch {
+      onPromptShown?.();
       window.__cgDeferredPrompt = null;
       setDeferredPrompt(null);
       return 'unavailable';
@@ -79,7 +82,8 @@ export function usePWAInstall() {
   };
 
   const waitForPromptAndInstall = async (
-    timeoutMs = 3500
+    timeoutMs = 3000,
+    onPromptShown?: () => void
   ): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
     const existing =
       deferredPrompt ||
@@ -87,7 +91,7 @@ export function usePWAInstall() {
         ? (window.__cgDeferredPrompt as BeforeInstallPromptEvent | null | undefined)
         : null);
     if (existing) {
-      return triggerPrompt(existing);
+      return triggerPrompt(existing, onPromptShown);
     }
     if (typeof window === 'undefined' || timeoutMs <= 0) return 'unavailable';
 
@@ -118,7 +122,7 @@ export function usePWAInstall() {
     });
 
     if (!captured) return 'unavailable';
-    return triggerPrompt(captured);
+    return triggerPrompt(captured, onPromptShown);
   };
 
   const install = async () => {
