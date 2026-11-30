@@ -1,0 +1,16 @@
+{
+  "name": "CampusGrid University",
+  "short_name": "CampusGrid",
+  "start_url": "/Automated-university-timetable/",
+  "scope": "/Automated-university-timetable/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "https://flaticon.com",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
