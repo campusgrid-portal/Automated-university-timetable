@@ -44,5 +44,24 @@
   <body class="bg-[#E6ECF2] text-[#0F172A] antialiased selection:bg-[#1D4ED8] selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+  document.addEventListener('click', async function (e) {
+    const btn = e.target.closest('button, a');
+    if (btn && btn.textContent && btn.textContent.toLowerCase().includes('install mobile app')) {
+      const promptEvent = window.deferredPrompt || window.__cgDeferredPrompt;
+      if (promptEvent) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        promptEvent.prompt();
+        const { outcome } = await promptEvent.userChoice;
+        if (outcome === 'accepted') {
+          window.deferredPrompt = null;
+          window.__cgDeferredPrompt = null;
+        }
+      }
+    }
+  }, true);
+</script>
+
   </body>
 </html>
