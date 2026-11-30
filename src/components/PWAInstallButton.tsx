@@ -68,7 +68,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
 
     setIsPreparing(true);
     try {
-      const outcome = await waitForPromptAndInstall(2500, () => setIsPreparing(false));
+      const outcome = await waitForPromptAndInstall(4500, () => setIsPreparing(false));
       if (outcome === 'unavailable') {
         setShowInstallGuide(true);
       }
