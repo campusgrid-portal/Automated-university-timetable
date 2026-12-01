@@ -11,7 +11,7 @@ import {
   Share2,
   Users,
 } from 'lucide-react';
-import { DAYS } from '../types/timetable';
+import { DAYS, TIME_SLOTS } from '../types/timetable';
 import type { AppState, DayOfWeek, Teacher, TeacherShift } from '../types/timetable';
 import { getBrandTheme, getHeaderGradientStyle } from '../utils/branding';
 import { submitPublicTeacherIntakeApi } from '../utils/api';
@@ -52,6 +52,9 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
   const [departmentId, setDepartmentId] = useState(initialDeptId);
   const [shift, setShift] = useState<TeacherShift>('Morning');
   const [unavailableDays, setUnavailableDays] = useState<DayOfWeek[]>([]);
+  const [preferredDays, setPreferredDays] = useState<DayOfWeek[]>([]);
+  const [preferredSlots, setPreferredSlots] = useState<number[]>([]);
+  const [preferenceNotes, setPreferenceNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submittedTeacher, setSubmittedTeacher] = useState<Teacher | null>(null);
@@ -59,7 +62,7 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
 
   const shareUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/?teacher-form=${encodeURIComponent(departmentId || 'all')}`
+      ? `${window.location.origin}${window.location.pathname}?teacher-form=${encodeURIComponent(departmentId || 'all')}`
       : '?teacher-form=all';
   const savedGoogleFormUrl =
     typeof window !== 'undefined'
@@ -97,8 +100,30 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
   const deptMap = new Map(departments.map((d) => [d.id, d]));
 
   const toggleDay = (day: DayOfWeek) => {
-    setUnavailableDays((prev) =>
-      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+    setUnavailableDays((prev) => {
+      const next = prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day];
+      if (next.includes(day)) {
+        setPreferredDays((p) => p.filter((d) => d !== day));
+      }
+      return next;
+    });
+  };
+
+  const togglePreferredDay = (day: DayOfWeek) => {
+    setPreferredDays((prev) => {
+      const next = prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day];
+      if (next.includes(day)) {
+        setUnavailableDays((u) => u.filter((d) => d !== day));
+      }
+      return next;
+    });
+  };
+
+  const togglePreferredSlot = (slotIdx: number) => {
+    setPreferredSlots((prev) =>
+      prev.includes(slotIdx)
+        ? prev.filter((s) => s !== slotIdx)
+        : [...prev, slotIdx].sort((a, b) => a - b)
     );
   };
 
@@ -115,6 +140,11 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
 
     setIsSubmitting(true);
     try {
+      const validSlots = TIME_SLOTS.filter(
+        (slot) => shift === 'Both' || slot.shift === shift
+      ).map((slot) => slot.index);
+      const filteredPreferredSlots = preferredSlots.filter((idx) => validSlots.includes(idx));
+
       const res = await submitPublicTeacherIntakeApi({
         name: trimmedName,
         email: email.trim() || undefined,
@@ -122,6 +152,9 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
         departmentId,
         shift,
         unavailableDays,
+        preferredDays,
+        preferredSlots: filteredPreferredSlots,
+        preferenceNotes: preferenceNotes.trim() || undefined,
       });
       setSubmittedTeacher(res.teacher);
       onSubmitted(res.state, res.teacher);
@@ -137,6 +170,9 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
     setEmail('');
     setQualification('');
     setUnavailableDays([]);
+    setPreferredDays([]);
+    setPreferredSlots([]);
+    setPreferenceNotes('');
     setSubmittedTeacher(null);
     setErrorMsg(null);
   };
@@ -283,6 +319,36 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
                   {deptMap.get(submittedTeacher.departmentId)?.name} · {submittedTeacher.shift}
                 </p>
               </div>
+              {((submittedTeacher.preferredDays && submittedTeacher.preferredDays.length > 0) ||
+                (submittedTeacher.preferredSlots && submittedTeacher.preferredSlots.length > 0) ||
+                submittedTeacher.preferenceNotes) && (
+                <div className="sm:col-span-2 border-t border-slate-200 pt-2.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                    Saved Teaching Preferences
+                  </p>
+                  <p className="mt-0.5 text-xs font-semibold text-[#1D4ED8]">
+                    {submittedTeacher.preferredDays && submittedTeacher.preferredDays.length > 0
+                      ? `Days: ${submittedTeacher.preferredDays.join(', ')}`
+                      : ''}
+                    {submittedTeacher.preferredDays &&
+                    submittedTeacher.preferredDays.length > 0 &&
+                    submittedTeacher.preferredSlots &&
+                    submittedTeacher.preferredSlots.length > 0
+                      ? ' · '
+                      : ''}
+                    {submittedTeacher.preferredSlots && submittedTeacher.preferredSlots.length > 0
+                      ? `Slots: ${submittedTeacher.preferredSlots
+                          .map((idx) => TIME_SLOTS.find((s) => s.index === idx)?.label || idx)
+                          .join(', ')}`
+                      : ''}
+                  </p>
+                  {submittedTeacher.preferenceNotes && (
+                    <p className="mt-1 text-xs font-medium text-slate-700">
+                      Note: {submittedTeacher.preferenceNotes}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -432,10 +498,89 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
               </div>
             </div>
 
-            {/* Q5: Availability */}
+            {/* Q5: Teacher Preferences */}
+            <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-4">
+              <div>
+                <p className="text-sm font-extrabold text-[#0F294A]">
+                  5. Teacher Preferences (Optional)
+                </p>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Select your preferred teaching days, preferred time slots, or add custom scheduling preferences
+                </p>
+              </div>
+
+              <div>
+                <p className="text-xs font-bold text-slate-700 mb-2">Preferred Teaching Days</p>
+                <div className="flex flex-wrap gap-2">
+                  {DAYS.map((day) => {
+                    const preferred = preferredDays.includes(day);
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        onClick={() => togglePreferredDay(day)}
+                        className={`rounded-xl px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                          preferred
+                            ? 'bg-[#1D4ED8] text-white'
+                            : 'border border-slate-300 bg-slate-50 text-slate-700 hover:border-[#1D4ED8]'
+                        }`}
+                      >
+                        {day} {preferred ? '(Preferred)' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <p className="text-xs font-bold text-slate-700 mb-2">
+                  Preferred Time Slots ({shift} Shift)
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {TIME_SLOTS.filter((slot) => shift === 'Both' || slot.shift === shift).map(
+                    (slot) => {
+                      const preferred = preferredSlots.includes(slot.index);
+                      return (
+                        <button
+                          key={slot.index}
+                          type="button"
+                          onClick={() => togglePreferredSlot(slot.index)}
+                          className={`rounded-xl px-2.5 py-2 font-mono text-[11px] font-bold transition-colors cursor-pointer ${
+                            preferred
+                              ? 'bg-[#1D4ED8] text-white'
+                              : 'border border-slate-300 bg-slate-50 text-slate-700 hover:border-[#1D4ED8]'
+                          }`}
+                        >
+                          {slot.label}
+                        </button>
+                      );
+                    }
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="intake-pref-notes"
+                  className="block text-xs font-bold text-slate-700 mb-1.5"
+                >
+                  Additional Scheduling Preference Notes
+                </label>
+                <textarea
+                  id="intake-pref-notes"
+                  rows={2}
+                  value={preferenceNotes}
+                  onChange={(e) => setPreferenceNotes(e.target.value)}
+                  placeholder="e.g. Prefer consecutive lectures, early morning labs, or specific classroom floor..."
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Q6: Unavailable Days */}
             <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
               <p className="text-sm font-extrabold text-[#0F294A]">
-                5. Unavailable Days (Optional)
+                6. Unavailable Days (Optional)
               </p>
               <p className="mt-0.5 text-xs text-slate-500">
                 Tap any weekday if you are unavailable for classes on that day

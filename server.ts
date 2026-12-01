@@ -1849,6 +1849,11 @@ async function startServer() {
           unavailableSlots: Array.isArray(body.unavailableSlots)
             ? body.unavailableSlots.map(Number).filter((n) => !Number.isNaN(n))
             : [],
+          preferredDays: Array.isArray(body.preferredDays) ? body.preferredDays : [],
+          preferredSlots: Array.isArray(body.preferredSlots)
+            ? body.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
+            : [],
+          preferenceNotes: body.preferenceNotes?.trim() || undefined,
         };
 
         const result = await createTeacherInDb(newTeacher);
@@ -1960,6 +1965,8 @@ async function startServer() {
             ),
             unavailableDays: [],
             unavailableSlots: [],
+            preferredDays: [],
+            preferredSlots: [],
           });
         }
 
@@ -1998,6 +2005,9 @@ async function startServer() {
         maxLecturesPerDay?: number;
         maxLecturesPerWeek?: number;
         unavailableDays?: DayOfWeek[];
+        preferredDays?: DayOfWeek[];
+        preferredSlots?: number[];
+        preferenceNotes?: string;
       };
 
       const rawName = body?.name?.trim();
@@ -2040,6 +2050,11 @@ async function startServer() {
         ),
         unavailableDays: Array.isArray(body.unavailableDays) ? body.unavailableDays : [],
         unavailableSlots: [],
+        preferredDays: Array.isArray(body.preferredDays) ? body.preferredDays : [],
+        preferredSlots: Array.isArray(body.preferredSlots)
+          ? body.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
+          : [],
+        preferenceNotes: body.preferenceNotes?.trim() || undefined,
       };
 
       const result = await createTeacherInDb(newTeacher);
@@ -2118,6 +2133,16 @@ async function startServer() {
           unavailableSlots: Array.isArray(body.unavailableSlots)
             ? body.unavailableSlots.map(Number).filter((n) => !Number.isNaN(n))
             : existing.unavailableSlots ?? [],
+          preferredDays: Array.isArray(body.preferredDays)
+            ? body.preferredDays
+            : existing.preferredDays ?? [],
+          preferredSlots: Array.isArray(body.preferredSlots)
+            ? body.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
+            : existing.preferredSlots ?? [],
+          preferenceNotes:
+            body.preferenceNotes !== undefined
+              ? body.preferenceNotes.trim() || undefined
+              : existing.preferenceNotes,
         };
 
         const full = await updateTeacherInDb(id, updated);

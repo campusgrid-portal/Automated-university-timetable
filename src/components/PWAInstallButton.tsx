@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, Loader2, Smartphone, X } from 'lucide-react';
+import { Download, Loader2, Smartphone } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -29,7 +29,7 @@ function getAndroidChromeIntentUrl(): string {
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'header' }) => {
   const { isInstallable, isInstalled, isIOS, waitForPromptAndInstall } = usePWAInstall();
   const [isPreparing, setIsPreparing] = useState(false);
-  const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   if (isInstalled) {
     return null;
@@ -47,6 +47,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
 
   const handleDirectClick = async () => {
     if (isPreparing) return;
+    setFallbackNotice(null);
+
+    if (shouldLaunchInAndroidChrome() && typeof window !== 'undefined') {
+      window.location.href = getAndroidChromeIntentUrl();
+      return;
+    }
 
     const activePrompt =
       typeof window !== 'undefined'
@@ -66,17 +72,22 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
       return;
     }
 
-    if (isIOS) {
-      setShowInstallGuide(true);
-      return;
+    setIsPreparing(true);
+    try {
+      const outcome = await waitForPromptAndInstall(3500, () => setIsPreparing(false));
+      if (outcome === 'unavailable') {
+        if (isAndroidDevice() && typeof window !== 'undefined') {
+          window.location.href = getAndroidChromeIntentUrl();
+          return;
+        }
+        if (isIOS) {
+          setFallbackNotice('Use Safari Share → Add to Home Screen');
+          window.setTimeout(() => setFallbackNotice(null), 3500);
+        }
+      }
+    } finally {
+      setIsPreparing(false);
     }
-
-    if (shouldLaunchInAndroidChrome() && typeof window !== 'undefined') {
-      window.location.href = getAndroidChromeIntentUrl();
-      return;
-    }
-
-    setShowInstallGuide(true);
   };
 
   const buttonClasses =
@@ -85,132 +96,57 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
       : 'inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#D97706] border border-amber-400/40 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#B45309] whitespace-nowrap shrink-0 cursor-pointer';
 
   const label = isPreparing
-    ? 'Opening...'
+    ? 'Installing...'
+    : fallbackNotice
+    ? fallbackNotice
     : variant === 'hero'
     ? 'Install Mobile App'
     : 'Install App';
 
+  if (isInIframe && typeof window !== 'undefined') {
+    return (
+      <a
+        href={window.location.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Install Mobile & Desktop App"
+        className={buttonClasses}
+      >
+        {variant === 'hero' && <Smartphone className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />}
+        {variant === 'header' && <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+        <span>{label}</span>
+        {variant === 'hero' && <Download className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />}
+      </a>
+    );
+  }
+
   return (
-    <>
-      {isInIframe && typeof window !== 'undefined' ? (
-        <a
-          href={window.location.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Open in Browser to Install Mobile App"
-          className={buttonClasses}
-        >
-          {variant === 'hero' && <Smartphone className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />}
-          {variant === 'header' && <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-          <span>{label}</span>
-          {variant === 'hero' && <Download className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />}
-        </a>
+    <button
+      type="button"
+      onClick={handleDirectClick}
+      disabled={isPreparing}
+      title={isInstallable ? 'Install Mobile & Desktop App' : 'Install App'}
+      className={buttonClasses}
+    >
+      {isPreparing ? (
+        <Loader2
+          className={`h-4 w-4 animate-spin ${variant === 'hero' ? 'text-[#2563EB]' : 'text-white'}`}
+          aria-hidden="true"
+        />
       ) : (
-        <button
-          type="button"
-          onClick={handleDirectClick}
-          disabled={isPreparing}
-          title={
-            isInstallable
-              ? 'Install Mobile & Desktop App'
-              : 'Install Offline Mobile & Desktop App'
-          }
-          className={buttonClasses}
-        >
-          {isPreparing ? (
-            <Loader2
-              className={`h-4 w-4 animate-spin ${variant === 'hero' ? 'text-[#2563EB]' : 'text-white'}`}
-              aria-hidden="true"
-            />
-          ) : (
-            <>
-              {variant === 'hero' && (
-                <Smartphone className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
-              )}
-              {variant === 'header' && (
-                <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              )}
-            </>
+        <>
+          {variant === 'hero' && (
+            <Smartphone className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
           )}
-          <span>{label}</span>
-          {variant === 'hero' && !isPreparing && (
-            <Download className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
+          {variant === 'header' && (
+            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           )}
-        </button>
+        </>
       )}
-
-      {showInstallGuide && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="pwa-install-title"
-        >
-          <div className="w-full max-w-sm rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl shadow-slate-900/20 text-left">
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0F294A] text-white shrink-0">
-                  <Smartphone className="h-4 w-4" aria-hidden="true" />
-                </span>
-                <h3
-                  id="pwa-install-title"
-                  className="font-display text-lg font-extrabold text-[#0F294A]"
-                >
-                  {isIOS ? 'Install on iPhone / iPad' : 'Install as App'}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowInstallGuide(false)}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-[#0F294A] cursor-pointer"
-                aria-label="Close install instructions"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {isIOS ? (
-              <p className="mt-4 text-sm leading-relaxed text-slate-600">
-                1. Open this link in <strong className="font-bold text-[#0F294A]">Safari</strong>.
-                <br />
-                2. Tap the <strong className="font-bold text-[#0F294A]">Share</strong> icon and select{' '}
-                <strong className="font-bold text-[#0F294A]">Add to Home Screen</strong>.
-              </p>
-            ) : (
-              <div className="mt-4 space-y-2.5 text-sm leading-relaxed text-slate-600">
-                <p>
-                  <strong className="font-bold text-[#0F294A]">Android (Chrome):</strong> Tap the{' '}
-                  <strong className="font-bold text-[#0F294A]">⋮ menu</strong> in the top-right and choose{' '}
-                  <strong className="font-bold text-[#0F294A]">Install app</strong> or{' '}
-                  <strong className="font-bold text-[#0F294A]">Add to Home screen</strong>.
-                </p>
-                <p>
-                  <strong className="font-bold text-[#0F294A]">Desktop (Chrome / Edge):</strong> Click the install icon in the browser address bar to run offline as a standalone app.
-                </p>
-              </div>
-            )}
-
-            <div className="mt-5 flex flex-col gap-2">
-              {!isIOS && isAndroidDevice() && (
-                <a
-                  href={getAndroidChromeIntentUrl()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#1D4ED8] py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1E40AF]"
-                >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  <span>Open in Chrome to Install</span>
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowInstallGuide(false)}
-                className="w-full rounded-xl bg-[#0F294A] py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] cursor-pointer"
-              >
-                Got it
-              </button>
-            </div>
-          </div>
-        </div>
+      <span>{label}</span>
+      {variant === 'hero' && !isPreparing && !fallbackNotice && (
+        <Download className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
       )}
-    </>
+    </button>
   );
 };

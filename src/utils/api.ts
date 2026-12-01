@@ -789,6 +789,9 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       maxLecturesPerWeek: t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12),
       unavailableDays: Array.isArray(t.unavailableDays) ? t.unavailableDays : [],
       unavailableSlots: Array.isArray(t.unavailableSlots) ? t.unavailableSlots : [],
+      preferredDays: Array.isArray(t.preferredDays) ? t.preferredDays : [],
+      preferredSlots: Array.isArray(t.preferredSlots) ? t.preferredSlots : [],
+      preferenceNotes: t.preferenceNotes?.trim() || undefined,
     }))
     .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode));
 
@@ -3764,6 +3767,11 @@ export async function addTeacherApi(
     unavailableSlots: Array.isArray(teacher.unavailableSlots)
       ? teacher.unavailableSlots.map(Number).filter((n) => !Number.isNaN(n))
       : [],
+    preferredDays: Array.isArray(teacher.preferredDays) ? teacher.preferredDays : [],
+    preferredSlots: Array.isArray(teacher.preferredSlots)
+      ? teacher.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
+      : [],
+    preferenceNotes: teacher.preferenceNotes?.trim() || undefined,
   };
 
   dbObj.teachers.push(newTeacher);
@@ -3858,6 +3866,8 @@ export async function bulkImportTeachersApi(
       ),
       unavailableDays: [],
       unavailableSlots: [],
+      preferredDays: [],
+      preferredSlots: [],
     });
   }
 
@@ -3931,6 +3941,16 @@ export async function updateTeacherApi(
     unavailableSlots: Array.isArray(teacher.unavailableSlots)
       ? teacher.unavailableSlots.map(Number).filter((n) => !Number.isNaN(n))
       : existing.unavailableSlots ?? [],
+    preferredDays: Array.isArray(teacher.preferredDays)
+      ? teacher.preferredDays
+      : existing.preferredDays ?? [],
+    preferredSlots: Array.isArray(teacher.preferredSlots)
+      ? teacher.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
+      : existing.preferredSlots ?? [],
+    preferenceNotes:
+      teacher.preferenceNotes !== undefined
+        ? teacher.preferenceNotes.trim() || undefined
+        : existing.preferenceNotes,
   };
 
   dbObj.teachers[idx] = updated;
@@ -5251,6 +5271,9 @@ export async function submitPublicTeacherIntakeApi(payload: {
   maxLecturesPerDay?: number;
   maxLecturesPerWeek?: number;
   unavailableDays?: DayOfWeek[];
+  preferredDays?: DayOfWeek[];
+  preferredSlots?: number[];
+  preferenceNotes?: string;
 }): Promise<{ teacher: Teacher; version: number; state: AppState }> {
   const rawName = payload?.name?.trim();
   const rawQual = payload?.qualification?.trim();
@@ -5290,6 +5313,11 @@ export async function submitPublicTeacherIntakeApi(payload: {
     ),
     unavailableDays: Array.isArray(payload.unavailableDays) ? payload.unavailableDays : [],
     unavailableSlots: [],
+    preferredDays: Array.isArray(payload.preferredDays) ? payload.preferredDays : [],
+    preferredSlots: Array.isArray(payload.preferredSlots)
+      ? payload.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
+      : [],
+    preferenceNotes: payload.preferenceNotes?.trim() || undefined,
   };
 
   dbObj.teachers.push(newTeacher);

@@ -46,6 +46,9 @@ export interface Teacher {
   maxLecturesPerWeek?: number;
   unavailableDays?: DayOfWeek[];
   unavailableSlots?: number[];
+  preferredDays?: DayOfWeek[];
+  preferredSlots?: number[];
+  preferenceNotes?: string;
 }
 
 export interface Room {

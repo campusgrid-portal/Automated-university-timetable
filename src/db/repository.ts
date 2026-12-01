@@ -546,6 +546,9 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       maxLecturesPerWeek: t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12),
       unavailableDays: Array.isArray(t.unavailableDays) ? t.unavailableDays : [],
       unavailableSlots: Array.isArray(t.unavailableSlots) ? t.unavailableSlots : [],
+      preferredDays: Array.isArray(t.preferredDays) ? t.preferredDays : [],
+      preferredSlots: Array.isArray(t.preferredSlots) ? t.preferredSlots : [],
+      preferenceNotes: t.preferenceNotes?.trim() || undefined,
     }))
     .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode));
 
@@ -1828,6 +1831,9 @@ export async function createTeacherInDb(newTeacher: Teacher) {
     maxLecturesPerWeek: newTeacher.maxLecturesPerWeek ?? 12,
     unavailableDays: newTeacher.unavailableDays ?? [],
     unavailableSlots: newTeacher.unavailableSlots ?? [],
+    preferredDays: newTeacher.preferredDays ?? [],
+    preferredSlots: newTeacher.preferredSlots ?? [],
+    preferenceNotes: newTeacher.preferenceNotes?.trim() || undefined,
   });
   bumpVersion(dbObj);
   await persistDatabase(dbObj);
@@ -1844,6 +1850,9 @@ export async function bulkCreateTeachersInDb(list: Teacher[]) {
       maxLecturesPerWeek: t.maxLecturesPerWeek ?? 12,
       unavailableDays: t.unavailableDays ?? [],
       unavailableSlots: t.unavailableSlots ?? [],
+      preferredDays: t.preferredDays ?? [],
+      preferredSlots: t.preferredSlots ?? [],
+      preferenceNotes: t.preferenceNotes?.trim() || undefined,
     });
   }
   bumpVersion(dbObj);
@@ -1867,6 +1876,9 @@ export async function updateTeacherInDb(id: string, updated: Teacher) {
       maxLecturesPerWeek: updated.maxLecturesPerWeek ?? 12,
       unavailableDays: updated.unavailableDays ?? [],
       unavailableSlots: updated.unavailableSlots ?? [],
+      preferredDays: updated.preferredDays ?? [],
+      preferredSlots: updated.preferredSlots ?? [],
+      preferenceNotes: updated.preferenceNotes?.trim() || undefined,
     };
     bumpVersion(dbObj);
     await persistDatabase(dbObj);

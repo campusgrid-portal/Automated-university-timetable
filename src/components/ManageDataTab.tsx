@@ -441,6 +441,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [tMaxWeek, setTMaxWeek] = useState(12);
   const [tUnavailableDays, setTUnavailableDays] = useState<DayOfWeek[]>([]);
   const [tUnavailableSlots, setTUnavailableSlots] = useState<number[]>([]);
+  const [tPreferredDays, setTPreferredDays] = useState<DayOfWeek[]>([]);
+  const [tPreferredSlots, setTPreferredSlots] = useState<number[]>([]);
+  const [tPreferenceNotes, setTPreferenceNotes] = useState('');
 
   // Subject Form fields
   const [sCode, setSCode] = useState('');
@@ -848,6 +851,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setTMaxWeek(16);
     setTUnavailableDays([]);
     setTUnavailableSlots([]);
+    setTPreferredDays([]);
+    setTPreferredSlots([]);
+    setTPreferenceNotes('');
     setTeacherModal({ open: true });
   };
 
@@ -862,6 +868,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setTMaxWeek(t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12));
     setTUnavailableDays([...(t.unavailableDays ?? [])]);
     setTUnavailableSlots([...(t.unavailableSlots ?? [])]);
+    setTPreferredDays([...(t.preferredDays ?? [])]);
+    setTPreferredSlots([...(t.preferredSlots ?? [])]);
+    setTPreferenceNotes(t.preferenceNotes || '');
     setTeacherModal({ open: true, editing: t });
   };
 
@@ -1107,6 +1116,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const handleSaveTeacher = (e: React.FormEvent) => {
     e.preventDefault();
     if (!tName.trim() || !tCode.trim()) return;
+    const validShiftSlots = TIME_SLOTS.filter(
+      (slot) => tShift === 'Both' || slot.shift === tShift
+    ).map((slot) => slot.index);
     const payload: Omit<Teacher, 'id'> = {
       name: tName.trim(),
       email: tEmail.trim() || undefined,
@@ -1117,7 +1129,12 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       maxLecturesPerDay: Math.max(1, Math.min(8, Number(tMax) || 3)),
       maxLecturesPerWeek: Math.max(2, Math.min(30, Number(tMaxWeek) || 12)),
       unavailableDays: tUnavailableDays,
-      unavailableSlots: tUnavailableSlots,
+      unavailableSlots: tUnavailableSlots.filter((idx) => validShiftSlots.includes(idx)),
+      preferredDays: tPreferredDays.filter((d) => !tUnavailableDays.includes(d)),
+      preferredSlots: tPreferredSlots.filter(
+        (idx) => validShiftSlots.includes(idx) && !tUnavailableSlots.includes(idx)
+      ),
+      preferenceNotes: tPreferenceNotes.trim() || undefined,
     };
 
     if (teacherModal.editing) {
@@ -2825,6 +2842,33 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                               {offSlots.length > 0 ? `${offSlots.length} slot(s) blocked` : ''}
                             </span>
                           )}
+                          {((teacher.preferredDays && teacher.preferredDays.length > 0) ||
+                            (teacher.preferredSlots && teacher.preferredSlots.length > 0) ||
+                            teacher.preferenceNotes) && (
+                            <div className="mt-1 text-[11px] font-semibold text-[#1D4ED8]">
+                              Pref:{' '}
+                              {teacher.preferredDays && teacher.preferredDays.length > 0
+                                ? teacher.preferredDays.map((d) => d.slice(0, 3)).join(', ')
+                                : ''}
+                              {teacher.preferredDays &&
+                              teacher.preferredDays.length > 0 &&
+                              teacher.preferredSlots &&
+                              teacher.preferredSlots.length > 0
+                                ? ' · '
+                                : ''}
+                              {teacher.preferredSlots && teacher.preferredSlots.length > 0
+                                ? `${teacher.preferredSlots.length} slot(s)`
+                                : ''}
+                              {teacher.preferenceNotes
+                                ? `${
+                                    (teacher.preferredDays?.length || 0) > 0 ||
+                                    (teacher.preferredSlots?.length || 0) > 0
+                                      ? ' · '
+                                      : ''
+                                  }${teacher.preferenceNotes}`
+                                : ''}
+                            </div>
+                          )}
                         </td>
                         <td
                           className={`px-5 py-3 text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap ${
@@ -3359,6 +3403,100 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 </div>
               </div>
 
+              <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 space-y-3">
+                <div>
+                  <label className="block text-xs font-extrabold text-[#0F294A] mb-1">
+                    Teacher Preferences (Optional)
+                  </label>
+                  <p className="text-[11px] text-slate-600">
+                    Select preferred teaching days, preferred lecture time slots, or notes for auto-scheduling.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
+                    Preferred Teaching Days
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DAYS.map((day) => {
+                      const isPreferred = tPreferredDays.includes(day);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          onClick={() => {
+                            if (isPreferred) {
+                              setTPreferredDays(tPreferredDays.filter((d) => d !== day));
+                            } else {
+                              setTPreferredDays([...tPreferredDays, day]);
+                              setTUnavailableDays(tUnavailableDays.filter((d) => d !== day));
+                            }
+                          }}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                            isPreferred
+                              ? 'bg-[#1D4ED8] text-white'
+                              : 'border border-slate-300 bg-white text-[#0F294A] hover:border-[#1D4ED8]'
+                          }`}
+                        >
+                          {day.slice(0, 3)} {isPreferred ? '(Pref)' : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
+                    Preferred Time Slots
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
+                    {TIME_SLOTS.filter(
+                      (slot) => tShift === 'Both' || slot.shift === tShift
+                    ).map((slot) => {
+                      const isPreferred = tPreferredSlots.includes(slot.index);
+                      return (
+                        <button
+                          key={slot.index}
+                          type="button"
+                          onClick={() => {
+                            if (isPreferred) {
+                              setTPreferredSlots(tPreferredSlots.filter((s) => s !== slot.index));
+                            } else {
+                              setTPreferredSlots(
+                                [...tPreferredSlots, slot.index].sort((a, b) => a - b)
+                              );
+                              setTUnavailableSlots(
+                                tUnavailableSlots.filter((s) => s !== slot.index)
+                              );
+                            }
+                          }}
+                          className={`rounded-lg px-2 py-1.5 font-mono text-[11px] font-bold transition-colors cursor-pointer ${
+                            isPreferred
+                              ? 'bg-[#1D4ED8] text-white'
+                              : 'border border-slate-300 bg-white text-[#0F294A] hover:border-[#1D4ED8]'
+                          }`}
+                        >
+                          {slot.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Preference Notes
+                  </label>
+                  <input
+                    type="text"
+                    value={tPreferenceNotes}
+                    onChange={(e) => setTPreferenceNotes(e.target.value)}
+                    placeholder="e.g. Prefer back-to-back lectures, early morning labs, ground floor..."
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   Unavailable Days (Click to block day for scheduling)
@@ -3370,9 +3508,12 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                       <button
                         key={day}
                         type="button"
-                        onClick={() =>
-                          toggleDayInList(day, tUnavailableDays, setTUnavailableDays)
-                        }
+                        onClick={() => {
+                          toggleDayInList(day, tUnavailableDays, setTUnavailableDays);
+                          if (!isBlocked) {
+                            setTPreferredDays(tPreferredDays.filter((d) => d !== day));
+                          }
+                        }}
                         className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
                           isBlocked
                             ? 'bg-rose-600 text-white'
@@ -3399,9 +3540,12 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                       <button
                         key={slot.index}
                         type="button"
-                        onClick={() =>
-                          toggleSlotInList(slot.index, tUnavailableSlots, setTUnavailableSlots)
-                        }
+                        onClick={() => {
+                          toggleSlotInList(slot.index, tUnavailableSlots, setTUnavailableSlots);
+                          if (!isBlocked) {
+                            setTPreferredSlots(tPreferredSlots.filter((s) => s !== slot.index));
+                          }
+                        }}
                         className={`rounded-lg px-2 py-1.5 font-mono text-[11px] font-bold transition-colors cursor-pointer ${
                           isBlocked
                             ? 'bg-rose-600 text-white'

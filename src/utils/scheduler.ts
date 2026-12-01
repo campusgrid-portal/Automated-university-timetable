@@ -356,6 +356,22 @@ function buildCohortDayPlans(
               const unavail2 = hasTeacher && teacher?.unavailableDays?.includes(dayName2) ? 1 : 0;
               if (unavail1 !== unavail2) return unavail1 - unavail2;
 
+              const pref1 =
+                hasTeacher &&
+                teacher?.preferredDays &&
+                teacher.preferredDays.length > 0 &&
+                !teacher.preferredDays.includes(dayName1)
+                  ? 1
+                  : 0;
+              const pref2 =
+                hasTeacher &&
+                teacher?.preferredDays &&
+                teacher.preferredDays.length > 0 &&
+                !teacher.preferredDays.includes(dayName2)
+                  ? 1
+                  : 0;
+              if (pref1 !== pref2) return pref1 - pref2;
+
               const tLoad1 = hasTeacher ? teacherDayPlanned.get(`${sub.teacherId}|${d1}`) || 0 : 0;
               const tLoad2 = hasTeacher ? teacherDayPlanned.get(`${sub.teacherId}|${d2}`) || 0 : 0;
               const over1 = hasTeacher && tLoad1 >= tMaxDay ? 1 : 0;
@@ -385,6 +401,21 @@ function buildCohortDayPlans(
                 const unavail1 = hasTeacher && teacher?.unavailableDays?.includes(DAYS[d1]) ? 1 : 0;
                 const unavail2 = hasTeacher && teacher?.unavailableDays?.includes(DAYS[d2]) ? 1 : 0;
                 if (unavail1 !== unavail2) return unavail1 - unavail2;
+                const pref1 =
+                  hasTeacher &&
+                  teacher?.preferredDays &&
+                  teacher.preferredDays.length > 0 &&
+                  !teacher.preferredDays.includes(DAYS[d1])
+                    ? 1
+                    : 0;
+                const pref2 =
+                  hasTeacher &&
+                  teacher?.preferredDays &&
+                  teacher.preferredDays.length > 0 &&
+                  !teacher.preferredDays.includes(DAYS[d2])
+                    ? 1
+                    : 0;
+                if (pref1 !== pref2) return pref1 - pref2;
                 const sameSub1 = dayBuckets[d1].some((p) => p.subject.id === sub.id) ? 1 : 0;
                 const sameSub2 = dayBuckets[d2].some((p) => p.subject.id === sub.id) ? 1 : 0;
                 if (sameSub1 !== sameSub2) return sameSub1 - sameSub2;
@@ -880,7 +911,13 @@ export function generateTimetable(params: {
           const hasTeacher = Boolean(teacher && sub.teacherId && sub.teacherId !== '__TBA__');
           let placedSingle = false;
 
-          for (const slotIndex of shiftSlots) {
+          const orderedDaySlots = [...shiftSlots].sort((sA, sB) => {
+            const prefA = hasTeacher && teacher?.preferredSlots?.includes(sA) ? 0 : 1;
+            const prefB = hasTeacher && teacher?.preferredSlots?.includes(sB) ? 0 : 1;
+            return prefA - prefB;
+          });
+
+          for (const slotIndex of orderedDaySlots) {
             if (usedDaySlots.has(slotIndex)) continue;
             const busyKey = `${plan.day}|${slotIndex}`;
             const tBusy = teacherBusy.get(busyKey)!;
@@ -982,6 +1019,13 @@ export function generateTimetable(params: {
           for (const day of DAYS) {
             const existingSlots = cohortDaySlotList.get(`${plan.cohortKey}|${day}`) || [];
             const hasSameSub = cohortSubjectOnDay.has(`${plan.cohortKey}|${day}|${sub.id}`) ? 1 : 0;
+            const nonPreferredDayPenalty =
+              hasTeacher &&
+              teacher?.preferredDays &&
+              teacher.preferredDays.length > 0 &&
+              !teacher.preferredDays.includes(day)
+                ? 4
+                : 0;
             for (const slotIndex of shiftSlots) {
               if (cohortSlotBusy.has(`${plan.cohortKey}|${day}|${slotIndex}`)) continue;
               const adjacentBonus =
@@ -989,10 +1033,22 @@ export function generateTimetable(params: {
                 existingSlots.some((s) => Math.abs(s - slotIndex) === 1)
                   ? 0
                   : 1;
+              const nonPreferredSlotPenalty =
+                hasTeacher &&
+                teacher?.preferredSlots &&
+                teacher.preferredSlots.length > 0 &&
+                !teacher.preferredSlots.includes(slotIndex)
+                  ? 2
+                  : 0;
               candidates.push({
                 day,
                 slotIndex,
-                score: hasSameSub * 100 + adjacentBonus * 10 + existingSlots.length,
+                score:
+                  hasSameSub * 100 +
+                  adjacentBonus * 10 +
+                  nonPreferredDayPenalty +
+                  nonPreferredSlotPenalty +
+                  existingSlots.length,
               });
             }
           }
