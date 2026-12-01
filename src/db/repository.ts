@@ -549,6 +549,7 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       preferredDays: Array.isArray(t.preferredDays) ? t.preferredDays : [],
       preferredSlots: Array.isArray(t.preferredSlots) ? t.preferredSlots : [],
       preferenceNotes: t.preferenceNotes?.trim() || undefined,
+      preferredSubjects: Array.isArray(t.preferredSubjects) ? t.preferredSubjects : [],
     }))
     .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode));
 
@@ -1834,6 +1835,9 @@ export async function createTeacherInDb(newTeacher: Teacher) {
     preferredDays: newTeacher.preferredDays ?? [],
     preferredSlots: newTeacher.preferredSlots ?? [],
     preferenceNotes: newTeacher.preferenceNotes?.trim() || undefined,
+    preferredSubjects: Array.isArray(newTeacher.preferredSubjects)
+      ? Array.from(new Set(newTeacher.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+      : [],
   });
   bumpVersion(dbObj);
   await persistDatabase(dbObj);
@@ -1853,6 +1857,9 @@ export async function bulkCreateTeachersInDb(list: Teacher[]) {
       preferredDays: t.preferredDays ?? [],
       preferredSlots: t.preferredSlots ?? [],
       preferenceNotes: t.preferenceNotes?.trim() || undefined,
+      preferredSubjects: Array.isArray(t.preferredSubjects)
+        ? Array.from(new Set(t.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+        : [],
     });
   }
   bumpVersion(dbObj);
@@ -1879,6 +1886,9 @@ export async function updateTeacherInDb(id: string, updated: Teacher) {
       preferredDays: updated.preferredDays ?? [],
       preferredSlots: updated.preferredSlots ?? [],
       preferenceNotes: updated.preferenceNotes?.trim() || undefined,
+      preferredSubjects: Array.isArray(updated.preferredSubjects)
+        ? Array.from(new Set(updated.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+        : [],
     };
     bumpVersion(dbObj);
     await persistDatabase(dbObj);

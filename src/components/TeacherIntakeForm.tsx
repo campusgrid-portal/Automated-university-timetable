@@ -54,11 +54,30 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
   const [unavailableDays, setUnavailableDays] = useState<DayOfWeek[]>([]);
   const [preferredDays, setPreferredDays] = useState<DayOfWeek[]>([]);
   const [preferredSlots, setPreferredSlots] = useState<number[]>([]);
+  const [preferredSubjects, setPreferredSubjects] = useState<string[]>([]);
+  const [customSubjectInput, setCustomSubjectInput] = useState('');
+  const [showAllDeptSubjects, setShowAllDeptSubjects] = useState(false);
   const [preferenceNotes, setPreferenceNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submittedTeacher, setSubmittedTeacher] = useState<Teacher | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  const catalogSubjects = React.useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ name: string; code: string; departmentId: string }> = [];
+    for (const s of state.subjects || []) {
+      if (!showAllDeptSubjects && s.departmentId !== departmentId && s.parentDepartmentId !== departmentId) {
+        continue;
+      }
+      const cleanName = s.name.trim();
+      const key = cleanName.toLowerCase();
+      if (!cleanName || seen.has(key)) continue;
+      seen.add(key);
+      list.push({ name: cleanName, code: s.code, departmentId: s.departmentId });
+    }
+    return list.sort((a, b) => a.name.localeCompare(b.name));
+  }, [state.subjects, departmentId, showAllDeptSubjects]);
 
   const shareUrl =
     typeof window !== 'undefined'
@@ -127,6 +146,25 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
     );
   };
 
+  const togglePreferredSubject = (subjectName: string) => {
+    const clean = subjectName.trim();
+    if (!clean) return;
+    setPreferredSubjects((prev) =>
+      prev.some((s) => s.toLowerCase() === clean.toLowerCase())
+        ? prev.filter((s) => s.toLowerCase() !== clean.toLowerCase())
+        : [...prev, clean]
+    );
+  };
+
+  const handleAddCustomSubject = () => {
+    const clean = customSubjectInput.trim();
+    if (!clean) return;
+    setPreferredSubjects((prev) =>
+      prev.some((s) => s.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]
+    );
+    setCustomSubjectInput('');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -144,6 +182,10 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
         (slot) => shift === 'Both' || slot.shift === shift
       ).map((slot) => slot.index);
       const filteredPreferredSlots = preferredSlots.filter((idx) => validSlots.includes(idx));
+      const pendingCustom = customSubjectInput.trim();
+      const finalPreferredSubjects = pendingCustom
+        ? Array.from(new Set([...preferredSubjects, pendingCustom]))
+        : preferredSubjects;
 
       const res = await submitPublicTeacherIntakeApi({
         name: trimmedName,
@@ -155,6 +197,7 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
         preferredDays,
         preferredSlots: filteredPreferredSlots,
         preferenceNotes: preferenceNotes.trim() || undefined,
+        preferredSubjects: finalPreferredSubjects,
       });
       setSubmittedTeacher(res.teacher);
       onSubmitted(res.state, res.teacher);
@@ -172,6 +215,8 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
     setUnavailableDays([]);
     setPreferredDays([]);
     setPreferredSlots([]);
+    setPreferredSubjects([]);
+    setCustomSubjectInput('');
     setPreferenceNotes('');
     setSubmittedTeacher(null);
     setErrorMsg(null);
@@ -319,6 +364,16 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
                   {deptMap.get(submittedTeacher.departmentId)?.name} · {submittedTeacher.shift}
                 </p>
               </div>
+              {submittedTeacher.preferredSubjects && submittedTeacher.preferredSubjects.length > 0 && (
+                <div className="sm:col-span-2 border-t border-slate-200 pt-2.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                    Preferred Subjects to Teach
+                  </p>
+                  <p className="mt-0.5 text-xs font-bold text-[#0F294A]">
+                    {submittedTeacher.preferredSubjects.join(', ')}
+                  </p>
+                </div>
+              )}
               {((submittedTeacher.preferredDays && submittedTeacher.preferredDays.length > 0) ||
                 (submittedTeacher.preferredSlots && submittedTeacher.preferredSlots.length > 0) ||
                 submittedTeacher.preferenceNotes) && (
@@ -455,14 +510,105 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
               />
             </div>
 
-            {/* Q3 & Q4: Department & Shift */}
+            {/* Q3: Subjects Teacher Wants to Teach */}
+            <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-extrabold text-[#0F294A]">
+                    3. Which Subjects Do You Want to Teach?
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Select subjects from the curriculum below or type any subject you prefer to teach
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAllDeptSubjects((prev) => !prev)}
+                  className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-[#0F294A] hover:border-[#1D4ED8] cursor-pointer"
+                >
+                  {showAllDeptSubjects ? 'Selected Dept Only' : 'Show All Departments'}
+                </button>
+              </div>
+
+              {catalogSubjects.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                  {catalogSubjects.map((subj) => {
+                    const selected = preferredSubjects.some(
+                      (s) => s.toLowerCase() === subj.name.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={`${subj.code}-${subj.name}`}
+                        type="button"
+                        onClick={() => togglePreferredSubject(subj.name)}
+                        className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[#1D4ED8] text-white'
+                            : 'border border-slate-300 bg-white text-slate-700 hover:border-[#1D4ED8]'
+                        }`}
+                      >
+                        {subj.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <input
+                  id="intake-custom-subject"
+                  type="text"
+                  value={customSubjectInput}
+                  onChange={(e) => setCustomSubjectInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomSubject();
+                    }
+                  }}
+                  placeholder="Type subject name (e.g. Machine Learning, Calculus)..."
+                  className="flex-1 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomSubject}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white transition-colors hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
+                >
+                  + Add
+                </button>
+              </div>
+
+              {preferredSubjects.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[11px] font-bold text-slate-600 mr-1">Selected:</span>
+                  {preferredSubjects.map((subj) => (
+                    <span
+                      key={subj}
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-[#1D4ED8]"
+                    >
+                      {subj}
+                      <button
+                        type="button"
+                        onClick={() => togglePreferredSubject(subj)}
+                        aria-label={`Remove ${subj}`}
+                        className="ml-0.5 rounded px-1 text-[#1D4ED8] hover:bg-blue-200/60 cursor-pointer"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Q4 & Q5: Department & Shift */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
                 <label
                   htmlFor="intake-dept"
                   className="block text-sm font-extrabold text-[#0F294A]"
                 >
-                  3. Department <span className="text-rose-600">*</span>
+                  4. Department <span className="text-rose-600">*</span>
                 </label>
                 <select
                   id="intake-dept"
@@ -483,7 +629,7 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
                   htmlFor="intake-shift"
                   className="block text-sm font-extrabold text-[#0F294A]"
                 >
-                  4. Teaching Shift <span className="text-rose-600">*</span>
+                  5. Teaching Shift <span className="text-rose-600">*</span>
                 </label>
                 <select
                   id="intake-shift"
@@ -498,11 +644,11 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
               </div>
             </div>
 
-            {/* Q5: Teacher Preferences */}
+            {/* Q6: Teacher Preferences */}
             <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-4">
               <div>
                 <p className="text-sm font-extrabold text-[#0F294A]">
-                  5. Teacher Preferences (Optional)
+                  6. Day &amp; Time Preferences (Optional)
                 </p>
                 <p className="mt-0.5 text-xs text-slate-500">
                   Select your preferred teaching days, preferred time slots, or add custom scheduling preferences
@@ -577,10 +723,10 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
               </div>
             </div>
 
-            {/* Q6: Unavailable Days */}
+            {/* Q7: Unavailable Days */}
             <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
               <p className="text-sm font-extrabold text-[#0F294A]">
-                6. Unavailable Days (Optional)
+                7. Unavailable Days (Optional)
               </p>
               <p className="mt-0.5 text-xs text-slate-500">
                 Tap any weekday if you are unavailable for classes on that day

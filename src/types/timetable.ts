@@ -49,6 +49,7 @@ export interface Teacher {
   preferredDays?: DayOfWeek[];
   preferredSlots?: number[];
   preferenceNotes?: string;
+  preferredSubjects?: string[];
 }
 
 export interface Room {

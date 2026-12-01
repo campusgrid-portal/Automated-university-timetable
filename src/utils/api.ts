@@ -792,6 +792,9 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       preferredDays: Array.isArray(t.preferredDays) ? t.preferredDays : [],
       preferredSlots: Array.isArray(t.preferredSlots) ? t.preferredSlots : [],
       preferenceNotes: t.preferenceNotes?.trim() || undefined,
+      preferredSubjects: Array.isArray(t.preferredSubjects)
+        ? Array.from(new Set(t.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+        : [],
     }))
     .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode));
 
@@ -3772,6 +3775,9 @@ export async function addTeacherApi(
       ? teacher.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
       : [],
     preferenceNotes: teacher.preferenceNotes?.trim() || undefined,
+    preferredSubjects: Array.isArray(teacher.preferredSubjects)
+      ? Array.from(new Set(teacher.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+      : [],
   };
 
   dbObj.teachers.push(newTeacher);
@@ -3868,6 +3874,7 @@ export async function bulkImportTeachersApi(
       unavailableSlots: [],
       preferredDays: [],
       preferredSlots: [],
+      preferredSubjects: [],
     });
   }
 
@@ -3951,6 +3958,9 @@ export async function updateTeacherApi(
       teacher.preferenceNotes !== undefined
         ? teacher.preferenceNotes.trim() || undefined
         : existing.preferenceNotes,
+    preferredSubjects: Array.isArray(teacher.preferredSubjects)
+      ? Array.from(new Set(teacher.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+      : existing.preferredSubjects ?? [],
   };
 
   dbObj.teachers[idx] = updated;
@@ -5274,6 +5284,7 @@ export async function submitPublicTeacherIntakeApi(payload: {
   preferredDays?: DayOfWeek[];
   preferredSlots?: number[];
   preferenceNotes?: string;
+  preferredSubjects?: string[];
 }): Promise<{ teacher: Teacher; version: number; state: AppState }> {
   const rawName = payload?.name?.trim();
   const rawQual = payload?.qualification?.trim();
@@ -5318,6 +5329,9 @@ export async function submitPublicTeacherIntakeApi(payload: {
       ? payload.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
       : [],
     preferenceNotes: payload.preferenceNotes?.trim() || undefined,
+    preferredSubjects: Array.isArray(payload.preferredSubjects)
+      ? Array.from(new Set(payload.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+      : [],
   };
 
   dbObj.teachers.push(newTeacher);

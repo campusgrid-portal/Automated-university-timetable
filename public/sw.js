@@ -1,10 +1,10 @@
-const CACHE_NAME = 'campusgrid-offline-v2';
+const CACHE_NAME = 'campusgrid-offline-v3';
 const CORE_ASSETS = ['./', './index.html', './manifest.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      await cache.addAll(CORE_ASSETS);
+      await cache.addAll(CORE_ASSETS).catch(() => undefined);
       try {
         const res = await fetch('./index.html', { cache: 'no-store' });
         if (res.ok) {
@@ -14,10 +14,20 @@ self.addEventListener('install', (event) => {
           let match;
           while ((match = regex.exec(html)) !== null) {
             const rawUrl = match[1];
-            if (!rawUrl || rawUrl.startsWith('http://') || rawUrl.startsWith('https://') || rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) {
+            if (
+              !rawUrl ||
+              rawUrl.startsWith('http://') ||
+              rawUrl.startsWith('https://') ||
+              rawUrl.startsWith('blob:') ||
+              rawUrl.startsWith('data:')
+            ) {
               continue;
             }
-            if (rawUrl.includes('@vite') || rawUrl.includes('@react-refresh')) {
+            if (
+              rawUrl.includes('@vite') ||
+              rawUrl.includes('@react-refresh') ||
+              rawUrl.includes('/src/')
+            ) {
               continue;
             }
             assetUrls.add(new URL(rawUrl, self.location.href).href);
@@ -39,13 +49,15 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME)
-          .map((key) => caches.delete(key))
+    caches.keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== CACHE_NAME)
+            .map((key) => caches.delete(key))
+        )
       )
-    ).then(() => self.clients.claim())
+      .then(() => self.clients.claim())
   );
 });
 
@@ -56,7 +68,52 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.includes('/api/')) return;
-  if (url.pathname.includes('/@vite') || url.pathname.includes('/@react-refresh')) return;
+  if (
+    url.pathname.includes('/@vite') ||
+    url.pathname.includes('/@react-refresh') ||
+    url.pathname.includes('/@fs/') ||
+    url.pathname.includes('/@id/') ||
+    url.pathname.includes('/node_modules/') ||
+    url.pathname.includes('/src/')
+  ) {
+    return;
+  }
+
+  const isHtmlOrManifest =
+    request.mode === 'navigate' ||
+    url.pathname.endsWith('/') ||
+    url.pathname.endsWith('/index.html') ||
+    url.pathname.endsWith('/manifest.json') ||
+    url.pathname.endsWith('/sw.js');
+
+  if (isHtmlOrManifest) {
+    event.respondWith(
+      fetch(request, { cache: 'no-store' })
+        .then((networkResponse) => {
+          if (
+            networkResponse &&
+            networkResponse.status === 200 &&
+            (networkResponse.type === 'basic' || networkResponse.type === 'default')
+          ) {
+            const responseClone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(request, responseClone).catch(() => undefined);
+            });
+          }
+          return networkResponse;
+        })
+        .catch(() =>
+          caches.match(request).then(
+            (cached) =>
+              cached ||
+              (request.mode === 'navigate'
+                ? caches.match('./index.html').then((f) => f || caches.match('./'))
+                : new Response('', { status: 504, statusText: 'Offline' }))
+          )
+        )
+    );
+    return;
+  }
 
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
@@ -78,12 +135,7 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         })
-        .catch(() => {
-          if (request.mode === 'navigate') {
-            return caches.match('./index.html').then((fallback) => fallback || caches.match('./'));
-          }
-          return new Response('', { status: 504, statusText: 'Offline' });
-        });
+        .catch(() => new Response('', { status: 504, statusText: 'Offline' }));
     })
   );
 });

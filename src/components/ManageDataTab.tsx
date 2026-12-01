@@ -443,6 +443,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [tUnavailableSlots, setTUnavailableSlots] = useState<number[]>([]);
   const [tPreferredDays, setTPreferredDays] = useState<DayOfWeek[]>([]);
   const [tPreferredSlots, setTPreferredSlots] = useState<number[]>([]);
+  const [tPreferredSubjects, setTPreferredSubjects] = useState<string[]>([]);
+  const [tCustomSubjectInput, setTCustomSubjectInput] = useState('');
+  const [tShowAllDeptSubjects, setTShowAllDeptSubjects] = useState(false);
   const [tPreferenceNotes, setTPreferenceNotes] = useState('');
 
   // Subject Form fields
@@ -853,6 +856,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setTUnavailableSlots([]);
     setTPreferredDays([]);
     setTPreferredSlots([]);
+    setTPreferredSubjects([]);
+    setTCustomSubjectInput('');
+    setTShowAllDeptSubjects(false);
     setTPreferenceNotes('');
     setTeacherModal({ open: true });
   };
@@ -870,6 +876,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setTUnavailableSlots([...(t.unavailableSlots ?? [])]);
     setTPreferredDays([...(t.preferredDays ?? [])]);
     setTPreferredSlots([...(t.preferredSlots ?? [])]);
+    setTPreferredSubjects([...(t.preferredSubjects ?? [])]);
+    setTCustomSubjectInput('');
+    setTShowAllDeptSubjects(false);
     setTPreferenceNotes(t.preferenceNotes || '');
     setTeacherModal({ open: true, editing: t });
   };
@@ -1119,6 +1128,10 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     const validShiftSlots = TIME_SLOTS.filter(
       (slot) => tShift === 'Both' || slot.shift === tShift
     ).map((slot) => slot.index);
+    const pendingCustomSubject = tCustomSubjectInput.trim();
+    const finalPreferredSubjects = pendingCustomSubject
+      ? Array.from(new Set([...tPreferredSubjects, pendingCustomSubject]))
+      : tPreferredSubjects;
     const payload: Omit<Teacher, 'id'> = {
       name: tName.trim(),
       email: tEmail.trim() || undefined,
@@ -1134,6 +1147,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       preferredSlots: tPreferredSlots.filter(
         (idx) => validShiftSlots.includes(idx) && !tUnavailableSlots.includes(idx)
       ),
+      preferredSubjects: finalPreferredSubjects,
       preferenceNotes: tPreferenceNotes.trim() || undefined,
     };
 
@@ -2823,6 +2837,11 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                               {teacher.email && <span className="font-mono text-[11px]">{teacher.email}</span>}
                             </div>
                           )}
+                          {teacher.preferredSubjects && teacher.preferredSubjects.length > 0 && (
+                            <div className="mt-1 text-[11px] font-semibold text-[#1D4ED8]">
+                              Subjects: {teacher.preferredSubjects.join(', ')}
+                            </div>
+                          )}
                         </td>
                         <td className="px-5 py-3 font-medium text-slate-700">
                           {deptMap.get(teacher.departmentId)?.name}
@@ -3328,6 +3347,146 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   placeholder="e.g. PhD Computer Science, MPhil Linguistics, MS Physics"
                   className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:outline-none"
                 />
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#0F294A]">
+                      Preferred Subjects to Teach
+                    </label>
+                    <p className="text-[11px] text-slate-600">
+                      Select which subjects the teacher wants to teach or add a subject name below.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTShowAllDeptSubjects((prev) => !prev)}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-[#0F294A] hover:border-[#1D4ED8] cursor-pointer"
+                  >
+                    {tShowAllDeptSubjects ? 'Dept Only' : 'All Depts'}
+                  </button>
+                </div>
+
+                {(() => {
+                  const seen = new Set<string>();
+                  const deptSubjs: string[] = [];
+                  for (const s of subjects) {
+                    if (!tShowAllDeptSubjects && s.departmentId !== tDept && s.parentDepartmentId !== tDept) {
+                      continue;
+                    }
+                    const clean = s.name.trim();
+                    const key = clean.toLowerCase();
+                    if (!clean || seen.has(key)) continue;
+                    seen.add(key);
+                    deptSubjs.push(clean);
+                  }
+                  deptSubjs.sort((a, b) => a.localeCompare(b));
+                  if (deptSubjs.length === 0) return null;
+                  return (
+                    <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto rounded-lg border border-slate-200 bg-white p-2">
+                      {deptSubjs.map((subjName) => {
+                        const selected = tPreferredSubjects.some(
+                          (item) => item.toLowerCase() === subjName.toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={subjName}
+                            type="button"
+                            onClick={() => {
+                              if (selected) {
+                                setTPreferredSubjects(
+                                  tPreferredSubjects.filter(
+                                    (item) => item.toLowerCase() !== subjName.toLowerCase()
+                                  )
+                                );
+                              } else {
+                                setTPreferredSubjects([...tPreferredSubjects, subjName]);
+                              }
+                            }}
+                            className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-[#1D4ED8] text-white'
+                                : 'border border-slate-300 bg-slate-50 text-[#0F294A] hover:border-[#1D4ED8]'
+                            }`}
+                          >
+                            {subjName}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={tCustomSubjectInput}
+                    onChange={(e) => setTCustomSubjectInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const clean = tCustomSubjectInput.trim();
+                        if (!clean) return;
+                        if (
+                          !tPreferredSubjects.some(
+                            (item) => item.toLowerCase() === clean.toLowerCase()
+                          )
+                        ) {
+                          setTPreferredSubjects([...tPreferredSubjects, clean]);
+                        }
+                        setTCustomSubjectInput('');
+                      }
+                    }}
+                    placeholder="Add subject name (e.g. Data Structures, Artificial Intelligence)"
+                    className="flex-1 min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = tCustomSubjectInput.trim();
+                      if (!clean) return;
+                      if (
+                        !tPreferredSubjects.some(
+                          (item) => item.toLowerCase() === clean.toLowerCase()
+                        )
+                      ) {
+                        setTPreferredSubjects([...tPreferredSubjects, clean]);
+                      }
+                      setTCustomSubjectInput('');
+                    }}
+                    className="rounded-xl bg-[#0F294A] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
+                  >
+                    + Add
+                  </button>
+                </div>
+
+                {tPreferredSubjects.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {tPreferredSubjects.map((subjName) => (
+                      <span
+                        key={subjName}
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-[#1D4ED8]"
+                      >
+                        {subjName}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTPreferredSubjects(
+                              tPreferredSubjects.filter(
+                                (item) => item.toLowerCase() !== subjName.toLowerCase()
+                              )
+                            )
+                          }
+                          aria-label={`Remove ${subjName}`}
+                          className="rounded px-0.5 hover:bg-blue-200/60 cursor-pointer"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">

@@ -1854,6 +1854,9 @@ async function startServer() {
             ? body.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
             : [],
           preferenceNotes: body.preferenceNotes?.trim() || undefined,
+          preferredSubjects: Array.isArray(body.preferredSubjects)
+            ? Array.from(new Set(body.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+            : [],
         };
 
         const result = await createTeacherInDb(newTeacher);
@@ -1967,6 +1970,7 @@ async function startServer() {
             unavailableSlots: [],
             preferredDays: [],
             preferredSlots: [],
+            preferredSubjects: [],
           });
         }
 
@@ -2008,6 +2012,7 @@ async function startServer() {
         preferredDays?: DayOfWeek[];
         preferredSlots?: number[];
         preferenceNotes?: string;
+        preferredSubjects?: string[];
       };
 
       const rawName = body?.name?.trim();
@@ -2055,6 +2060,9 @@ async function startServer() {
           ? body.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
           : [],
         preferenceNotes: body.preferenceNotes?.trim() || undefined,
+        preferredSubjects: Array.isArray(body.preferredSubjects)
+          ? Array.from(new Set(body.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+          : [],
       };
 
       const result = await createTeacherInDb(newTeacher);
@@ -2143,6 +2151,9 @@ async function startServer() {
             body.preferenceNotes !== undefined
               ? body.preferenceNotes.trim() || undefined
               : existing.preferenceNotes,
+          preferredSubjects: Array.isArray(body.preferredSubjects)
+            ? Array.from(new Set(body.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+            : existing.preferredSubjects ?? [],
         };
 
         const full = await updateTeacherInDb(id, updated);
