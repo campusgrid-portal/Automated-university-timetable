@@ -29,6 +29,7 @@ export const DEFAULT_SHIFT_CONFIG: ShiftConfig = {
   eveningEnd: '16:30',
   lectureDurationMinutes: 50,
   breakMinutes: 0,
+  maxSectionCapacity: 40,
 };
 
 function parseHmToMinutes(hm: string, fallbackMinutes: number): number {
@@ -165,6 +166,7 @@ export interface Teacher {
   shift: TeacherShift;
   maxLecturesPerDay: number;
   maxLecturesPerWeek?: number;
+  maxCreditHoursPerSemester?: number;
   unavailableDays?: DayOfWeek[];
   unavailableSlots?: number[];
   preferredDays?: DayOfWeek[];
@@ -256,6 +258,10 @@ export interface Subject {
   preferredLabType?: 'Lab' | 'Computer Lab' | 'Physics Lab';
   requiredEquipment?: string;
   lecturesPerWeek: number;
+  hecCreditFormat?: string;
+  theoryCredits?: number;
+  labCredits?: number;
+  creditHours?: number;
   teacherId: string;
 }
 
@@ -387,7 +393,9 @@ export interface FeeVoucher {
 export interface AdmissionApplication {
   id: string;
   applicationCode: string;
+  trackingId?: string;
   fullName: string;
+  fatherName?: string;
   email: string;
   phone: string;
   cnicOrId: string;
@@ -397,6 +405,7 @@ export interface AdmissionApplication {
   marksObtained: number;
   totalMarks: number;
   percentage: number;
+  meritScore?: number;
   minRequiredPercentage: number;
   documentsSubmitted: AdmissionDocumentStatus;
   documentsVerified: boolean;
@@ -415,7 +424,9 @@ export interface AdmissionApplication {
 export interface StudentAccount {
   id: string;
   rollNumber: string;
+  trackingId?: string;
   name: string;
+  fatherName?: string;
   email: string;
   departmentId: string;
   campusId?: string | null;
@@ -431,6 +442,8 @@ export interface StudentAccount {
   feePaidAt?: string | null;
   challanNumber: string;
   onboardedAt?: string | null;
+  academicTag?: CourseRegistrationTag;
+  retakeSubjectIds?: string[];
   status: 'Active' | 'Inactive';
   createdAt: string;
 }
@@ -520,11 +533,13 @@ export interface SemesterPackageSummary {
   startDate: string;
   endDate: string;
   subjectsCount: number;
+  totalCreditHours?: number;
   timetableSessions: number;
   examCount: number;
   assignedRollNumber: string;
   sectionName: string;
   shift: ShiftType;
+  syllabusSummary?: string;
 }
 
 export interface ExamNotification {
@@ -654,6 +669,7 @@ export interface AppState {
   maxSectionCapacity?: number;
   admissionsOpen?: boolean;
   admissionPortalUrl?: string;
+  meritListUrl?: string;
   semesterStartDate?: string;
   semesterEndDate?: string;
   campuses?: Campus[];

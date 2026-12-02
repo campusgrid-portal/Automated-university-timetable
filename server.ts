@@ -83,9 +83,11 @@ import {
   updateRoomInDb,
   updateSectionInDb,
   updateShiftSettingsInDb,
+  updateStudentAcademicTagInDb,
   updateStudentFeeStatusInDb,
   updateSubjectInDb,
   updateTeacherInDb,
+  updateTeacherSelfProfileInDb,
   updateUniversitySettingsInDb,
   upsertAbsentRecordInDb,
 } from './src/db/repository.ts';
@@ -1176,10 +1178,27 @@ async function startServer() {
         maxSectionCapacity?: number;
         admissionsOpen?: boolean;
         admissionPortalUrl?: string;
+        meritListUrl?: string;
         semesterStartDate?: string;
         semesterEndDate?: string;
         saasPlan?: SaasPlanConfig;
       };
+      const validateOptionalHttpUrl = (raw?: string): string | undefined => {
+        if (raw === undefined) return undefined;
+        const t = raw.trim();
+        if (!t) return '';
+        try {
+          const u = new URL(t);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+            throw new Error('Only http/https allowed.');
+          }
+          return t;
+        } catch {
+          throw new Error('External portal/merit URL must start with http:// or https://');
+        }
+      };
+      const safeAdmPortalUrl = validateOptionalHttpUrl(body?.admissionPortalUrl);
+      const safeMeritListUrl = validateOptionalHttpUrl(body?.meritListUrl);
       const universityName = body?.universityName?.trim() || '';
       const rawShort = (body?.universityShortName ?? '').trim();
       const derivedShort = universityName
@@ -1253,7 +1272,8 @@ async function startServer() {
         semestersCount,
         maxSectionCapacity: body?.maxSectionCapacity,
         admissionsOpen: body?.admissionsOpen,
-        admissionPortalUrl: body?.admissionPortalUrl,
+        admissionPortalUrl: safeAdmPortalUrl,
+        meritListUrl: safeMeritListUrl,
         semesterStartDate: body?.semesterStartDate,
         semesterEndDate: body?.semesterEndDate,
         saasPlan: body?.saasPlan,
@@ -1908,6 +1928,10 @@ async function startServer() {
             2,
             Math.min(30, Number(body.maxLecturesPerWeek) || (shift === 'Both' ? 16 : 12))
           ),
+          maxCreditHoursPerSemester:
+            body.maxCreditHoursPerSemester !== undefined
+              ? Math.max(3, Math.min(24, Number(body.maxCreditHoursPerSemester)))
+              : undefined,
           unavailableDays: Array.isArray(body.unavailableDays) ? body.unavailableDays : [],
           unavailableSlots: Array.isArray(body.unavailableSlots)
             ? body.unavailableSlots.map(Number).filter((n) => !Number.isNaN(n))
@@ -2198,6 +2222,10 @@ async function startServer() {
             body.maxLecturesPerWeek !== undefined
               ? Math.max(2, Math.min(30, Number(body.maxLecturesPerWeek) || 12))
               : existing.maxLecturesPerWeek ?? (existing.shift === 'Both' ? 16 : 12),
+          maxCreditHoursPerSemester:
+            body.maxCreditHoursPerSemester !== undefined
+              ? Math.max(3, Math.min(24, Number(body.maxCreditHoursPerSemester)))
+              : existing.maxCreditHoursPerSemester,
           unavailableDays: Array.isArray(body.unavailableDays)
             ? body.unavailableDays
             : existing.unavailableDays ?? [],
@@ -2235,6 +2263,37 @@ async function startServer() {
       }
     }
   );
+
+  // Teacher Self-Service Profile (Max Credit Hours & Unavailability Days/Slots)
+  app.put('/api/teachers/:id/self-profile', async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') {
+        res.status(400).json({ error: 'Invalid teacher identifier.' });
+        return;
+      }
+      const body = req.body as {
+        maxCreditHoursPerSemester?: number;
+        unavailableDays?: DayOfWeek[];
+        unavailableSlots?: number[];
+        preferenceNotes?: string;
+      };
+      const result = await updateTeacherSelfProfileInDb(id, {
+        maxCreditHoursPerSemester: body?.maxCreditHoursPerSemester,
+        unavailableDays: body?.unavailableDays,
+        unavailableSlots: body?.unavailableSlots,
+        preferenceNotes: body?.preferenceNotes,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not update faculty workload and unavailability settings.');
+    }
+  });
 
   app.delete(
     '/api/teachers/:id',
@@ -2364,7 +2423,7 @@ async function startServer() {
               250,
               Number(body.enrolledStudents) ||
                 resolvedSection?.enrolledStudents ||
-                (isLab ? 32 : 48)
+                (isLab ? 32 : 40)
             )
           ),
           shift: resolvedClass?.shift || normalizeSubjectShift(body.shift),
@@ -2373,6 +2432,10 @@ async function startServer() {
           labHoursPerWeek,
           preferredLabType: isLab ? body.preferredLabType || 'Computer Lab' : undefined,
           requiredEquipment: isLab ? body.requiredEquipment?.trim() || undefined : undefined,
+          hecCreditFormat: body.hecCreditFormat,
+          theoryCredits: body.theoryCredits,
+          labCredits: body.labCredits,
+          creditHours: body.creditHours,
           lecturesPerWeek: totalLectures,
           teacherId: normalizedTeacherId,
         };
@@ -2508,7 +2571,7 @@ async function startServer() {
             section: (row.section?.trim() || 'A').toUpperCase(),
             enrolledStudents: Math.max(
               5,
-              Math.min(250, Number(row.enrolledStudents) || (isLab ? 32 : 45))
+              Math.min(250, Number(row.enrolledStudents) || (isLab ? 32 : 40))
             ),
             shift: normalizeSubjectShift(row.shift),
             subjectCategory: normalizeSubjectCategory(row.subjectCategory ?? row.category),
@@ -2519,6 +2582,10 @@ async function startServer() {
                 ? 'Physics Lab'
                 : 'Computer Lab'
               : undefined,
+            hecCreditFormat: (row as { hecCreditFormat?: string }).hecCreditFormat,
+            theoryCredits: (row as { theoryCredits?: number }).theoryCredits,
+            labCredits: (row as { labCredits?: number }).labCredits,
+            creditHours: (row as { creditHours?: number }).creditHours,
             lecturesPerWeek,
             teacherId: matchedTeacher?.id || '',
           });
@@ -2643,8 +2710,8 @@ async function startServer() {
           section: resolvedSection?.name || body.section?.trim() || existing.section || 'A',
           enrolledStudents:
             body.enrolledStudents !== undefined
-              ? Math.max(5, Math.min(250, Number(body.enrolledStudents) || 45))
-              : existing.enrolledStudents ?? (nextIsLab ? 32 : 48),
+              ? Math.max(5, Math.min(250, Number(body.enrolledStudents) || 40))
+              : existing.enrolledStudents ?? (nextIsLab ? 32 : 40),
           shift: resolvedClass?.shift || (body.shift ? normalizeSubjectShift(body.shift) : existing.shift),
           subjectCategory:
             body.subjectCategory !== undefined
@@ -2666,6 +2733,10 @@ async function startServer() {
               : body.requiredEquipment !== undefined
               ? body.requiredEquipment.trim() || undefined
               : existing.requiredEquipment,
+          hecCreditFormat: body.hecCreditFormat ?? existing.hecCreditFormat,
+          theoryCredits: body.theoryCredits ?? existing.theoryCredits,
+          labCredits: body.labCredits ?? existing.labCredits,
+          creditHours: body.creditHours ?? existing.creditHours,
           lecturesPerWeek: nextLectures,
           teacherId: nextTeacherId,
         };
@@ -3881,11 +3952,27 @@ async function startServer() {
     }
   });
 
-  // Admission Portal Open/Close, Portal URL Fetch & Paid Onboarding
+  // Admission Portal Open/Close, Portal & Merit URLs Fetch & Paid Onboarding
   app.put('/api/admissions/portal-settings', requireAdmin, async (req: AuthRequest, res) => {
     try {
       const admin = req.adminContext!;
-      const body = req.body as { admissionsOpen?: boolean; admissionPortalUrl?: string };
+      const body = req.body as {
+        admissionsOpen?: boolean;
+        admissionPortalUrl?: string;
+        meritListUrl?: string;
+      };
+      const validateUrl = (raw?: string): string | undefined => {
+        if (raw === undefined) return undefined;
+        const t = raw.trim();
+        if (!t) return '';
+        const u = new URL(t);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+          throw new Error('Only http:// or https:// URLs are allowed.');
+        }
+        return t;
+      };
+      const safeAdm = validateUrl(body.admissionPortalUrl);
+      const safeMerit = validateUrl(body.meritListUrl);
       const current = await loadFullState();
       const s = current.state;
       const full = await updateUniversitySettingsInDb({
@@ -3898,13 +3985,14 @@ async function startServer() {
         academicTerm: s.academicTerm || 'Fall 2026',
         semestersCount: s.semestersCount || 8,
         admissionsOpen: body.admissionsOpen,
-        admissionPortalUrl: body.admissionPortalUrl,
+        admissionPortalUrl: safeAdm,
+        meritListUrl: safeMerit,
       });
       await logAdminAction(
         admin,
         'UPDATE_ADMISSION_PORTAL',
         'admissions',
-        `Admissions ${full.state.admissionsOpen ? 'OPENED' : 'CLOSED'} · Portal URL: ${full.state.admissionPortalUrl || 'Internal'}.`
+        `Admissions ${full.state.admissionsOpen ? 'OPENED' : 'CLOSED'} · Portal URL: ${full.state.admissionPortalUrl || 'Internal'} · Merit URL: ${full.state.meritListUrl || 'None'}.`
       );
       broadcastState(full.version, full.state);
       res.json(full);
@@ -3916,7 +4004,12 @@ async function startServer() {
   app.post('/api/admissions/fetch-url', requireAdmin, async (req: AuthRequest, res) => {
     try {
       const admin = req.adminContext!;
-      const body = req.body as { url?: string; rawPayload?: string; defaultDepartmentId?: string };
+      const body = req.body as {
+        url?: string;
+        urlKind?: 'admission' | 'merit';
+        rawPayload?: string;
+        defaultDepartmentId?: string;
+      };
       let rawTextOrJson: unknown = body.rawPayload?.trim() || '';
       const rawUrl = body.url?.trim() || '';
       if (!rawTextOrJson && rawUrl) {
@@ -3924,7 +4017,7 @@ async function startServer() {
         try {
           parsedUrl = new URL(rawUrl);
         } catch {
-          res.status(400).json({ error: 'Invalid Admission Portal URL.' });
+          res.status(400).json({ error: 'Invalid Admission / Merit List URL.' });
           return;
         }
         const host = parsedUrl.hostname.toLowerCase();
@@ -3939,13 +4032,13 @@ async function startServer() {
           /^172\.(1[6-9]|2\d|3[01])\./.test(host);
         if ((parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') || isPrivateOrLoopback) {
           res.status(400).json({
-            error: 'Admission Portal URL must use a public http/https host (local/private addresses are blocked).',
+            error: 'External Portal URL must use a public http/https host (local/private addresses are blocked).',
           });
           return;
         }
         const resp = await fetch(parsedUrl.toString());
         if (!resp.ok) {
-          res.status(400).json({ error: `Admission URL responded with HTTP ${resp.status}.` });
+          res.status(400).json({ error: `External URL responded with HTTP ${resp.status}.` });
           return;
         }
         rawTextOrJson = await resp.text();
@@ -3953,6 +4046,7 @@ async function startServer() {
       const result = await importAdmissionsPayloadInDb({
         rawTextOrJson,
         url: rawUrl || undefined,
+        urlKind: body.urlKind,
         defaultDepartmentId: body.defaultDepartmentId,
       });
       if (!result.ok) {
@@ -4025,6 +4119,47 @@ async function startServer() {
       res.json(result);
     } catch (err) {
       handleRouteError(res, err, 'Could not save course registration.');
+    }
+  });
+
+  // Admin-Only Student Academic Tagging (Regular / Repeater / Improver + Retake Subjects)
+  app.put('/api/students/:id/academic-tag', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const existing = (await listStudentsFeesInDb()).find((s) => s.id === req.params.id);
+      if (!existing) {
+        res.status(404).json({ error: 'Student account not found.' });
+        return;
+      }
+      if (!canAccessDepartment(admin, existing.departmentId)) {
+        res.status(403).json({ error: 'Unauthorized department for updating student academic tag.' });
+        return;
+      }
+      const body = req.body as {
+        academicTag?: CourseRegistrationTag;
+        retakeSubjectIds?: string[];
+      };
+      const result = await updateStudentAcademicTagInDb({
+        studentId: existing.id,
+        academicTag: body?.academicTag || 'Regular',
+        retakeSubjectIds: Array.isArray(body?.retakeSubjectIds) ? body.retakeSubjectIds : [],
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(
+        admin,
+        'UPDATE_STUDENT_ACADEMIC_TAG',
+        'students',
+        `Tagged ${result.student.rollNumber} as ${result.student.academicTag}.`,
+        result.student.id,
+        result.student.departmentId
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not update student academic tag.');
     }
   });
 
@@ -4150,6 +4285,14 @@ async function startServer() {
         | { action: 'cancel_class'; entryId: string; reason?: string }
         | { action: 'change_room'; entryId: string; newRoomId: string; reason?: string }
         | { action: 'assign_substitute'; entryId: string; substituteTeacherId: string; reason?: string }
+        | {
+            action: 'reschedule_class';
+            entryId: string;
+            newDay: DayOfWeek;
+            newSlotIndex: number;
+            newRoomId?: string;
+            reason?: string;
+          }
         | {
             action: 'extra_class';
             departmentId: string;

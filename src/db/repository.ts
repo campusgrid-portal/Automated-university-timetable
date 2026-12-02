@@ -56,6 +56,7 @@ import {
   DEFAULT_STUDENT_PASSWORD_HINT,
   buildStudentPortalSnapshot,
   generateClashFreeExamDatesheetAndSeating,
+  getSubjectCreditBreakdown,
   normalizeShiftConfig,
   onboardPaidStudentFromApplication,
   parseAdmissionsFromPayload,
@@ -66,6 +67,7 @@ import {
 import {
   findAlternativeSlotsForEntry,
   generateTimetable,
+  isSubjectAssignedToDepartment,
   isTeacherAvailableAt,
   verifyTimetable,
 } from '../utils/scheduler.ts';
@@ -188,6 +190,7 @@ interface StoredUniversitySettings {
   maxSectionCapacity?: number;
   admissionsOpen?: boolean;
   admissionPortalUrl?: string;
+  meritListUrl?: string;
   semesterStartDate?: string;
   semesterEndDate?: string;
   saasPlan?: SaasPlanConfig;
@@ -808,6 +811,7 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       shift: normalizeTeacherShift(t.shift),
       maxLecturesPerDay: t.maxLecturesPerDay,
       maxLecturesPerWeek: t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12),
+      maxCreditHoursPerSemester: t.maxCreditHoursPerSemester,
       unavailableDays: Array.isArray(t.unavailableDays) ? t.unavailableDays : [],
       unavailableSlots: Array.isArray(t.unavailableSlots) ? t.unavailableSlots : [],
       preferredDays: Array.isArray(t.preferredDays) ? t.preferredDays : [],
@@ -854,6 +858,10 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
           ? ('Computer Lab' as const)
           : undefined,
       requiredEquipment: s.requiredEquipment || undefined,
+      hecCreditFormat: s.hecCreditFormat,
+      theoryCredits: s.theoryCredits,
+      labCredits: s.labCredits,
+      creditHours: s.creditHours,
       lecturesPerWeek: s.lecturesPerWeek,
       teacherId: s.teacherId || '',
     }))
@@ -904,9 +912,10 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
       shiftConfig,
       dynamicTimeSlots,
-      maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? shiftConfig.maxSectionCapacity ?? 50,
+      maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? shiftConfig.maxSectionCapacity ?? 40,
       admissionsOpen: dbObj.settings.admissionsOpen !== false,
       admissionPortalUrl: dbObj.settings.admissionPortalUrl || '',
+      meritListUrl: dbObj.settings.meritListUrl || '',
       semesterStartDate: dbObj.settings.semesterStartDate || '2026-09-07',
       semesterEndDate: dbObj.settings.semesterEndDate || '2027-01-15',
       campuses: [...(dbObj.campuses || [])],
@@ -1593,6 +1602,7 @@ export async function updateUniversitySettingsInDb(payload: {
   maxSectionCapacity?: number;
   admissionsOpen?: boolean;
   admissionPortalUrl?: string;
+  meritListUrl?: string;
   semesterStartDate?: string;
   semesterEndDate?: string;
   saasPlan?: SaasPlanConfig;
@@ -1610,8 +1620,8 @@ export async function updateUniversitySettingsInDb(payload: {
     semestersCount: payload.semestersCount,
     maxSectionCapacity:
       payload.maxSectionCapacity !== undefined
-        ? Math.max(15, Math.min(150, Math.round(Number(payload.maxSectionCapacity) || 50)))
-        : dbObj.settings.maxSectionCapacity ?? 50,
+        ? Math.max(15, Math.min(150, Math.round(Number(payload.maxSectionCapacity) || 40)))
+        : dbObj.settings.maxSectionCapacity ?? 40,
     admissionsOpen:
       payload.admissionsOpen !== undefined
         ? Boolean(payload.admissionsOpen)
@@ -1620,6 +1630,10 @@ export async function updateUniversitySettingsInDb(payload: {
       payload.admissionPortalUrl !== undefined
         ? payload.admissionPortalUrl.trim()
         : dbObj.settings.admissionPortalUrl || '',
+    meritListUrl:
+      payload.meritListUrl !== undefined
+        ? payload.meritListUrl.trim()
+        : dbObj.settings.meritListUrl || '',
     semesterStartDate:
       payload.semesterStartDate?.trim() || dbObj.settings.semesterStartDate || '2026-09-07',
     semesterEndDate:
@@ -2219,6 +2233,7 @@ export async function updateTeacherInDb(id: string, updated: Teacher) {
       shift: updated.shift,
       maxLecturesPerDay: updated.maxLecturesPerDay,
       maxLecturesPerWeek: updated.maxLecturesPerWeek ?? 12,
+      maxCreditHoursPerSemester: updated.maxCreditHoursPerSemester,
       unavailableDays: updated.unavailableDays ?? [],
       unavailableSlots: updated.unavailableSlots ?? [],
       preferredDays: updated.preferredDays ?? [],
@@ -2232,6 +2247,77 @@ export async function updateTeacherInDb(id: string, updated: Teacher) {
     await persistDatabase(dbObj);
   }
   return buildPublicAppState(dbObj);
+}
+
+export async function updateTeacherSelfProfileInDb(
+  id: string,
+  payload: {
+    maxCreditHoursPerSemester?: number;
+    unavailableDays?: DayOfWeek[];
+    unavailableSlots?: number[];
+    preferenceNotes?: string;
+  }
+): Promise<
+  | { ok: true; teacher: Teacher; version: number; state: AppState }
+  | { ok: false; status: number; error: string }
+> {
+  const dbObj = await getDb();
+  const idx = dbObj.teachers.findIndex((t) => t.id === id);
+  if (idx === -1) {
+    return { ok: false, status: 404, error: 'Teacher profile not found.' };
+  }
+  const validDays = new Set<DayOfWeek>(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']);
+  const nextDays = Array.isArray(payload.unavailableDays)
+    ? Array.from(new Set(payload.unavailableDays.filter((d): d is DayOfWeek => validDays.has(d))))
+    : dbObj.teachers[idx].unavailableDays ?? [];
+  const nextSlots = Array.isArray(payload.unavailableSlots)
+    ? Array.from(
+        new Set(
+          payload.unavailableSlots
+            .map(Number)
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 20)
+        )
+      )
+    : dbObj.teachers[idx].unavailableSlots ?? [];
+  const nextMaxCreditHours =
+    payload.maxCreditHoursPerSemester !== undefined
+      ? Math.max(3, Math.min(24, Math.round(Number(payload.maxCreditHoursPerSemester) || 12)))
+      : dbObj.teachers[idx].maxCreditHoursPerSemester ?? 12;
+
+  const updated: Teacher = {
+    ...dbObj.teachers[idx],
+    maxCreditHoursPerSemester: nextMaxCreditHours,
+    maxLecturesPerWeek: Math.min(
+      dbObj.teachers[idx].maxLecturesPerWeek ?? 16,
+      nextMaxCreditHours
+    ),
+    unavailableDays: nextDays,
+    unavailableSlots: nextSlots,
+    preferenceNotes:
+      payload.preferenceNotes !== undefined
+        ? payload.preferenceNotes.trim() || undefined
+        : dbObj.teachers[idx].preferenceNotes,
+  };
+  dbObj.teachers[idx] = updated;
+
+  const hasAssignedSubs = dbObj.subjects.some((s) => s.teacherId === updated.id);
+  if (hasAssignedSubs && dbObj.rooms.length > 0) {
+    const publicState = buildPublicAppState(dbObj);
+    const { timetable } = generateTimetable({
+      departments: publicState.state.departments,
+      semestersCount: publicState.state.semestersCount,
+      teachers: publicState.state.teachers,
+      rooms: publicState.state.rooms,
+      subjects: publicState.state.subjects,
+      timeSlots: publicState.state.dynamicTimeSlots,
+      seed: Date.now() % 1000000,
+    });
+    dbObj.timetable = timetable;
+  }
+
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true, teacher: updated, ...buildPublicAppState(dbObj) };
 }
 
 export async function deleteTeacherInDb(id: string) {
@@ -2253,6 +2339,7 @@ export async function createSubjectInDb(newSubject: Subject) {
     classId: newSubject.classId,
     sectionId: newSubject.sectionId,
   });
+  const creditInfo = getSubjectCreditBreakdown(newSubject);
 
   dbObj.subjects.push({
     ...newSubject,
@@ -2260,12 +2347,16 @@ export async function createSubjectInDb(newSubject: Subject) {
     sectionId: link.sectionId,
     semester: link.semester,
     section: link.section,
-    enrolledStudents: newSubject.enrolledStudents ?? 45,
+    enrolledStudents: newSubject.enrolledStudents ?? 40,
     shift: link.shift,
     subjectCategory: newSubject.subjectCategory || 'Core',
     labHoursPerWeek: newSubject.isLab ? newSubject.labHoursPerWeek : undefined,
     preferredLabType: newSubject.preferredLabType || undefined,
     requiredEquipment: newSubject.requiredEquipment || undefined,
+    hecCreditFormat: creditInfo.hecCreditFormat,
+    theoryCredits: creditInfo.theoryCredits,
+    labCredits: creditInfo.labCredits,
+    creditHours: creditInfo.creditHours,
     teacherId: newSubject.teacherId || '',
   });
   autoGenerateTimetableInDbObjIfNeeded(dbObj, true);
@@ -2286,6 +2377,7 @@ export async function bulkCreateSubjectsInDb(list: Subject[]) {
       classId: s.classId,
       sectionId: s.sectionId,
     });
+    const creditInfo = getSubjectCreditBreakdown(s);
     dbObj.subjects.push({
       ...s,
       classId: link.classId,
@@ -2293,11 +2385,15 @@ export async function bulkCreateSubjectsInDb(list: Subject[]) {
       semester: link.semester,
       shift: link.shift,
       section: link.section,
-      enrolledStudents: s.enrolledStudents ?? 45,
+      enrolledStudents: s.enrolledStudents ?? 40,
       subjectCategory: s.subjectCategory || 'Core',
       labHoursPerWeek: s.isLab ? s.labHoursPerWeek : undefined,
       preferredLabType: s.preferredLabType || undefined,
       requiredEquipment: s.requiredEquipment || undefined,
+      hecCreditFormat: creditInfo.hecCreditFormat,
+      theoryCredits: creditInfo.theoryCredits,
+      labCredits: creditInfo.labCredits,
+      creditHours: creditInfo.creditHours,
       teacherId: s.teacherId || '',
     });
   }
@@ -2318,6 +2414,7 @@ export async function updateSubjectInDb(id: string, updated: Subject) {
     classId: updated.classId,
     sectionId: updated.sectionId,
   });
+  const creditInfo = getSubjectCreditBreakdown(updated);
 
   const idx = dbObj.subjects.findIndex((s) => s.id === id);
   if (idx !== -1) {
@@ -2330,13 +2427,17 @@ export async function updateSubjectInDb(id: string, updated: Subject) {
       sectionId: link.sectionId,
       semester: link.semester,
       section: link.section,
-      enrolledStudents: updated.enrolledStudents ?? 45,
+      enrolledStudents: updated.enrolledStudents ?? 40,
       shift: link.shift,
       subjectCategory: updated.subjectCategory || 'Core',
       isLab: updated.isLab,
       labHoursPerWeek: updated.isLab ? updated.labHoursPerWeek : undefined,
       preferredLabType: updated.preferredLabType || undefined,
       requiredEquipment: updated.requiredEquipment || undefined,
+      hecCreditFormat: creditInfo.hecCreditFormat,
+      theoryCredits: creditInfo.theoryCredits,
+      labCredits: creditInfo.labCredits,
+      creditHours: creditInfo.creditHours,
       lecturesPerWeek: updated.lecturesPerWeek,
       teacherId: updated.teacherId || '',
     };
@@ -3190,10 +3291,10 @@ export async function updateShiftSettingsInDb(
   });
   dbObj.settings.shiftConfig = shiftConfig;
   if (input.maxSectionCapacity !== undefined) {
-    dbObj.settings.maxSectionCapacity = shiftConfig.maxSectionCapacity ?? 50;
+    dbObj.settings.maxSectionCapacity = shiftConfig.maxSectionCapacity ?? 40;
     dbObj.sections = dbObj.sections.map((sec) => ({
       ...sec,
-      maxCapacity: shiftConfig.maxSectionCapacity ?? sec.maxCapacity ?? 50,
+      maxCapacity: shiftConfig.maxSectionCapacity ?? sec.maxCapacity ?? 40,
     }));
   }
 
@@ -3325,7 +3426,7 @@ export async function runMeritSelectionInDb(options?: {
     existingStudents: existingPublicStudents,
     minRequiredPercentage: options?.minRequiredPercentage,
     defaultFeeAmount: options?.defaultFeeAmount,
-    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 50,
+    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 40,
   });
 
   const defaultPassHash = hashPasswordScrypt(DEFAULT_STUDENT_PASSWORD_HINT);
@@ -3987,6 +4088,7 @@ export async function deleteCampusInDb(campusId: string) {
 export async function importAdmissionsPayloadInDb(payload: {
   rawTextOrJson: string | unknown;
   url?: string;
+  urlKind?: 'admission' | 'merit';
   defaultDepartmentId?: string;
 }) {
   const dbObj = await getDb();
@@ -3999,10 +4101,13 @@ export async function importAdmissionsPayloadInDb(payload: {
   const existingCount = dbObj.admissions?.length || 0;
   const created: AdmissionApplication[] = parsedList.map((item, idx) => {
     const pct = item.totalMarks > 0 ? Math.round((item.marksObtained / item.totalMarks) * 10000) / 100 : 0;
+    const tracking = item.trackingId?.trim() || `TRK-2026-${String(existingCount + idx + 101).padStart(4, '0')}`;
     return {
       id: `adm-url-${Date.now()}-${idx}-${crypto.randomBytes(2).toString('hex')}`,
-      applicationCode: `ADM-2026-${String(existingCount + idx + 101).padStart(4, '0')}`,
+      applicationCode: tracking,
+      trackingId: tracking,
       fullName: item.fullName,
+      fatherName: item.fatherName || undefined,
       email: item.email,
       phone: item.phone,
       cnicOrId: item.cnicOrId,
@@ -4011,6 +4116,7 @@ export async function importAdmissionsPayloadInDb(payload: {
       marksObtained: item.marksObtained,
       totalMarks: item.totalMarks,
       percentage: pct,
+      meritScore: item.meritScore ?? pct,
       minRequiredPercentage: item.minRequiredPercentage ?? 60,
       documentsSubmitted: item.documentsSubmitted,
       documentsVerified: false,
@@ -4019,7 +4125,10 @@ export async function importAdmissionsPayloadInDb(payload: {
       createdAt: nowIso,
     };
   });
-  if (payload.url) dbObj.settings.admissionPortalUrl = payload.url;
+  if (payload.url) {
+    if (payload.urlKind === 'merit') dbObj.settings.meritListUrl = payload.url;
+    else dbObj.settings.admissionPortalUrl = payload.url;
+  }
   dbObj.admissions = [...created, ...(dbObj.admissions || [])];
   bumpVersion(dbObj);
   await persistDatabase(dbObj);
@@ -4044,7 +4153,7 @@ export async function markAdmissionPaidAndOnboardInDb(applicationId: string, act
     subjects: dbObj.subjects,
     timetable: dbObj.timetable,
     examNotifications: dbObj.examNotifications || [],
-    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 50,
+    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 40,
     semesterStartDate: dbObj.settings.semesterStartDate,
     semesterEndDate: dbObj.settings.semesterEndDate,
     academicTerm: dbObj.settings.academicTerm,
@@ -4103,6 +4212,66 @@ export async function saveStudentCourseRegistrationInDb(payload: {
   await persistDatabase(dbObj);
   const portal = await getStudentPortalDataInDb(stu.id);
   return { ok: true as const, registration: check.registration, portal, ...buildPublicAppState(dbObj) };
+}
+
+export async function updateStudentAcademicTagInDb(payload: {
+  studentId: string;
+  academicTag: CourseRegistrationTag;
+  retakeSubjectIds?: string[];
+}): Promise<
+  | { ok: true; student: StudentAccount; version: number; state: AppState }
+  | { ok: false; status: number; error: string }
+> {
+  const dbObj = await getDb();
+  const stu = (dbObj.students || []).find(
+    (s) => s.id === payload.studentId || s.rollNumber === payload.studentId
+  );
+  if (!stu) return { ok: false, status: 404, error: 'Student account not found.' };
+  const allowedTags: CourseRegistrationTag[] = ['Regular', 'Repeater', 'Improver'];
+  const nextTag: CourseRegistrationTag = allowedTags.includes(payload.academicTag)
+    ? payload.academicTag
+    : 'Regular';
+  const validSubSet = new Set(dbObj.subjects.map((s) => s.id));
+  const nextRetakes =
+    nextTag === 'Regular'
+      ? []
+      : Array.from(
+          new Set((payload.retakeSubjectIds || []).filter((id) => validSubSet.has(id)))
+        );
+
+  stu.academicTag = nextTag;
+  stu.retakeSubjectIds = nextRetakes;
+
+  const sectionSubs = dbObj.subjects.filter(
+    (s) =>
+      isSubjectAssignedToDepartment(s, stu.departmentId) &&
+      s.semester === stu.semester &&
+      (s.section || 'A') === (stu.section || 'A') &&
+      s.shift === stu.shift
+  );
+  const combinedCourses = [
+    ...sectionSubs.map((s) => ({ subjectId: s.id, tag: 'Regular' as CourseRegistrationTag })),
+    ...nextRetakes
+      .filter((id) => !sectionSubs.some((s) => s.id === id))
+      .map((id) => ({ subjectId: id, tag: nextTag })),
+  ];
+  const reg = validateAndBuildCourseRegistration({
+    studentId: stu.id,
+    academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
+    subjects: dbObj.subjects,
+    selectedCourses: combinedCourses,
+    maxCreditHours: 24,
+  });
+  if (reg.ok) {
+    dbObj.courseRegistrations = [
+      reg.registration,
+      ...(dbObj.courseRegistrations || []).filter((r) => r.studentId !== stu.id),
+    ];
+  }
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  const { passwordHash: _ignored, ...safeStudent } = stu;
+  return { ok: true, student: safeStudent, ...buildPublicAppState(dbObj) };
 }
 
 export async function createQrSessionInDb(payload: {
@@ -4284,6 +4453,14 @@ export async function performEmergencyActionInDb(
     | { action: 'change_room'; entryId: string; newRoomId: string; reason?: string }
     | { action: 'assign_substitute'; entryId: string; substituteTeacherId: string; reason?: string }
     | {
+        action: 'reschedule_class';
+        entryId: string;
+        newDay: DayOfWeek;
+        newSlotIndex: number;
+        newRoomId?: string;
+        reason?: string;
+      }
+    | {
         action: 'extra_class';
         departmentId: string;
         subjectId: string;
@@ -4357,6 +4534,48 @@ export async function performEmergencyActionInDb(
     alert = {
       id: `mba-sub-${Date.now()}`,
       title: `Substitute · ${t.name}`,
+      message: msg,
+      category: 'schedule_change',
+      departmentId: entry.departmentId,
+      semester: entry.semester,
+      section: entry.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: actorName,
+      createdAt: nowIso,
+    };
+  } else if (payload.action === 'reschedule_class') {
+    const entry = dbObj.timetable.find((e) => e.id === payload.entryId);
+    if (!entry) return { ok: false as const, status: 404, error: 'Class not found.' };
+    const targetDay = payload.newDay;
+    const targetSlot = Number(payload.newSlotIndex);
+    const targetRoomId = payload.newRoomId?.trim() || entry.roomId;
+    const room = dbObj.rooms.find((r) => r.id === targetRoomId);
+    if (!room) return { ok: false as const, status: 404, error: 'Target room not found.' };
+    const roomClash = dbObj.timetable.find(
+      (e) => e.id !== entry.id && e.day === targetDay && e.slotIndex === targetSlot && e.roomId === targetRoomId
+    );
+    if (roomClash) {
+      return { ok: false as const, status: 409, error: `Room clash: ${room.code} is already booked on ${targetDay} ${slotLabel(targetSlot)}.` };
+    }
+    if (entry.teacherId) {
+      const teacherClash = dbObj.timetable.find(
+        (e) => e.id !== entry.id && e.day === targetDay && e.slotIndex === targetSlot && e.teacherId === entry.teacherId
+      );
+      if (teacherClash) {
+        return { ok: false as const, status: 409, error: `Teacher clash on ${targetDay} ${slotLabel(targetSlot)}.` };
+      }
+    }
+    const oldDay = entry.day;
+    const oldSlot = entry.slotIndex;
+    entry.day = targetDay;
+    entry.slotIndex = targetSlot;
+    entry.roomId = targetRoomId;
+    const sub = dbObj.subjects.find((s) => s.id === entry.subjectId);
+    const msg = `CLASS RESCHEDULED: ${sub?.code || 'Class'} (Sem ${entry.semester} Sec ${entry.section || 'A'}) moved from ${oldDay} ${slotLabel(oldSlot)} to ${targetDay} (${slotLabel(targetSlot)}) in ${room.code}.`;
+    alert = {
+      id: `mba-rsc-${Date.now()}`,
+      title: `Rescheduled · ${sub?.code || 'Class'} -> ${targetDay}`,
       message: msg,
       category: 'schedule_change',
       departmentId: entry.departmentId,

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { ArrowRight, GraduationCap } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import type { AppState } from '../types/timetable';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -13,7 +13,6 @@ interface LandingPageProps {
   state: AppState;
   onEnterPortals: (focus?: PortalFocusTarget) => void;
   onOpenTeacherForm: () => void;
-  onOpenAdmissionForm?: () => void;
 }
 
 const EASE_OUT_EXPO = [0.16, 1, 0.3, 1] as const;
@@ -90,7 +89,6 @@ const TIMETABLE_SLOTS = [
 export const LandingPage: React.FC<LandingPageProps> = ({
   state,
   onEnterPortals,
-  onOpenAdmissionForm,
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const [isExiting, setIsExiting] = useState(false);
@@ -564,19 +562,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <span>ENTER WEBSITE</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </motion.button>
-
-          {onOpenAdmissionForm && (
-            <motion.button
-              type="button"
-              whileHover={prefersReducedMotion ? undefined : { y: -3, scale: 1.03 }}
-              whileTap={{ scale: 0.97 }}
-              onClick={onOpenAdmissionForm}
-              className="inline-flex min-h-[44px] sm:min-h-[52px] items-center gap-2 rounded-xl sm:rounded-2xl border-2 border-[#0F294A] bg-white px-4 sm:px-6 py-2.5 sm:py-3.5 text-xs sm:text-sm font-extrabold tracking-wide text-[#0F294A] shadow-md transition-colors hover:bg-[#0F294A] hover:text-white whitespace-nowrap cursor-pointer"
-            >
-              <GraduationCap className="h-4 w-4" aria-hidden="true" />
-              <span>ONLINE ADMISSIONS</span>
-            </motion.button>
-          )}
 
           <PWAInstallButton variant="hero" />
         </motion.div>

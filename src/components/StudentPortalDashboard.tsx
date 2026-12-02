@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -19,7 +19,6 @@ import {
   getEffectiveTimeSlots,
   type ActiveTab,
   type AppState,
-  type CourseRegistrationTag,
   type StudentPortalData,
 } from '../types/timetable';
 
@@ -28,11 +27,6 @@ interface StudentPortalDashboardProps {
   portalData: StudentPortalData | null;
   isLoading: boolean;
   onNavigateTab: (tab: ActiveTab) => void;
-  onSaveCourseRegistration?: (payload: {
-    studentId: string;
-    selectedCourses: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
-    maxCreditHours?: number;
-  }) => Promise<{ ok: boolean; error?: string }>;
   onScanQrToken?: (payload: {
     token: string;
     studentId?: string;
@@ -45,7 +39,6 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
   portalData,
   isLoading,
   onNavigateTab,
-  onSaveCourseRegistration,
   onScanQrToken,
 }) => {
   const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
@@ -54,31 +47,9 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
   const subjectMap = useMemo(() => new Map(state.subjects.map((s) => [s.id, s])), [state.subjects]);
   const roomMap = useMemo(() => new Map(state.rooms.map((r) => [r.id, r])), [state.rooms]);
   const [showRollSlipModal, setShowRollSlipModal] = useState(false);
-  const [showAllBacklogSubjects, setShowAllBacklogSubjects] = useState(false);
-  const [courseSelectionMap, setCourseSelectionMap] = useState<
-    Record<string, { selected: boolean; tag: CourseRegistrationTag }>
-  >({});
-  const [regSaving, setRegSaving] = useState(false);
-  const [regMessage, setRegMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [qrTokenInput, setQrTokenInput] = useState('');
   const [qrBusy, setQrBusy] = useState(false);
   const [qrStatus, setQrStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-
-  useEffect(() => {
-    if (!portalData) return;
-    const next: Record<string, { selected: boolean; tag: CourseRegistrationTag }> = {};
-    const existing = portalData.courseRegistration;
-    if (existing && existing.courses.length > 0) {
-      for (const c of existing.courses) {
-        next[c.subjectId] = { selected: true, tag: c.tag };
-      }
-    } else {
-      for (const s of portalData.subjects) {
-        next[s.id] = { selected: true, tag: 'Regular' };
-      }
-    }
-    setCourseSelectionMap(next);
-  }, [portalData]);
 
   if (isLoading && !portalData) {
     return (
@@ -124,58 +95,11 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
   const overallAttendancePct =
     totalAttendanceSessions > 0 ? Math.round((attendedSessions / totalAttendanceSessions) * 100) : 100;
 
-  const maxCreditHours = courseRegistration?.maxCreditHours ?? 21;
-  const registrationCatalog = showAllBacklogSubjects
-    ? state.subjects.filter((s) => s.departmentId === student.departmentId || subjects.some((e) => e.id === s.id))
-    : Array.from(
-        new Map(
-          [
-            ...subjects,
-            ...(courseRegistration?.courses
-              .map((c) => subjectMap.get(c.subjectId))
-              .filter((x): x is NonNullable<typeof x> => Boolean(x)) || []),
-          ].map((s) => [s.id, s])
-        ).values()
-      );
-  const selectedCredits = registrationCatalog.reduce((sum, sub) => {
-    const sel = courseSelectionMap[sub.id];
-    if (!sel?.selected) return sum;
-    return sum + Math.max(1, sub.lecturesPerWeek || 3);
-  }, 0);
-
-  const handleSaveCourseReg = async () => {
-    if (!onSaveCourseRegistration) return;
-    const selectedCourses = Object.entries(courseSelectionMap)
-      .filter(([, cfg]) => cfg.selected)
-      .map(([subjectId, cfg]) => ({ subjectId, tag: cfg.tag }));
-    if (selectedCourses.length === 0) {
-      setRegMessage({ type: 'err', text: 'Select at least one course to register.' });
-      return;
-    }
-    if (selectedCredits > maxCreditHours) {
-      setRegMessage({
-        type: 'err',
-        text: `Selected ${selectedCredits} CH exceeds semester limit of ${maxCreditHours} credit hours.`,
-      });
-      return;
-    }
-    setRegSaving(true);
-    setRegMessage(null);
-    const res = await onSaveCourseRegistration({
-      studentId: student.id,
-      selectedCourses,
-      maxCreditHours,
-    });
-    setRegSaving(false);
-    if (!res.ok) {
-      setRegMessage({ type: 'err', text: res.error || 'Could not save course registration.' });
-      return;
-    }
-    setRegMessage({
-      type: 'ok',
-      text: `Registered ${selectedCourses.length} course(s) (${selectedCredits}/${maxCreditHours} credit hours).`,
-    });
-  };
+  const allottedCourses = courseRegistration?.courses ?? [];
+  const totalAllottedCredits =
+    courseRegistration?.totalCredits ??
+    semesterPackage?.totalCreditHours ??
+    subjects.reduce((sum, s) => sum + (s.creditHours ?? Math.max(1, s.lecturesPerWeek || 3)), 0);
 
   const handleQrSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,17 +194,24 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
         </div>
 
         {semesterPackage && (
-          <div className="mt-4 rounded-xl border border-blue-200 bg-[#EFF6FF]/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="font-bold text-[#0F294A]">
-              Allotted Semester Package ({semesterPackage.academicTerm}):{' '}
-              <span className="font-mono text-[#1D4ED8]">
-                {semesterPackage.startDate} → {semesterPackage.endDate}
-              </span>
+          <div className="mt-4 rounded-xl border border-blue-200 bg-[#EFF6FF]/70 px-4 py-3 space-y-1 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-[#0F294A]">
+                Allotted Semester Package ({semesterPackage.academicTerm}):{' '}
+                <span className="font-mono text-[#1D4ED8]">
+                  {semesterPackage.startDate} → {semesterPackage.endDate}
+                </span>
+              </div>
+              <div className="font-semibold text-slate-600 tabular-nums">
+                {semesterPackage.subjectsCount} Courses ({semesterPackage.totalCreditHours ?? totalAllottedCredits} CH) ·{' '}
+                {semesterPackage.timetableSessions} Weekly Slots · {semesterPackage.examCount} Exams
+              </div>
             </div>
-            <div className="font-semibold text-slate-600 tabular-nums">
-              {semesterPackage.subjectsCount} Courses · {semesterPackage.timetableSessions} Weekly Slots ·{' '}
-              {semesterPackage.examCount} Exams
-            </div>
+            {semesterPackage.syllabusSummary && (
+              <p className="text-[11px] text-slate-600">
+                <strong>Syllabus Scope:</strong> {semesterPackage.syllabusSummary}
+              </p>
+            )}
           </div>
         )}
       </section>
@@ -567,116 +498,87 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
         </section>
       </div>
 
-      {/* Course & Credit Hour Registration (Regular / Repeater / Improver) */}
-      {onSaveCourseRegistration && (
-        <section className="rounded-2xl border border-[#CBD5E1] bg-white p-5 sm:p-6 shadow-sm space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-display text-base font-extrabold text-[#0F294A]">
-                Semester Course &amp; Credit Hour Registration
-              </h3>
-              <p className="text-xs text-slate-600">
-                Register courses within the {maxCreditHours}-credit-hour limit and tag Regular, Repeater, or Improver attempts.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span
-                className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-extrabold tabular-nums ${
-                  selectedCredits > maxCreditHours
-                    ? 'border-rose-300 bg-rose-50 text-rose-800'
-                    : 'border-blue-200 bg-blue-50 text-[#0F294A]'
-                }`}
-              >
-                {selectedCredits} / {maxCreditHours} CH
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowAllBacklogSubjects((v) => !v)}
-                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0F294A] hover:bg-slate-50 cursor-pointer"
-              >
-                {showAllBacklogSubjects ? 'Enrolled Class Only' : 'Include Backlog / All Dept Courses'}
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveCourseReg}
-                disabled={regSaving || selectedCredits > maxCreditHours}
-                className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
-              >
-                {regSaving ? 'Saving...' : 'Save Course Registration'}
-              </button>
-            </div>
+      {/* Read-Only HEC Allotted Subjects & Credit Hours (Controlled Strictly by University Policy) */}
+      <section className="rounded-2xl border border-[#CBD5E1] bg-white p-5 sm:p-6 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-base font-extrabold text-[#0F294A]">
+              Allotted HEC Subjects &amp; Credit Hours (Read-Only)
+            </h3>
+            <p className="text-xs text-slate-600">
+              Credit hours ({totalAllottedCredits} CH) and academic status (
+              <strong>{student.academicTag || 'Regular'}</strong>) are allotted strictly per University / HEC curriculum rules.
+            </p>
           </div>
-
-          {regMessage && (
-            <div
-              className={`rounded-xl border px-3.5 py-2 text-xs font-bold ${
-                regMessage.type === 'ok'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                  : 'border-rose-200 bg-rose-50 text-rose-800'
-              }`}
-            >
-              {regMessage.text}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {registrationCatalog.map((sub) => {
-              const cfg = courseSelectionMap[sub.id] || { selected: false, tag: 'Regular' as CourseRegistrationTag };
-              const ch = Math.max(1, sub.lecturesPerWeek || 3);
-              return (
-                <div
-                  key={sub.id}
-                  className={`flex items-center justify-between gap-3 rounded-xl border p-3 text-xs ${
-                    cfg.selected ? 'border-blue-300 bg-[#EFF6FF]/60' : 'border-slate-200 bg-[#F8FAFC]'
-                  }`}
-                >
-                  <label className="flex items-start gap-2.5 cursor-pointer min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={cfg.selected}
-                      onChange={(e) =>
-                        setCourseSelectionMap((prev) => ({
-                          ...prev,
-                          [sub.id]: { selected: e.target.checked, tag: prev[sub.id]?.tag || 'Regular' },
-                        }))
-                      }
-                      className="mt-0.5 h-4 w-4 rounded accent-[#0F294A]"
-                    />
-                    <div className="min-w-0">
-                      <p className="font-extrabold text-[#0F294A] truncate">
-                        {sub.code} — {sub.name}
-                      </p>
-                      <p className="text-[11px] text-slate-600 tabular-nums">
-                        Sem {sub.semester} · {ch} Credit Hours
-                      </p>
-                    </div>
-                  </label>
-
-                  <select
-                    aria-label={`Registration tag for ${sub.code}`}
-                    value={cfg.tag}
-                    disabled={!cfg.selected}
-                    onChange={(e) =>
-                      setCourseSelectionMap((prev) => ({
-                        ...prev,
-                        [sub.id]: {
-                          selected: true,
-                          tag: e.target.value as CourseRegistrationTag,
-                        },
-                      }))
-                    }
-                    className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-[#0F294A] disabled:opacity-50"
-                  >
-                    <option value="Regular">Regular</option>
-                    <option value="Repeater">Repeater</option>
-                    <option value="Improver">Improver</option>
-                  </select>
-                </div>
-              );
-            })}
+          <div className="flex items-center gap-2">
+            <span className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 font-mono text-xs font-extrabold text-[#0F294A] tabular-nums">
+              {totalAllottedCredits} Total Credit Hours
+            </span>
+            <span className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-1.5 text-xs font-extrabold text-[#1D4ED8]">
+              {student.academicTag || 'Regular'}
+            </span>
           </div>
-        </section>
-      )}
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-[#F1F5F9] font-extrabold text-[#0F294A]">
+                <th className="px-4 py-2.5">Code</th>
+                <th className="px-4 py-2.5">Subject Name</th>
+                <th className="px-4 py-2.5">HEC Format</th>
+                <th className="px-4 py-2.5 text-right">Credit Hours</th>
+                <th className="px-4 py-2.5">HEC Category / Tag</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {allottedCourses.length > 0
+                ? allottedCourses.map((c) => {
+                    const sub = subjectMap.get(c.subjectId);
+                    const labH = sub?.isLab ? sub.labHoursPerWeek ?? sub.lecturesPerWeek : 0;
+                    const theoryH = Math.max(0, (sub?.lecturesPerWeek || c.creditHours) - labH);
+                    const fmt = sub?.hecCreditFormat || `${theoryH}+${labH}`;
+                    return (
+                      <tr key={c.subjectId} className="hover:bg-[#F8FAFC]">
+                        <td className="px-4 py-2.5 font-mono font-extrabold text-[#1D4ED8]">{c.code}</td>
+                        <td className="px-4 py-2.5 font-bold text-[#0F294A]">{c.name}</td>
+                        <td className="px-4 py-2.5 font-mono font-bold text-slate-700">{fmt}</td>
+                        <td className="px-4 py-2.5 text-right font-mono font-extrabold text-[#0F294A] tabular-nums">
+                          {c.creditHours} CH
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-[#1D4ED8]">
+                            {c.tag}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                : subjects.map((sub) => {
+                    const labH = sub.isLab ? sub.labHoursPerWeek ?? sub.lecturesPerWeek : 0;
+                    const theoryH = Math.max(0, sub.lecturesPerWeek - labH);
+                    const ch = sub.creditHours ?? Math.max(1, sub.lecturesPerWeek || 3);
+                    const fmt = sub.hecCreditFormat || `${theoryH}+${labH}`;
+                    return (
+                      <tr key={sub.id} className="hover:bg-[#F8FAFC]">
+                        <td className="px-4 py-2.5 font-mono font-extrabold text-[#1D4ED8]">{sub.code}</td>
+                        <td className="px-4 py-2.5 font-bold text-[#0F294A]">{sub.name}</td>
+                        <td className="px-4 py-2.5 font-mono font-bold text-slate-700">{fmt}</td>
+                        <td className="px-4 py-2.5 text-right font-mono font-extrabold text-[#0F294A] tabular-nums">
+                          {ch} CH
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-[#1D4ED8]">
+                            {student.academicTag || 'Regular'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {/* Official Roll Number Slip Modal (Paid Students Only) */}
       {isPaid && showRollSlipModal && rollNumberSlip && (

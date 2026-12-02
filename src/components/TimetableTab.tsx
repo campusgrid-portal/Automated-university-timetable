@@ -19,6 +19,8 @@ import type {
   ClassSection,
   DayOfWeek,
   ShiftType,
+  Teacher,
+  TimeSlot,
   TimetableEntry,
 } from '../types/timetable';
 import {
@@ -70,6 +72,13 @@ interface TimetableTabProps {
     classId?: string;
     sectionId?: string;
   }) => Promise<void> | void;
+  onUpdateTeacherSelfProfile?: (payload: {
+    teacherId: string;
+    maxCreditHoursPerSemester?: number;
+    unavailableDays?: DayOfWeek[];
+    unavailableSlots?: number[];
+    preferenceNotes?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 type ViewMode = 'student' | 'teacher' | 'room';
@@ -96,6 +105,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
   onMoveEntry,
   onReassignClassTeacher,
   onGenerateScopedTimetable,
+  onUpdateTeacherSelfProfile,
 }) => {
   const { departments, semestersCount, teachers, rooms, subjects, timetable } = state;
   const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
@@ -1190,6 +1200,15 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
         </div>
       </div>
 
+      {/* Teacher Self-Declared Max Credit Hours & Unavailability Panel */}
+      {isTeacherOnly && activeTeacher && onUpdateTeacherSelfProfile && (
+        <TeacherSelfPreferencesCard
+          teacher={activeTeacher}
+          effectiveSlots={effectiveSlots}
+          onSave={onUpdateTeacherSelfProfile}
+        />
+      )}
+
       {/* Warning Banner if any subject was skipped or partially scheduled */}
       {skippedWarnings.length > 0 && (
         <div
@@ -1709,5 +1728,199 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
         </div>
       )}
     </div>
+  );
+};
+
+interface TeacherSelfPreferencesCardProps {
+  teacher: Teacher;
+  effectiveSlots: TimeSlot[];
+  onSave: (payload: {
+    teacherId: string;
+    maxCreditHoursPerSemester?: number;
+    unavailableDays?: DayOfWeek[];
+    unavailableSlots?: number[];
+    preferenceNotes?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+}
+
+const TeacherSelfPreferencesCard: React.FC<TeacherSelfPreferencesCardProps> = ({
+  teacher,
+  effectiveSlots,
+  onSave,
+}) => {
+  const [maxCh, setMaxCh] = useState<number>(teacher.maxCreditHoursPerSemester ?? 12);
+  const [unavailDays, setUnavailDays] = useState<DayOfWeek[]>(teacher.unavailableDays ?? []);
+  const [unavailSlots, setUnavailSlots] = useState<number[]>(teacher.unavailableSlots ?? []);
+  const [notes, setNotes] = useState<string>(teacher.preferenceNotes ?? '');
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    setMaxCh(teacher.maxCreditHoursPerSemester ?? 12);
+    setUnavailDays(teacher.unavailableDays ?? []);
+    setUnavailSlots(teacher.unavailableSlots ?? []);
+    setNotes(teacher.preferenceNotes ?? '');
+    setStatus(null);
+  }, [teacher.id, teacher.maxCreditHoursPerSemester, teacher.unavailableDays, teacher.unavailableSlots, teacher.preferenceNotes]);
+
+  const shiftSlots = useMemo(() => {
+    if (teacher.shift === 'Both') return effectiveSlots;
+    return effectiveSlots.filter((sl) => sl.shift === teacher.shift);
+  }, [effectiveSlots, teacher.shift]);
+
+  const toggleDay = (day: DayOfWeek) => {
+    setUnavailDays((prev) =>
+      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+    );
+  };
+
+  const toggleSlot = (slotIdx: number) => {
+    setUnavailSlots((prev) =>
+      prev.includes(slotIdx) ? prev.filter((s) => s !== slotIdx) : [...prev, slotIdx]
+    );
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setStatus(null);
+    const res = await onSave({
+      teacherId: teacher.id,
+      maxCreditHoursPerSemester: Math.max(3, Math.min(24, Math.round(maxCh || 12))),
+      unavailableDays: unavailDays,
+      unavailableSlots: unavailSlots,
+      preferenceNotes: notes.trim() || undefined,
+    });
+    setSaving(false);
+    setStatus(
+      res.ok
+        ? {
+            type: 'ok',
+            text: 'Self-declared workload limit & unavailability saved and applied to schedule.',
+          }
+        : { type: 'err', text: res.error || 'Could not update workload preferences.' }
+    );
+  };
+
+  return (
+    <form
+      onSubmit={handleSave}
+      className="no-print rounded-2xl border border-blue-200 bg-white p-4 shadow-xs space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+            My Self-Declared Workload Limit &amp; Unavailability
+          </h3>
+          <p className="text-xs text-slate-600">
+            Set your maximum credit hours per semester and unavailable days/time slots. The clash-free scheduler respects these rules automatically.
+          </p>
+        </div>
+        <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-mono text-xs font-extrabold text-[#1D4ED8] tabular-nums">
+          Cap: {maxCh} CH / Semester
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div>
+          <label className="block text-[11px] font-bold text-[#0F294A] mb-1">
+            Max Credit Hours / Semester (3–24)
+          </label>
+          <input
+            type="number"
+            min={3}
+            max={24}
+            value={maxCh}
+            onChange={(e) => setMaxCh(Number(e.target.value))}
+            className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-[#0F172A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+          />
+        </div>
+
+        <div className="md:col-span-2">
+          <label className="block text-[11px] font-bold text-[#0F294A] mb-1">
+            Preference Notes (Optional)
+          </label>
+          <input
+            type="text"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="e.g., Research hours on Friday afternoon or Morning lab preference"
+            className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <p className="text-[11px] font-bold text-[#0F294A]">
+          Unavailable Days (Click to mark Off / Busy):
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {DAYS.map((day) => {
+            const isOff = unavailDays.includes(day);
+            return (
+              <button
+                key={day}
+                type="button"
+                onClick={() => toggleDay(day)}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                  isOff
+                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                {day} {isOff ? '(Unavailable)' : '(Available)'}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <p className="text-[11px] font-bold text-[#0F294A]">
+          Unavailable Time Slots ({teacher.shift || 'Morning'}):
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {shiftSlots.map((sl) => {
+            const blocked = unavailSlots.includes(sl.index);
+            return (
+              <button
+                key={sl.index}
+                type="button"
+                onClick={() => toggleSlot(sl.index)}
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer tabular-nums ${
+                  blocked
+                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                    : 'border-slate-200 bg-[#F8FAFC] text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {sl.label} {blocked ? '· Blocked' : ''}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {status && (
+        <p
+          className={`rounded-xl px-3 py-2 text-xs font-bold ${
+            status.type === 'ok'
+              ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {status.text}
+        </p>
+      )}
+
+      <div className="flex justify-end">
+        <button
+          type="submit"
+          disabled={saving}
+          className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
+        >
+          {saving ? 'Saving & Updating...' : 'Save Workload & Availability'}
+        </button>
+      </div>
+    </form>
   );
 };

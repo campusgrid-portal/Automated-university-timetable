@@ -203,6 +203,9 @@ function mapTeacherRow(row: Record<string, unknown>): ParsedDatasetBundle['teach
     shift,
     maxLecturesPerDay: Number(pick(row, 'maxLecturesPerDay', 'maxPerDay')) || 4,
     maxLecturesPerWeek: Number(pick(row, 'maxLecturesPerWeek', 'maxPerWeek')) || (shift === 'Both' ? 16 : 12),
+    maxCreditHoursPerSemester: pick(row, 'maxCreditHoursPerSemester', 'maxCreditHours')
+      ? Math.max(3, Math.min(24, Number(pick(row, 'maxCreditHoursPerSemester', 'maxCreditHours'))))
+      : undefined,
     preferredSubjects,
   };
 }
@@ -243,8 +246,38 @@ function mapSubjectRow(row: Record<string, unknown>): ParsedDatasetBundle['subje
     'Interdisciplinary',
   ];
   const subjectCategory = allowedCats.find((c) => c.toLowerCase() === catRaw.toLowerCase()) || 'Core';
-  const isLab = toBool(pick(row, 'isLab', 'lab'), false);
-  const lecturesPerWeek = Math.max(1, Math.min(6, Number(pick(row, 'lecturesPerWeek', 'creditHours', 'hours')) || 3));
+  const rawFormat = pick(row, 'hecCreditFormat', 'creditFormat', 'creditsFormat')
+    ? String(pick(row, 'hecCreditFormat', 'creditFormat', 'creditsFormat')).trim()
+    : '';
+  const fmtMatch = rawFormat.match(/^(\d+)\+(\d+)$/);
+  const parsedTheory = fmtMatch ? Number(fmtMatch[1]) : pick(row, 'theoryCredits') !== undefined ? Number(pick(row, 'theoryCredits')) : undefined;
+  const parsedLabCr = fmtMatch ? Number(fmtMatch[2]) : pick(row, 'labCredits') !== undefined ? Number(pick(row, 'labCredits')) : undefined;
+  const isLab =
+    toBool(pick(row, 'isLab', 'lab'), false) || (parsedLabCr !== undefined && parsedLabCr > 0);
+  const lecturesPerWeek = Math.max(
+    1,
+    Math.min(
+      6,
+      Number(pick(row, 'lecturesPerWeek', 'creditHours', 'hours')) ||
+        (parsedTheory !== undefined || parsedLabCr !== undefined
+          ? Math.max(1, (parsedTheory || 0) + (parsedLabCr || 0))
+          : 3)
+    )
+  );
+  const labHoursPerWeek = isLab
+    ? Math.max(
+        1,
+        Math.min(
+          lecturesPerWeek,
+          Number(pick(row, 'labHoursPerWeek', 'labHours')) || (parsedLabCr && parsedLabCr > 0 ? parsedLabCr : 1)
+        )
+      )
+    : undefined;
+  const theoryCredits =
+    parsedTheory !== undefined
+      ? Math.max(0, parsedTheory)
+      : Math.max(0, lecturesPerWeek - (labHoursPerWeek || 0));
+  const labCredits = parsedLabCr !== undefined ? Math.max(0, parsedLabCr) : labHoursPerWeek || 0;
   return {
     id: pick(row, 'id') ? String(pick(row, 'id')).trim() : undefined,
     code: String(pick(row, 'code', 'subjectCode', 'courseCode') || '').trim().toUpperCase(),
@@ -254,10 +287,14 @@ function mapSubjectRow(row: Record<string, unknown>): ParsedDatasetBundle['subje
     semester: Math.max(1, Math.min(12, Number(pick(row, 'semester', 'sem')) || 1)),
     section: String(pick(row, 'section', 'sec') || 'A').trim().toUpperCase(),
     shift,
-    enrolledStudents: Math.max(5, Math.min(250, Number(pick(row, 'enrolledStudents', 'students', 'seats')) || (isLab ? 32 : 45))),
+    enrolledStudents: Math.max(5, Math.min(250, Number(pick(row, 'enrolledStudents', 'students', 'seats')) || (isLab ? 32 : 40))),
     lecturesPerWeek,
     isLab,
-    labHoursPerWeek: isLab ? Math.max(1, Math.min(lecturesPerWeek, Number(pick(row, 'labHoursPerWeek', 'labHours')) || 1)) : undefined,
+    labHoursPerWeek,
+    hecCreditFormat: fmtMatch ? `${theoryCredits}+${labCredits}` : `${theoryCredits}+${labCredits}`,
+    theoryCredits,
+    labCredits,
+    creditHours: Math.max(1, theoryCredits + labCredits),
     subjectCategory,
     teacherId: pick(row, 'teacherId') ? String(pick(row, 'teacherId')).trim() : undefined,
     teacherNameOrCode: pick(row, 'teacherNameOrCode', 'teacher', 'teacherName', 'instructor')
@@ -280,7 +317,7 @@ function mapClassRow(row: Record<string, unknown>): ParsedDatasetBundle['classes
     semester,
     shift,
     section: String(pick(row, 'section', 'sections') || 'A').trim().toUpperCase(),
-    maxCapacity: Number(pick(row, 'maxCapacity', 'capacity', 'seats')) || 50,
+    maxCapacity: Number(pick(row, 'maxCapacity', 'capacity', 'seats')) || 40,
   };
 }
 
@@ -691,7 +728,7 @@ export function applyDatasetBundleToState(params: {
         departmentId: params2.departmentId,
         name: secName,
         enrolledStudents: 0,
-        maxCapacity: params2.maxCapacity || 50,
+        maxCapacity: params2.maxCapacity || 40,
         students: [],
         createdAt: nowIso,
       };
@@ -713,7 +750,7 @@ export function applyDatasetBundleToState(params: {
       sectionName: c.section || 'A',
       program: c.program,
       className: c.name,
-      maxCapacity: Number(c.maxCapacity || c.seats) || 50,
+      maxCapacity: Number(c.maxCapacity || c.seats) || 40,
     });
     if (classId) importedClasses++;
   }
@@ -725,7 +762,7 @@ export function applyDatasetBundleToState(params: {
       semester: Number(s.semester) || 1,
       shift: s.shift === 'Evening' ? 'Evening' : 'Morning',
       sectionName: s.name || 'A',
-      maxCapacity: Number(s.maxCapacity) || 50,
+      maxCapacity: Number(s.maxCapacity) || 40,
     });
   }
 
@@ -748,6 +785,7 @@ export function applyDatasetBundleToState(params: {
       shift: t.shift === 'Morning' || t.shift === 'Evening' || t.shift === 'Both' ? t.shift : 'Both',
       maxLecturesPerDay: Math.max(1, Math.min(8, Number(t.maxLecturesPerDay) || 4)),
       maxLecturesPerWeek: Math.max(2, Math.min(30, Number(t.maxLecturesPerWeek) || 14)),
+      maxCreditHoursPerSemester: t.maxCreditHoursPerSemester,
       preferredSubjects: t.preferredSubjects,
     };
     if (existingIdx >= 0) nextTeachers[existingIdx] = record;
@@ -838,6 +876,10 @@ export function applyDatasetBundleToState(params: {
       isLab,
       labHoursPerWeek: isLab ? Math.max(1, Math.min(lectures, Number(s.labHoursPerWeek) || 1)) : undefined,
       preferredLabType: isLab ? 'Computer Lab' : undefined,
+      hecCreditFormat: s.hecCreditFormat,
+      theoryCredits: s.theoryCredits,
+      labCredits: s.labCredits,
+      creditHours: s.creditHours,
       lecturesPerWeek: lectures,
       teacherId: matchedTeacher?.id || '',
     };
@@ -867,7 +909,9 @@ export function applyDatasetBundleToState(params: {
     const record: AdmissionApplication = {
       id: a.id || `adm-app-${Date.now()}-${i}`,
       applicationCode: appCode,
+      trackingId: a.trackingId || appCode,
       fullName: a.fullName.trim(),
+      fatherName: a.fatherName?.trim() || undefined,
       email: (a.email || `${appCode.toLowerCase()}@applicant.edu`).trim().toLowerCase(),
       phone: a.phone || '',
       cnicOrId: a.cnicOrId || '',
@@ -876,6 +920,7 @@ export function applyDatasetBundleToState(params: {
       marksObtained: Number(a.marksObtained) || Math.round((pct / 100) * totalMarks),
       totalMarks,
       percentage: pct,
+      meritScore: a.meritScore ?? pct,
       minRequiredPercentage: Math.max(35, Math.min(95, Number(a.minRequiredPercentage) || 60)),
       documentsSubmitted: {
         transcript: Boolean(docsObj.transcript),

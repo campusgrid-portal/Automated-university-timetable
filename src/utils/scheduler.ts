@@ -184,13 +184,18 @@ export function getEffectiveTeacherLimits(
 
   const labBonusDay = labCourseCount > 0 ? Math.min(2, labCourseCount) : 0;
   const shiftDailyCap = teacher.shift === 'Both' ? 8 : 4;
+  const rawMaxWeek = baseMaxWeek + labBonusWeek;
+  const maxWeek =
+    teacher.maxCreditHoursPerSemester !== undefined && teacher.maxCreditHoursPerSemester > 0
+      ? Math.min(rawMaxWeek, Math.max(2, Math.round(teacher.maxCreditHoursPerSemester)))
+      : rawMaxWeek;
   return {
     baseMaxDay,
     baseMaxWeek,
     labBonusWeek,
     labBonusDay,
     maxDay: Math.min(Math.max(baseMaxDay, shiftDailyCap), baseMaxDay + labBonusDay),
-    maxWeek: baseMaxWeek + labBonusWeek,
+    maxWeek,
   };
 }
 
@@ -1090,12 +1095,16 @@ export function generateTimetable(params: {
                   : rescueStage === 1
                   ? baseDay + 1
                   : shiftSlots.length;
-              const maxWeek =
-                rescueStage === 0
-                  ? baseWeek
-                  : rescueStage === 1
-                  ? baseWeek + 4
-                  : Number.MAX_SAFE_INTEGER;
+              const hasExplicitCreditLimit =
+                teacher?.maxCreditHoursPerSemester !== undefined &&
+                teacher.maxCreditHoursPerSemester > 0;
+              const maxWeek = hasExplicitCreditLimit
+                ? baseWeek
+                : rescueStage === 0
+                ? baseWeek
+                : rescueStage === 1
+                ? baseWeek + 4
+                : Number.MAX_SAFE_INTEGER;
               const tDayKey = `${sub.teacherId}|${cand.day}`;
               const curTCount = teacherDailyCount.get(tDayKey) || 0;
               const curWCount = teacherWeeklyCount.get(sub.teacherId) || 0;

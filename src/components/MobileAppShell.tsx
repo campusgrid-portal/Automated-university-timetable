@@ -32,7 +32,6 @@ import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
 import type {
   AppState,
   AuthSession,
-  CourseRegistrationTag,
   DayOfWeek,
   MobilePushAlert,
   QrAttendanceSession,
@@ -91,10 +90,12 @@ interface MobileAppShellProps {
     studentId?: string;
     rollNumber?: string;
   }) => Promise<{ ok: boolean; qrSession?: QrAttendanceSession; error?: string }>;
-  onSaveCourseRegistration?: (payload: {
-    studentId: string;
-    selectedCourses: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
-    maxCreditHours?: number;
+  onUpdateTeacherSelfProfile?: (payload: {
+    teacherId: string;
+    maxCreditHoursPerSemester?: number;
+    unavailableDays?: DayOfWeek[];
+    unavailableSlots?: number[];
+    preferenceNotes?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -125,6 +126,14 @@ export type EmergencyScheduleActionPayload =
   | { action: 'cancel_class'; entryId: string; reason?: string }
   | { action: 'change_room'; entryId: string; newRoomId: string; reason?: string }
   | { action: 'assign_substitute'; entryId: string; substituteTeacherId: string; reason?: string }
+  | {
+      action: 'reschedule_class';
+      entryId: string;
+      newDay: DayOfWeek;
+      newSlotIndex: number;
+      newRoomId?: string;
+      reason?: string;
+    }
   | {
       action: 'extra_class';
       departmentId: string;
@@ -162,11 +171,14 @@ export const MobileAdminBlockedScreen: React.FC<{
 
   const [emMode, setEmMode] = useState<'modify' | 'extra'>('modify');
   const [selectedEntryId, setSelectedEntryId] = useState<string>(timetable[0]?.id || '');
-  const [modifyType, setModifyType] = useState<'cancel_class' | 'change_room' | 'assign_substitute'>(
-    'cancel_class'
-  );
+  const [modifyType, setModifyType] = useState<
+    'cancel_class' | 'change_room' | 'assign_substitute' | 'reschedule_class'
+  >('cancel_class');
   const [targetRoomId, setTargetRoomId] = useState<string>(rooms[0]?.id || '');
   const [targetTeacherId, setTargetTeacherId] = useState<string>(teachers[0]?.id || '');
+  const [rescheduleDay, setRescheduleDay] = useState<DayOfWeek>('Monday');
+  const [rescheduleSlotIdx, setRescheduleSlotIdx] = useState<number>(slots[0]?.index ?? 0);
+  const [rescheduleRoomId, setRescheduleRoomId] = useState<string>(rooms[0]?.id || '');
   const [extraSubjectId, setExtraSubjectId] = useState<string>(subjects[0]?.id || '');
   const [extraTeacherId, setExtraTeacherId] = useState<string>(teachers[0]?.id || '');
   const [extraRoomId, setExtraRoomId] = useState<string>(rooms[0]?.id || '');
@@ -213,6 +225,15 @@ export const MobileAdminBlockedScreen: React.FC<{
           action: 'change_room',
           entryId: activeEntry.id,
           newRoomId: targetRoomId || rooms[0]?.id || '',
+          reason: emReason.trim() || undefined,
+        });
+      } else if (modifyType === 'reschedule_class') {
+        res = await onEmergencyAction({
+          action: 'reschedule_class',
+          entryId: activeEntry.id,
+          newDay: rescheduleDay,
+          newSlotIndex: rescheduleSlotIdx,
+          newRoomId: rescheduleRoomId || activeEntry.roomId,
           reason: emReason.trim() || undefined,
         });
       } else {
@@ -340,7 +361,11 @@ export const MobileAdminBlockedScreen: React.FC<{
                       value={modifyType}
                       onChange={(e) =>
                         setModifyType(
-                          e.target.value as 'cancel_class' | 'change_room' | 'assign_substitute'
+                          e.target.value as
+                            | 'cancel_class'
+                            | 'change_room'
+                            | 'assign_substitute'
+                            | 'reschedule_class'
                         )
                       }
                       className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-[#0F172A]"
@@ -348,6 +373,7 @@ export const MobileAdminBlockedScreen: React.FC<{
                       <option value="cancel_class">Cancel Class &amp; Notify Students</option>
                       <option value="change_room">Change Room Immediately</option>
                       <option value="assign_substitute">Assign Substitute Teacher</option>
+                      <option value="reschedule_class">Reschedule Lecture (Day / Time / Room)</option>
                     </select>
                   </div>
 
@@ -365,6 +391,53 @@ export const MobileAdminBlockedScreen: React.FC<{
                           </option>
                         ))}
                       </select>
+                    </div>
+                  )}
+
+                  {modifyType === 'reschedule_class' && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <div>
+                        <label className="block font-bold text-[#0F294A] mb-1">New Day</label>
+                        <select
+                          value={rescheduleDay}
+                          onChange={(e) => setRescheduleDay(e.target.value as DayOfWeek)}
+                          className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
+                        >
+                          {DAYS.map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#0F294A] mb-1">New Time Slot</label>
+                        <select
+                          value={rescheduleSlotIdx}
+                          onChange={(e) => setRescheduleSlotIdx(Number(e.target.value))}
+                          className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold tabular-nums"
+                        >
+                          {slots.map((sl) => (
+                            <option key={sl.index} value={sl.index}>
+                              {sl.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#0F294A] mb-1">Room (Optional)</label>
+                        <select
+                          value={rescheduleRoomId}
+                          onChange={(e) => setRescheduleRoomId(e.target.value)}
+                          className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
+                        >
+                          {rooms.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.code} ({r.capacity})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                   )}
 
@@ -585,7 +658,7 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   onSubmitFeedback,
   onCreateQrSession,
   onScanQrToken,
-  onSaveCourseRegistration,
+  onUpdateTeacherSelfProfile,
 }) => {
   const isTeacher = session.role === 'teacher';
   const {
@@ -620,7 +693,7 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   const [fbSubmitting, setFbSubmitting] = useState<boolean>(false);
   const [fbStatus, setFbStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Mobile Anti-Proxy QR & Course Registration State
+  // Mobile Anti-Proxy QR & Teacher Self-Workload State
   const [qrSubjectId, setQrSubjectId] = useState<string>('');
   const [qrRotationSeconds, setQrRotationSeconds] = useState<number>(25);
   const [qrSession, setQrSession] = useState<QrAttendanceSession | null>(null);
@@ -631,11 +704,12 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   const [stuQrRoll, setStuQrRoll] = useState<string>(session.rollNumber || '');
   const [stuQrBusy, setStuQrBusy] = useState<boolean>(false);
   const [stuQrResult, setStuQrResult] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [mobCourseMap, setMobCourseMap] = useState<
-    Record<string, { selected: boolean; tag: CourseRegistrationTag }>
-  >({});
-  const [mobCourseMsg, setMobCourseMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [mobCourseBusy, setMobCourseBusy] = useState<boolean>(false);
+  const [selfMaxCh, setSelfMaxCh] = useState<number>(12);
+  const [selfUnavailDays, setSelfUnavailDays] = useState<DayOfWeek[]>([]);
+  const [selfUnavailSlots, setSelfUnavailSlots] = useState<number[]>([]);
+  const [selfNotes, setSelfNotes] = useState<string>('');
+  const [selfSaving, setSelfSaving] = useState<boolean>(false);
+  const [selfStatus, setSelfStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [studentPrefs, setStudentPrefs] = useState<StudentClassPrefs>(() => {
     const fallback: StudentClassPrefs = {
@@ -874,19 +948,19 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   }, [syncedMobQrSession]);
 
   useEffect(() => {
-    if (!portalData) return;
-    const next: Record<string, { selected: boolean; tag: CourseRegistrationTag }> = {};
-    if (portalData.courseRegistration && portalData.courseRegistration.courses.length > 0) {
-      for (const c of portalData.courseRegistration.courses) {
-        next[c.subjectId] = { selected: true, tag: c.tag };
-      }
-    } else {
-      for (const s of portalData.subjects) {
-        next[s.id] = { selected: true, tag: 'Regular' };
-      }
-    }
-    setMobCourseMap(next);
-  }, [portalData]);
+    if (!currentTeacher) return;
+    setSelfMaxCh(currentTeacher.maxCreditHoursPerSemester ?? 12);
+    setSelfUnavailDays(currentTeacher.unavailableDays ?? []);
+    setSelfUnavailSlots(currentTeacher.unavailableSlots ?? []);
+    setSelfNotes(currentTeacher.preferenceNotes ?? '');
+    setSelfStatus(null);
+  }, [
+    currentTeacher?.id,
+    currentTeacher?.maxCreditHoursPerSemester,
+    currentTeacher?.unavailableDays,
+    currentTeacher?.unavailableSlots,
+    currentTeacher?.preferenceNotes,
+  ]);
 
   const handleGenerateMobQr = useCallback(async () => {
     if (!onCreateQrSession || !activeQrTargetSubject || !currentTeacher || qrBusy) return;
@@ -1750,9 +1824,9 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                       </p>
                     </div>
                     <div className="rounded-xl bg-[#F8FAFC] p-3">
-                      <p className="font-semibold text-slate-500">Daily / Weekly Cap</p>
+                      <p className="font-semibold text-slate-500">Semester / Daily Cap</p>
                       <p className="mt-0.5 font-extrabold text-[#0F294A] tabular-nums">
-                        {currentTeacher.maxLecturesPerDay}/day · {weeklyMaxHours}/wk
+                        {currentTeacher.maxCreditHoursPerSemester ?? 12} CH · {currentTeacher.maxLecturesPerDay}/day · {weeklyMaxHours}/wk
                       </p>
                     </div>
                   </div>
@@ -1794,6 +1868,147 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                       </p>
                     )}
                 </div>
+
+                {onUpdateTeacherSelfProfile && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setSelfSaving(true);
+                      setSelfStatus(null);
+                      const res = await onUpdateTeacherSelfProfile({
+                        teacherId: currentTeacher.id,
+                        maxCreditHoursPerSemester: Math.max(3, Math.min(24, Math.round(selfMaxCh || 12))),
+                        unavailableDays: selfUnavailDays,
+                        unavailableSlots: selfUnavailSlots,
+                        preferenceNotes: selfNotes.trim() || undefined,
+                      });
+                      setSelfSaving(false);
+                      setSelfStatus(
+                        res.ok
+                          ? { type: 'ok', text: 'Workload limit & unavailability updated.' }
+                          : { type: 'err', text: res.error || 'Could not update workload preferences.' }
+                      );
+                    }}
+                    className="rounded-2xl border border-blue-200 bg-white p-4 shadow-xs space-y-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="font-display text-sm font-extrabold text-[#0F294A]">
+                        Set Max Credit Hours &amp; Unavailability
+                      </h2>
+                      <span className="font-mono text-[11px] font-extrabold text-[#1D4ED8] tabular-nums">
+                        {selfMaxCh} CH Max
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2">
+                      <div>
+                        <label className="block font-bold text-[#0F294A] mb-1">
+                          Max Credit Hours / Semester (3–24)
+                        </label>
+                        <input
+                          type="number"
+                          min={3}
+                          max={24}
+                          value={selfMaxCh}
+                          onChange={(e) => setSelfMaxCh(Number(e.target.value))}
+                          className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#0F294A] mb-1">
+                          Preference Notes (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={selfNotes}
+                          onChange={(e) => setSelfNotes(e.target.value)}
+                          placeholder="e.g., Unavailable on Friday afternoons"
+                          className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="font-bold text-[#0F294A] mb-1">Tap Unavailable Days:</p>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {DAYS.map((day) => {
+                          const isOff = selfUnavailDays.includes(day);
+                          return (
+                            <button
+                              key={day}
+                              type="button"
+                              onClick={() =>
+                                setSelfUnavailDays((prev) =>
+                                  prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+                                )
+                              }
+                              className={`min-h-[38px] rounded-lg border text-[11px] font-bold cursor-pointer ${
+                                isOff
+                                  ? 'border-rose-300 bg-rose-50 text-rose-800'
+                                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              }`}
+                            >
+                              {day.slice(0, 3)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="font-bold text-[#0F294A] mb-1">Tap Unavailable Time Slots:</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {effectiveSlots
+                          .filter(
+                            (sl) =>
+                              currentTeacher.shift === 'Both' || sl.shift === currentTeacher.shift
+                          )
+                          .map((sl) => {
+                            const blocked = selfUnavailSlots.includes(sl.index);
+                            return (
+                              <button
+                                key={sl.index}
+                                type="button"
+                                onClick={() =>
+                                  setSelfUnavailSlots((prev) =>
+                                    prev.includes(sl.index)
+                                      ? prev.filter((x) => x !== sl.index)
+                                      : [...prev, sl.index]
+                                  )
+                                }
+                                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold tabular-nums cursor-pointer ${
+                                  blocked
+                                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                                    : 'border-slate-200 bg-[#F8FAFC] text-slate-700'
+                                }`}
+                              >
+                                {sl.startTime}–{sl.endTime}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+
+                    {selfStatus && (
+                      <p
+                        className={`rounded-xl px-3 py-2 text-xs font-bold ${
+                          selfStatus.type === 'ok'
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {selfStatus.text}
+                      </p>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={selfSaving}
+                      className="min-h-[42px] w-full rounded-xl bg-[#0F294A] text-xs font-extrabold text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {selfSaving ? 'Saving Workload...' : 'Save Workload & Availability'}
+                    </button>
+                  </form>
+                )}
 
                 <div className="space-y-2.5">
                   <h2 className="font-display text-base font-extrabold text-[#0F294A] px-0.5">
@@ -1946,7 +2161,7 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                 {portalData && (
                   <div className="space-y-3 pt-2">
                     {portalData.semesterPackage && (
-                      <div className="rounded-2xl border border-blue-200 bg-[#EFF6FF]/70 p-4 text-xs space-y-1">
+                      <div className="rounded-2xl border border-blue-200 bg-[#EFF6FF]/70 p-4 text-xs space-y-1.5">
                         <p className="font-extrabold text-[#0F294A]">
                           Semester Package ({portalData.semesterPackage.academicTerm})
                         </p>
@@ -1955,115 +2170,92 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                         </p>
                         <p className="text-slate-600">
                           {portalData.semesterPackage.subjectsCount} Courses ·{' '}
+                          {portalData.semesterPackage.totalCreditHours ?? 0} CH ·{' '}
                           {portalData.semesterPackage.timetableSessions} Weekly Sessions
                         </p>
+                        {portalData.semesterPackage.syllabusSummary && (
+                          <p className="text-[11px] text-slate-700 pt-1">
+                            {portalData.semesterPackage.syllabusSummary}
+                          </p>
+                        )}
                       </div>
                     )}
 
-                    {onSaveCourseRegistration && (
-                      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-                        <div className="flex items-center justify-between gap-2">
+                    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
                           <h2 className="font-display text-sm font-extrabold text-[#0F294A]">
-                            Course &amp; Credit Registration (21 CH Max)
+                            Allotted HEC Subjects &amp; Credit Hours
                           </h2>
-                          <span className="font-mono text-xs font-extrabold text-[#1D4ED8] tabular-nums">
-                            {portalData.subjects.reduce((sum, s) => {
-                              const cfg = mobCourseMap[s.id];
-                              return cfg?.selected ? sum + Math.max(1, s.lecturesPerWeek || 3) : sum;
-                            }, 0)}{' '}
-                            / 21 CH
-                          </span>
+                          <p className="text-[11px] text-slate-500">
+                            Official HEC scheme assigned by University Admin · Read-Only
+                          </p>
                         </div>
-                        <div className="space-y-2">
-                          {portalData.subjects.map((sub) => {
-                            const cfg = mobCourseMap[sub.id] || {
-                              selected: false,
-                              tag: 'Regular' as CourseRegistrationTag,
-                            };
+                        <span className="font-mono text-xs font-extrabold text-[#1D4ED8] tabular-nums">
+                          {portalData.courseRegistration?.totalCredits ??
+                            portalData.semesterPackage?.totalCreditHours ??
+                            portalData.subjects.reduce(
+                              (sum, s) => sum + (s.creditHours ?? Math.max(1, s.lecturesPerWeek || 3)),
+                              0
+                            )}{' '}
+                          CH
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-bold text-slate-600">
+                        Academic Status:{' '}
+                        <span className="text-[#0F294A]">
+                          {portalData.student.academicTag || 'Regular'}
+                        </span>
+                      </p>
+                      <div className="space-y-2">
+                        {portalData.courseRegistration && portalData.courseRegistration.courses.length > 0 ? (
+                          portalData.courseRegistration.courses.map((c) => {
+                            const subObj = subjectMap.get(c.subjectId);
+                            const hecFmt = subObj?.hecCreditFormat || `${c.creditHours}+0`;
                             return (
                               <div
-                                key={sub.id}
+                                key={c.subjectId}
                                 className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-2.5 text-xs"
                               >
-                                <label className="flex items-center gap-2 min-w-0">
-                                  <input
-                                    type="checkbox"
-                                    checked={cfg.selected}
-                                    onChange={(e) =>
-                                      setMobCourseMap((prev) => ({
-                                        ...prev,
-                                        [sub.id]: {
-                                          selected: e.target.checked,
-                                          tag: prev[sub.id]?.tag || 'Regular',
-                                        },
-                                      }))
-                                    }
-                                    className="h-4 w-4 accent-[#0F294A]"
-                                  />
-                                  <span className="truncate font-bold text-[#0F294A]">
-                                    {sub.code} ({sub.lecturesPerWeek} CH)
-                                  </span>
-                                </label>
-                                <select
-                                  value={cfg.tag}
-                                  disabled={!cfg.selected}
-                                  onChange={(e) =>
-                                    setMobCourseMap((prev) => ({
-                                      ...prev,
-                                      [sub.id]: {
-                                        selected: true,
-                                        tag: e.target.value as CourseRegistrationTag,
-                                      },
-                                    }))
-                                  }
-                                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold"
+                                <div className="min-w-0">
+                                  <p className="truncate font-bold text-[#0F294A]">
+                                    {c.code} — {c.name}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 font-mono">
+                                    {hecFmt} ({c.creditHours} CH)
+                                  </p>
+                                </div>
+                                <span
+                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-extrabold shrink-0 ${
+                                    c.tag === 'Repeater'
+                                      ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                      : c.tag === 'Improver'
+                                      ? 'border-blue-300 bg-blue-50 text-blue-800'
+                                      : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  }`}
                                 >
-                                  <option value="Regular">Regular</option>
-                                  <option value="Repeater">Repeater</option>
-                                  <option value="Improver">Improver</option>
-                                </select>
+                                  {c.tag}
+                                </span>
                               </div>
                             );
-                          })}
-                        </div>
-                        {mobCourseMsg && (
-                          <p
-                            className={`rounded-xl px-3 py-2 text-xs font-bold ${
-                              mobCourseMsg.type === 'ok'
-                                ? 'bg-emerald-50 text-emerald-800'
-                                : 'bg-rose-50 text-rose-700'
-                            }`}
-                          >
-                            {mobCourseMsg.text}
-                          </p>
+                          })
+                        ) : (
+                          portalData.subjects.map((sub) => (
+                            <div
+                              key={sub.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-2.5 text-xs"
+                            >
+                              <span className="truncate font-bold text-[#0F294A]">
+                                {sub.code} — {sub.name}
+                              </span>
+                              <span className="font-mono text-[11px] font-bold text-[#1D4ED8] shrink-0">
+                                {sub.hecCreditFormat || `${sub.creditHours ?? sub.lecturesPerWeek ?? 3}+0`}
+                              </span>
+                            </div>
+                          ))
                         )}
-                        <button
-                          type="button"
-                          disabled={mobCourseBusy}
-                          onClick={async () => {
-                            const selectedCourses = Object.entries(mobCourseMap)
-                              .filter(([, cfg]) => cfg.selected)
-                              .map(([subjectId, cfg]) => ({ subjectId, tag: cfg.tag }));
-                            setMobCourseBusy(true);
-                            setMobCourseMsg(null);
-                            const res = await onSaveCourseRegistration({
-                              studentId: portalData.student.id,
-                              selectedCourses,
-                              maxCreditHours: 21,
-                            });
-                            setMobCourseBusy(false);
-                            setMobCourseMsg(
-                              res.ok
-                                ? { type: 'ok', text: 'Course registration updated.' }
-                                : { type: 'err', text: res.error || 'Could not save registration.' }
-                            );
-                          }}
-                          className="min-h-[42px] w-full rounded-xl bg-[#0F294A] text-xs font-extrabold text-white"
-                        >
-                          {mobCourseBusy ? 'Saving...' : 'Save Course Registration'}
-                        </button>
                       </div>
-                    )}
+                    </div>
                   </div>
                 )}
               </>

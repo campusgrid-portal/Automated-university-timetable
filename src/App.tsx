@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Eye, EyeOff, KeyRound, X } from 'lucide-react';
 import { AdminManagementTab } from './components/AdminManagementTab';
-import { AdmissionApplicationForm, AdmissionsPortalTab } from './components/AdmissionsPortalTab';
+import { AdmissionsPortalTab } from './components/AdmissionsPortalTab';
 import { AttendanceTab } from './components/AttendanceTab';
 import { AuditLogsTab } from './components/AuditLogsTab';
 import { BackupRecoveryTab } from './components/BackupRecoveryTab';
@@ -120,11 +120,9 @@ import {
   saveAuthSession,
   saveCachedState,
   saveCampusApi,
-  saveStudentCourseRegistrationApi,
   scanQrAttendanceTokenApi,
   sendEmailNotificationApi,
   sendUnpaidFeeAlertsApi,
-  submitAdmissionApplicationApi,
   submitTeacherFeedbackApi,
   syncCloudStateApi,
   toggleAdmissionsAndPortalUrlApi,
@@ -135,9 +133,11 @@ import {
   updateRoomApi,
   updateSectionApi,
   updateShiftSettingsApi,
+  updateStudentAcademicTagApi,
   updateStudentFeeStatusApi,
   updateSubjectApi,
   updateTeacherApi,
+  updateTeacherSelfProfileApi,
   updateUniversitySettingsApi,
   verifyAdminSession,
 } from './utils/api';
@@ -197,15 +197,11 @@ export default function App() {
   const [ratingSummaries, setRatingSummaries] = useState<TeacherRatingSummary[]>([]);
   const [feedbackLoading, setFeedbackLoading] = useState(false);
 
-  // University ERP State (Student Portal, Paid-Only Exam List, Public Admission Modal)
+  // University ERP State (Student Portal, Paid-Only Exam List, Data Importer)
   const [studentPortalData, setStudentPortalData] = useState<StudentPortalData | null>(null);
   const [studentPortalLoading, setStudentPortalLoading] = useState(false);
   const [adminExamNotifications, setAdminExamNotifications] = useState<ExamNotification[]>([]);
   const [showDataImportModal, setShowDataImportModal] = useState(false);
-  const [showPublicAdmissionModal, setShowPublicAdmissionModal] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('admission-form') === '1';
-  });
 
   const [timetableJump, setTimetableJump] = useState<TimetableJumpRequest | null>(null);
   const [manageJump, setManageJump] = useState<{
@@ -978,30 +974,6 @@ export default function App() {
     }
   };
 
-  const handleSubmitAdmissionApplication = async (payload: {
-    fullName: string;
-    email: string;
-    phone: string;
-    cnicOrId: string;
-    departmentId: string;
-    preferredShift: ShiftType;
-    marksObtained: number;
-    totalMarks: number;
-    documentsSubmitted: { transcript: boolean; idCard: boolean; photo: boolean };
-  }) => {
-    try {
-      const res = await submitAdmissionApplicationApi(payload);
-      setState(res.state);
-      saveCachedState(res.state);
-      return { ok: true, application: res.application };
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : 'Unable to submit admission application.',
-      };
-    }
-  };
-
   const handleRunMeritSelection = async (options?: {
     minRequiredPercentage?: number;
     defaultFeeAmount?: number;
@@ -1068,6 +1040,7 @@ export default function App() {
   const handleToggleAdmissionsPortal = async (payload: {
     admissionsOpen?: boolean;
     admissionPortalUrl?: string;
+    meritListUrl?: string;
   }): Promise<{ ok: boolean; error?: string }> => {
     const token = await getFreshAdminToken(true);
     if (!token) return { ok: false, error: 'Admin sign-in is required.' };
@@ -1086,13 +1059,23 @@ export default function App() {
 
   const handleImportAdmissionsUrl = async (payload: {
     url?: string;
+    urlKind?: 'admission' | 'merit' | 'portal' | 'merit_list';
     rawPayload?: string;
     defaultDepartmentId?: string;
   }) => {
     const token = await getFreshAdminToken(true);
     if (!token) return { ok: false, error: 'Admin sign-in is required.' };
     try {
-      const res = await importAdmissionsFromUrlOrTextApi(token, payload);
+      const normalizedUrlKind =
+        payload.urlKind === 'merit_list' || payload.urlKind === 'merit'
+          ? 'merit'
+          : payload.urlKind === 'portal' || payload.urlKind === 'admission'
+          ? 'admission'
+          : undefined;
+      const res = await importAdmissionsFromUrlOrTextApi(token, {
+        ...payload,
+        urlKind: normalizedUrlKind,
+      });
       setState(res.state);
       saveCachedState(res.state);
       return { ok: true, importedCount: res.importedCount };
@@ -1122,25 +1105,6 @@ export default function App() {
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to complete paid onboarding.',
-      };
-    }
-  };
-
-  const handleSaveCourseRegistration = async (payload: {
-    studentId: string;
-    selectedCourses: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
-    maxCreditHours?: number;
-  }): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const res = await saveStudentCourseRegistrationApi(payload);
-      setState(res.state);
-      saveCachedState(res.state);
-      setStudentPortalData(res.portal);
-      return { ok: true };
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : 'Could not save course registration.',
       };
     }
   };
@@ -1251,6 +1215,27 @@ export default function App() {
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to update fee status.',
+      };
+    }
+  };
+
+  const handleUpdateStudentAcademicTag = async (payload: {
+    studentId: string;
+    academicTag: CourseRegistrationTag;
+    retakeSubjectIds?: string[];
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await updateStudentAcademicTagApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      void loadAdminSecurityData(sessionRef.current);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to update student academic tag.',
       };
     }
   };
@@ -1789,6 +1774,26 @@ export default function App() {
     }
   };
 
+  const handleUpdateTeacherSelfProfile = async (payload: {
+    teacherId: string;
+    maxCreditHoursPerSemester?: number;
+    unavailableDays?: DayOfWeek[];
+    unavailableSlots?: number[];
+    preferenceNotes?: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await updateTeacherSelfProfileApi(payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to update teacher workload preferences.',
+      };
+    }
+  };
+
   const handleDeleteTeacher = async (teacherId: string) => {
     const token = await getFreshAdminToken();
     if (!token) return;
@@ -2196,40 +2201,6 @@ export default function App() {
     );
   }
 
-  const publicAdmissionModal = showPublicAdmissionModal ? (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-4">
-          <div>
-            <h2 className="font-display text-lg font-extrabold text-[#0F294A]">
-              Online Admission &amp; Merit Portal
-            </h2>
-            <p className="text-xs text-slate-600">
-              Submit your academic details and required eligibility documents for automated merit evaluation.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowPublicAdmissionModal(false)}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-[#0F294A] cursor-pointer"
-            aria-label="Close admission form"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-        <AdmissionApplicationForm
-          state={state}
-          onSubmitApplication={handleSubmitAdmissionApplication}
-          onClose={() => setShowPublicAdmissionModal(false)}
-        />
-      </div>
-    </div>
-  ) : null;
-
   if (activeScreen === 'landing') {
     return (
       <>
@@ -2254,9 +2225,7 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           onOpenTeacherForm={() => openTeacherIntakeForm('all')}
-          onOpenAdmissionForm={() => setShowPublicAdmissionModal(true)}
         />
-        {publicAdmissionModal}
         <OfflineIndicator />
       </>
     );
@@ -2270,7 +2239,6 @@ export default function App() {
           highlightedPortal={highlightedPortal}
           onAuthenticated={handleAuthenticated}
           onOpenTeacherForm={() => openTeacherIntakeForm('all')}
-          onOpenAdmissionForm={() => setShowPublicAdmissionModal(true)}
           onBackToHome={() => {
             setHighlightedPortal(null);
             setActiveScreen('landing');
@@ -2278,7 +2246,6 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         />
-        {publicAdmissionModal}
         <OfflineIndicator />
       </>
     );
@@ -2318,8 +2285,8 @@ export default function App() {
           onSubmitFeedback={handleSubmitTeacherFeedback}
           onCreateQrSession={session.role === 'teacher' ? handleCreateQrSession : undefined}
           onScanQrToken={session.role === 'student' ? handleScanQrToken : undefined}
-          onSaveCourseRegistration={
-            session.role === 'student' ? handleSaveCourseRegistration : undefined
+          onUpdateTeacherSelfProfile={
+            session.role === 'teacher' ? handleUpdateTeacherSelfProfile : undefined
           }
         />
         <OfflineIndicator />
@@ -2430,7 +2397,6 @@ export default function App() {
               portalData={studentPortalData}
               isLoading={studentPortalLoading}
               onNavigateTab={navigateToAppTab}
-              onSaveCourseRegistration={handleSaveCourseRegistration}
               onScanQrToken={handleScanQrToken}
             />
           )}
@@ -2497,7 +2463,6 @@ export default function App() {
               state={state}
               allowedDepartmentIds={allowedDepartmentIds}
               isSuperAdmin={isSuperAdmin}
-              onSubmitApplication={handleSubmitAdmissionApplication}
               onRunMeritSelection={handleRunMeritSelection}
               onToggleAdmissionsPortal={handleToggleAdmissionsPortal}
               onImportAdmissionsUrl={handleImportAdmissionsUrl}
@@ -2512,6 +2477,7 @@ export default function App() {
               allowedDepartmentIds={allowedDepartmentIds}
               isSuperAdmin={isSuperAdmin}
               onUpdateStudentFeeStatus={handleUpdateStudentFeeStatus}
+              onUpdateStudentAcademicTag={handleUpdateStudentAcademicTag}
               onSendUnpaidFeeAlerts={handleSendUnpaidFeeAlerts}
               onCreateExamNotification={handleCreateExamNotification}
               onDeleteExamNotification={handleDeleteExamNotification}
@@ -2626,6 +2592,9 @@ export default function App() {
                 session.role === 'admin' ? handleReassignClassTeacher : undefined
               }
               onGenerateScopedTimetable={handleGenerateTimetable}
+              onUpdateTeacherSelfProfile={
+                session.role === 'teacher' ? handleUpdateTeacherSelfProfile : undefined
+              }
             />
           )}
 

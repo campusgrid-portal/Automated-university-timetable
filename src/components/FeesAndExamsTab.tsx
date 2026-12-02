@@ -15,10 +15,12 @@ import {
 } from 'lucide-react';
 import type {
   AppState,
+  CourseRegistrationTag,
   ExamNotification,
   ExamSeatingEntry,
   FeeStatus,
   ShiftType,
+  StudentAccount,
 } from '../types/timetable';
 
 interface FeesAndExamsTabProps {
@@ -74,6 +76,11 @@ interface FeesAndExamsTabProps {
     skippedUnpaidCount?: number;
     error?: string;
   }>;
+  onUpdateStudentAcademicTag?: (payload: {
+    studentId: string;
+    academicTag: CourseRegistrationTag;
+    retakeSubjectIds?: string[];
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
@@ -87,6 +94,7 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
   onDeleteExamNotification,
   onCreateStudent,
   onAutoGenerateExamDatesheet,
+  onUpdateStudentAcademicTag,
 }) => {
   const { departments } = state;
   const students = state.students ?? [];
@@ -142,6 +150,12 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
   );
   const [dsDept, setDsDept] = useState<string>('all');
   const [generatingDs, setGeneratingDs] = useState(false);
+
+  // Admin-only Regular / Repeater / Improver tagging modal
+  const [tagModalStudent, setTagModalStudent] = useState<StudentAccount | null>(null);
+  const [tagValue, setTagValue] = useState<CourseRegistrationTag>('Regular');
+  const [retakeIds, setRetakeIds] = useState<string[]>([]);
+  const [savingTag, setSavingTag] = useState(false);
 
   const scopedStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -458,6 +472,12 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
                         <p className="font-mono text-[11px] text-slate-500">
                           {stu.rollNumber} · {deptMap.get(stu.departmentId)?.code} · Sem {stu.semester} {stu.section}
                         </p>
+                        <p className="mt-0.5 text-[10px] font-bold text-[#1D4ED8]">
+                          HEC Tag: {stu.academicTag || 'Regular'}
+                          {stu.retakeSubjectIds && stu.retakeSubjectIds.length > 0
+                            ? ` · ${stu.retakeSubjectIds.length} Extra/Repeat Subject(s)`
+                            : ''}
+                        </p>
                       </td>
                       <td className="px-4 py-2.5 font-mono text-[11px] text-slate-700">
                         {stu.challanNumber}
@@ -478,23 +498,38 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
                           {isPaid ? 'Exam Unlocked' : 'Exam Blocked'}
                         </span>
                       </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          disabled={updatingId === stu.id}
-                          onClick={() => handleToggleFee(stu.id, stu.feeStatus)}
-                          className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
-                            isPaid
-                              ? 'border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700'
-                              : 'bg-emerald-700 text-white hover:bg-emerald-800'
-                          }`}
-                        >
-                          {updatingId === stu.id
-                            ? 'Saving...'
-                            : isPaid
-                            ? 'Mark Unpaid'
-                            : 'Mark Paid'}
-                        </button>
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {onUpdateStudentAcademicTag && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTagModalStudent(stu);
+                                setTagValue(stu.academicTag || 'Regular');
+                                setRetakeIds([...(stu.retakeSubjectIds ?? [])]);
+                              }}
+                              className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] font-extrabold text-[#1D4ED8] hover:bg-blue-100 cursor-pointer"
+                            >
+                              Tag / Repeater
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={updatingId === stu.id}
+                            onClick={() => handleToggleFee(stu.id, stu.feeStatus)}
+                            className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                              isPaid
+                                ? 'border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700'
+                                : 'bg-emerald-700 text-white hover:bg-emerald-800'
+                            }`}
+                          >
+                            {updatingId === stu.id
+                              ? 'Saving...'
+                              : isPaid
+                              ? 'Mark Unpaid'
+                              : 'Mark Paid'}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -953,6 +988,131 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
                 >
                   <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
                   {savingStudent ? 'Saving...' : 'Enroll Student'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin-Only Student Academic Tag (Regular / Repeater / Improver) & Retake Subjects Modal */}
+      {tagModalStudent && onUpdateStudentAcademicTag && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-lg font-extrabold text-[#0F294A]">
+                  Admin HEC Registration Tag &amp; Repeat Subjects
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {tagModalStudent.name} ({tagModalStudent.rollNumber}) · Students cannot change credit hours or tags.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTagModalStudent(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingTag(true);
+                const res = await onUpdateStudentAcademicTag({
+                  studentId: tagModalStudent.id,
+                  academicTag: tagValue,
+                  retakeSubjectIds: tagValue === 'Regular' ? [] : retakeIds,
+                });
+                setSavingTag(false);
+                if (!res.ok) {
+                  setStatusBanner(res.error || 'Could not update student HEC tag.');
+                  return;
+                }
+                setStatusBanner(
+                  `Updated ${tagModalStudent.rollNumber} to ${tagValue}${
+                    tagValue !== 'Regular' ? ` (${retakeIds.length} repeat/improve subject(s))` : ''
+                  }.`
+                );
+                setTagModalStudent(null);
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-bold text-[#0F294A] mb-1">
+                  HEC Student Standing
+                </label>
+                <select
+                  value={tagValue}
+                  onChange={(e) => setTagValue(e.target.value as CourseRegistrationTag)}
+                  className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-extrabold text-[#0F294A]"
+                >
+                  <option value="Regular">Regular (Standard HEC Semester Load)</option>
+                  <option value="Repeater">Repeater (Assign Failed/Repeat Subjects)</option>
+                  <option value="Improver">Improver (Assign Grade-Improvement Subjects)</option>
+                </select>
+              </div>
+
+              {tagValue !== 'Regular' && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-[#0F294A]">
+                    Extra / Repeat Department Subjects
+                  </label>
+                  <div className="max-h-52 overflow-y-auto space-y-1.5 rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                    {state.subjects
+                      .filter((s) => s.departmentId === tagModalStudent.departmentId)
+                      .map((sub) => {
+                        const checked = retakeIds.includes(sub.id);
+                        return (
+                          <label
+                            key={sub.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2 font-bold text-[#0F294A]">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setRetakeIds((prev) => Array.from(new Set([...prev, sub.id])));
+                                  } else {
+                                    setRetakeIds((prev) => prev.filter((id) => id !== sub.id));
+                                  }
+                                }}
+                                className="h-4 w-4 accent-[#0F294A]"
+                              />
+                              {sub.code} — {sub.name}
+                            </span>
+                            <span className="font-mono text-[11px] font-bold text-[#1D4ED8]">
+                              Sem {sub.semester} · {sub.hecCreditFormat || `${sub.lecturesPerWeek}+0`}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setTagModalStudent(null)}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTag}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer"
+                >
+                  {savingTag ? 'Saving...' : 'Save HEC Assignment'}
                 </button>
               </div>
             </form>

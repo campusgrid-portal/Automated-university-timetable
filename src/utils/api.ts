@@ -56,6 +56,7 @@ import {
   DEFAULT_STUDENT_PASSWORD_HINT,
   buildStudentPortalSnapshot,
   generateClashFreeExamDatesheetAndSeating,
+  getSubjectCreditBreakdown,
   normalizeShiftConfig,
   onboardPaidStudentFromApplication,
   parseAdmissionsFromPayload,
@@ -153,6 +154,7 @@ interface StoredUniversitySettings {
   maxSectionCapacity?: number;
   admissionsOpen?: boolean;
   admissionPortalUrl?: string;
+  meritListUrl?: string;
   semesterStartDate?: string;
   semesterEndDate?: string;
   saasPlan?: SaasPlanConfig;
@@ -1023,6 +1025,7 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       shift: normalizeTeacherShift(t.shift),
       maxLecturesPerDay: t.maxLecturesPerDay,
       maxLecturesPerWeek: t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12),
+      maxCreditHoursPerSemester: t.maxCreditHoursPerSemester,
       unavailableDays: Array.isArray(t.unavailableDays) ? t.unavailableDays : [],
       unavailableSlots: Array.isArray(t.unavailableSlots) ? t.unavailableSlots : [],
       preferredDays: Array.isArray(t.preferredDays) ? t.preferredDays : [],
@@ -1078,6 +1081,10 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
           ? ('Lab' as const)
           : undefined,
       requiredEquipment: s.requiredEquipment || undefined,
+      hecCreditFormat: s.hecCreditFormat,
+      theoryCredits: s.theoryCredits,
+      labCredits: s.labCredits,
+      creditHours: s.creditHours,
       lecturesPerWeek: s.lecturesPerWeek,
       teacherId: s.teacherId || '',
     }))
@@ -1140,9 +1147,10 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       semestersCount: dbObj.settings.semestersCount || 8,
       shiftConfig,
       dynamicTimeSlots,
-      maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? shiftConfig.maxSectionCapacity ?? 50,
+      maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? shiftConfig.maxSectionCapacity ?? 40,
       admissionsOpen: dbObj.settings.admissionsOpen !== false,
       admissionPortalUrl: dbObj.settings.admissionPortalUrl || '',
+      meritListUrl: dbObj.settings.meritListUrl || '',
       semesterStartDate: dbObj.settings.semesterStartDate || '2026-09-07',
       semesterEndDate: dbObj.settings.semesterEndDate || '2027-01-15',
       campuses: Array.isArray(dbObj.campuses) ? [...dbObj.campuses] : [],
@@ -3212,6 +3220,7 @@ export async function updateUniversitySettingsApi(
     maxSectionCapacity?: number;
     admissionsOpen?: boolean;
     admissionPortalUrl?: string;
+    meritListUrl?: string;
     semesterStartDate?: string;
     semesterEndDate?: string;
     saasPlan?: SaasPlanConfig;
@@ -3219,6 +3228,24 @@ export async function updateUniversitySettingsApi(
 ): Promise<{ version: number; state: AppState }> {
   const dbObj = getLocalDb();
   const admin = requireSuperAdminCtx(dbObj, token);
+
+  const validateSafeHttpUrl = (raw?: string): string | undefined => {
+    if (raw === undefined) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        throw new Error('Only http:// or https:// URLs are allowed.');
+      }
+      return trimmed;
+    } catch {
+      throw new Error('Invalid external portal or merit list URL (must start with http:// or https://).');
+    }
+  };
+
+  const validatedAdmissionUrl = validateSafeHttpUrl(payload.admissionPortalUrl);
+  const validatedMeritUrl = validateSafeHttpUrl(payload.meritListUrl);
 
   const universityName = payload.universityName?.trim() || '';
   const rawShort = (payload.universityShortName ?? '').trim();
@@ -3249,8 +3276,8 @@ export async function updateUniversitySettingsApi(
   const semestersCount = Math.max(2, Math.min(12, Number(payload.semestersCount) || 8));
   const maxSectionCapacity =
     payload.maxSectionCapacity !== undefined
-      ? Math.max(15, Math.min(150, Math.round(Number(payload.maxSectionCapacity) || 50)))
-      : dbObj.settings.maxSectionCapacity ?? 50;
+      ? Math.max(15, Math.min(150, Math.round(Number(payload.maxSectionCapacity) || 40)))
+      : dbObj.settings.maxSectionCapacity ?? 40;
 
   if (universityName.length < 2 || universityName.length > 80) {
     throw new Error('University name must be 2–80 characters.');
@@ -3278,9 +3305,13 @@ export async function updateUniversitySettingsApi(
         ? Boolean(payload.admissionsOpen)
         : dbObj.settings.admissionsOpen !== false,
     admissionPortalUrl:
-      payload.admissionPortalUrl !== undefined
-        ? payload.admissionPortalUrl.trim()
+      validatedAdmissionUrl !== undefined
+        ? validatedAdmissionUrl
         : dbObj.settings.admissionPortalUrl || '',
+    meritListUrl:
+      validatedMeritUrl !== undefined
+        ? validatedMeritUrl
+        : dbObj.settings.meritListUrl || '',
     semesterStartDate:
       payload.semesterStartDate?.trim() || dbObj.settings.semesterStartDate || '2026-09-07',
     semesterEndDate:
@@ -4080,6 +4111,10 @@ export async function addTeacherApi(
       2,
       Math.min(30, Number(teacher.maxLecturesPerWeek) || (shift === 'Both' ? 16 : 12))
     ),
+    maxCreditHoursPerSemester:
+      teacher.maxCreditHoursPerSemester !== undefined
+        ? Math.max(3, Math.min(24, Number(teacher.maxCreditHoursPerSemester)))
+        : undefined,
     unavailableDays: Array.isArray(teacher.unavailableDays) ? teacher.unavailableDays : [],
     unavailableSlots: Array.isArray(teacher.unavailableSlots)
       ? teacher.unavailableSlots.map(Number).filter((n) => !Number.isNaN(n))
@@ -4258,6 +4293,10 @@ export async function updateTeacherApi(
       teacher.maxLecturesPerWeek !== undefined
         ? Math.max(2, Math.min(30, Number(teacher.maxLecturesPerWeek) || 12))
         : existing.maxLecturesPerWeek ?? (existing.shift === 'Both' ? 16 : 12),
+    maxCreditHoursPerSemester:
+      teacher.maxCreditHoursPerSemester !== undefined
+        ? Math.max(3, Math.min(24, Number(teacher.maxCreditHoursPerSemester)))
+        : existing.maxCreditHoursPerSemester,
     unavailableDays: Array.isArray(teacher.unavailableDays)
       ? teacher.unavailableDays
       : existing.unavailableDays ?? [],
@@ -4292,6 +4331,75 @@ export async function updateTeacherApi(
   );
   saveLocalDb(dbObj, 'state');
   return buildPublicAppState(dbObj);
+}
+
+export async function updateTeacherSelfProfileApi(payload: {
+  teacherId: string;
+  maxCreditHoursPerSemester?: number;
+  unavailableDays?: DayOfWeek[];
+  unavailableSlots?: number[];
+  preferenceNotes?: string;
+}): Promise<{ teacher: Teacher; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const idx = dbObj.teachers.findIndex((t) => t.id === payload.teacherId);
+  if (idx === -1) {
+    throw new Error('Teacher profile not found.');
+  }
+
+  const validDays = new Set<DayOfWeek>(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']);
+  const nextDays = Array.isArray(payload.unavailableDays)
+    ? Array.from(new Set(payload.unavailableDays.filter((d): d is DayOfWeek => validDays.has(d))))
+    : dbObj.teachers[idx].unavailableDays ?? [];
+  const nextSlots = Array.isArray(payload.unavailableSlots)
+    ? Array.from(
+        new Set(
+          payload.unavailableSlots
+            .map(Number)
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 20)
+        )
+      )
+    : dbObj.teachers[idx].unavailableSlots ?? [];
+  const nextMaxCreditHours =
+    payload.maxCreditHoursPerSemester !== undefined
+      ? Math.max(3, Math.min(24, Math.round(Number(payload.maxCreditHoursPerSemester) || 12)))
+      : dbObj.teachers[idx].maxCreditHoursPerSemester ?? 12;
+
+  const updated: Teacher = {
+    ...dbObj.teachers[idx],
+    maxCreditHoursPerSemester: nextMaxCreditHours,
+    maxLecturesPerWeek: Math.min(
+      dbObj.teachers[idx].maxLecturesPerWeek ?? 16,
+      nextMaxCreditHours
+    ),
+    unavailableDays: nextDays,
+    unavailableSlots: nextSlots,
+    preferenceNotes:
+      payload.preferenceNotes !== undefined
+        ? payload.preferenceNotes.trim() || undefined
+        : dbObj.teachers[idx].preferenceNotes,
+  };
+
+  dbObj.teachers[idx] = updated;
+
+  const teacherSubIds = dbObj.subjects.filter((s) => s.teacherId === updated.id);
+  if (teacherSubIds.length > 0 && dbObj.rooms.length > 0) {
+    const publicState = buildPublicAppState(dbObj);
+    const regenerated = generateTimetable({
+      departments: publicState.state.departments,
+      semestersCount: publicState.state.semestersCount,
+      teachers: publicState.state.teachers,
+      rooms: publicState.state.rooms,
+      subjects: publicState.state.subjects,
+      timeSlots: publicState.state.dynamicTimeSlots,
+      seed: Date.now() % 1000000,
+    });
+    dbObj.timetable = regenerated.timetable;
+    dbObj.unscheduledSubjects = regenerated.verification.unscheduledSubjects || [];
+  }
+
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, 'state');
+  return { teacher: updated, ...buildPublicAppState(dbObj) };
 }
 
 export async function deleteTeacherApi(
@@ -4549,6 +4657,16 @@ export async function addSubjectApi(
   );
   const parentDept = subject.parentDepartmentId?.trim() || deptId;
 
+  const creditInfo = getSubjectCreditBreakdown({
+    lecturesPerWeek: totalLectures,
+    isLab,
+    labHoursPerWeek,
+    hecCreditFormat: subject.hecCreditFormat,
+    theoryCredits: subject.theoryCredits,
+    labCredits: subject.labCredits,
+    creditHours: subject.creditHours,
+  });
+
   const newSubject: Subject = {
     id: `sub-${Date.now()}-${randomHex(3)}`,
     code: subject.code.trim(),
@@ -4564,7 +4682,7 @@ export async function addSubjectApi(
       5,
       Math.min(
         250,
-        Number(subject.enrolledStudents) || resolvedSection?.enrolledStudents || (isLab ? 32 : 48)
+        Number(subject.enrolledStudents) || resolvedSection?.enrolledStudents || (isLab ? 32 : 40)
       )
     ),
     shift: link.shift,
@@ -4573,6 +4691,10 @@ export async function addSubjectApi(
     labHoursPerWeek,
     preferredLabType: isLab ? subject.preferredLabType || 'Lab' : undefined,
     requiredEquipment: isLab ? subject.requiredEquipment?.trim() || undefined : undefined,
+    hecCreditFormat: creditInfo.hecCreditFormat,
+    theoryCredits: creditInfo.theoryCredits,
+    labCredits: creditInfo.labCredits,
+    creditHours: creditInfo.creditHours,
     lecturesPerWeek: totalLectures,
     teacherId: normalizedTeacherId,
   };
@@ -4702,6 +4824,16 @@ export async function bulkImportSubjectsApi(
       enrolledStudents,
     });
 
+    const creditInfo = getSubjectCreditBreakdown({
+      lecturesPerWeek,
+      isLab,
+      labHoursPerWeek,
+      hecCreditFormat: (row as { hecCreditFormat?: string }).hecCreditFormat,
+      theoryCredits: (row as { theoryCredits?: number }).theoryCredits,
+      labCredits: (row as { labCredits?: number }).labCredits,
+      creditHours: (row as { creditHours?: number }).creditHours,
+    });
+
     toInsert.push({
       id: `sub-${Date.now()}-${idx}-${randomHex(3)}`,
       code,
@@ -4719,6 +4851,10 @@ export async function bulkImportSubjectsApi(
       isLab,
       labHoursPerWeek,
       preferredLabType: isLab ? 'Lab' : undefined,
+      hecCreditFormat: creditInfo.hecCreditFormat,
+      theoryCredits: creditInfo.theoryCredits,
+      labCredits: creditInfo.labCredits,
+      creditHours: creditInfo.creditHours,
       lecturesPerWeek,
       teacherId: matchedTeacher?.id || '',
     });
@@ -4866,6 +5002,16 @@ export async function updateSubjectApi(
         )
       : Array.from(new Set([finalDeptId, ...(existing.assignedDepartmentIds || [])]));
 
+  const creditInfo = getSubjectCreditBreakdown({
+    lecturesPerWeek: nextLectures,
+    isLab: nextIsLab,
+    labHoursPerWeek: nextLabHours,
+    hecCreditFormat: subject.hecCreditFormat ?? existing.hecCreditFormat,
+    theoryCredits: subject.theoryCredits ?? existing.theoryCredits,
+    labCredits: subject.labCredits ?? existing.labCredits,
+    creditHours: subject.creditHours ?? existing.creditHours,
+  });
+
   const updated: Subject = {
     ...existing,
     code: subject.code?.trim() || existing.code,
@@ -4882,8 +5028,8 @@ export async function updateSubjectApi(
     section: link.section,
     enrolledStudents:
       subject.enrolledStudents !== undefined
-        ? Math.max(5, Math.min(250, Number(subject.enrolledStudents) || 45))
-        : existing.enrolledStudents ?? 45,
+        ? Math.max(5, Math.min(250, Number(subject.enrolledStudents) || 40))
+        : existing.enrolledStudents ?? 40,
     shift: link.shift,
     subjectCategory:
       subject.subjectCategory !== undefined
@@ -4899,6 +5045,10 @@ export async function updateSubjectApi(
         ? subject.requiredEquipment.trim() || undefined
         : existing.requiredEquipment || undefined
       : undefined,
+    hecCreditFormat: creditInfo.hecCreditFormat,
+    theoryCredits: creditInfo.theoryCredits,
+    labCredits: creditInfo.labCredits,
+    creditHours: creditInfo.creditHours,
     lecturesPerWeek: nextLectures,
     teacherId: nextTeacherId,
   };
@@ -6297,10 +6447,10 @@ export async function updateShiftSettingsApi(
   });
   dbObj.settings.shiftConfig = shiftConfig;
   if (input.maxSectionCapacity !== undefined) {
-    dbObj.settings.maxSectionCapacity = shiftConfig.maxSectionCapacity ?? 50;
+    dbObj.settings.maxSectionCapacity = shiftConfig.maxSectionCapacity ?? 40;
     dbObj.sections = dbObj.sections.map((sec) => ({
       ...sec,
-      maxCapacity: shiftConfig.maxSectionCapacity ?? sec.maxCapacity ?? 50,
+      maxCapacity: shiftConfig.maxSectionCapacity ?? sec.maxCapacity ?? 40,
     }));
   }
 
@@ -6325,7 +6475,7 @@ export async function updateShiftSettingsApi(
     admin,
     'UPDATE_SHIFT_SETTINGS',
     'settings',
-    `Updated university shift timings (${shiftConfig.lectureDurationMinutes} min/lecture, cap ${shiftConfig.maxSectionCapacity || 50})${
+    `Updated university shift timings (${shiftConfig.lectureDurationMinutes} min/lecture, cap ${shiftConfig.maxSectionCapacity || 40})${
       regenerate ? ' and regenerated conflict-free timetable' : ''
     }.`
   );
@@ -6460,7 +6610,7 @@ export async function runMeritSelectionApi(
     existingStudents: existingPublicStudents,
     minRequiredPercentage: options?.minRequiredPercentage,
     defaultFeeAmount: options?.defaultFeeAmount,
-    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 50,
+    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 40,
   });
 
   const defaultPassHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
@@ -7259,15 +7409,34 @@ export async function deleteCampusApi(
 
 export async function toggleAdmissionsAndPortalUrlApi(
   token: string,
-  payload: { admissionsOpen?: boolean; admissionPortalUrl?: string }
+  payload: { admissionsOpen?: boolean; admissionPortalUrl?: string; meritListUrl?: string }
 ): Promise<{ version: number; state: AppState }> {
   const dbObj = getLocalDb();
   const admin = requireAdminCtx(dbObj, token);
+  const validateUrl = (raw: string | undefined): string | undefined => {
+    if (raw === undefined) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Only http:// or https:// URLs are allowed.');
+      }
+      return trimmed;
+    } catch {
+      throw new Error('External URL must start with http:// or https://');
+    }
+  };
   if (payload.admissionsOpen !== undefined) {
     dbObj.settings.admissionsOpen = Boolean(payload.admissionsOpen);
   }
-  if (payload.admissionPortalUrl !== undefined) {
-    dbObj.settings.admissionPortalUrl = payload.admissionPortalUrl.trim();
+  const safeAdmUrl = validateUrl(payload.admissionPortalUrl);
+  const safeMeritUrl = validateUrl(payload.meritListUrl);
+  if (safeAdmUrl !== undefined) {
+    dbObj.settings.admissionPortalUrl = safeAdmUrl;
+  }
+  if (safeMeritUrl !== undefined) {
+    dbObj.settings.meritListUrl = safeMeritUrl;
   }
   bumpVersion(dbObj);
   appendAuditLog(
@@ -7275,7 +7444,7 @@ export async function toggleAdmissionsAndPortalUrlApi(
     admin,
     'UPDATE_ADMISSION_PORTAL',
     'admissions',
-    `Admissions ${dbObj.settings.admissionsOpen ? 'OPENED' : 'CLOSED'} · Portal URL: ${dbObj.settings.admissionPortalUrl || 'Internal'}.`
+    `Admissions ${dbObj.settings.admissionsOpen ? 'OPENED' : 'CLOSED'} · Portal URL: ${dbObj.settings.admissionPortalUrl || 'Internal'} · Merit URL: ${dbObj.settings.meritListUrl || 'None'}.`
   );
   saveLocalDb(dbObj, 'state');
   return buildPublicAppState(dbObj);
@@ -7283,22 +7452,35 @@ export async function toggleAdmissionsAndPortalUrlApi(
 
 export async function importAdmissionsFromUrlOrTextApi(
   token: string,
-  payload: { url?: string; rawPayload?: string; defaultDepartmentId?: string }
+  payload: { url?: string; urlKind?: 'admission' | 'merit'; rawPayload?: string; defaultDepartmentId?: string }
 ): Promise<{ importedCount: number; version: number; state: AppState }> {
   const dbObj = getLocalDb();
   const admin = requireAdminCtx(dbObj, token);
   let textToParse = payload.rawPayload?.trim() || '';
-  const targetUrl = payload.url?.trim() || dbObj.settings.admissionPortalUrl || '';
+  const targetUrl =
+    payload.url?.trim() ||
+    (payload.urlKind === 'merit'
+      ? dbObj.settings.meritListUrl || dbObj.settings.admissionPortalUrl || ''
+      : dbObj.settings.admissionPortalUrl || dbObj.settings.meritListUrl || '');
   if (!textToParse && targetUrl) {
+    let parsedUrl: URL;
     try {
-      const resp = await fetch(targetUrl);
+      parsedUrl = new URL(targetUrl);
+    } catch {
+      throw new Error('External Admission / Merit List URL must be a valid http:// or https:// URL.');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new Error('Only http:// and https:// URLs are supported.');
+    }
+    try {
+      const resp = await fetch(parsedUrl.toString());
       if (!resp.ok) {
         throw new Error(`Portal URL responded with HTTP ${resp.status}`);
       }
       textToParse = await resp.text();
     } catch (err) {
       throw new Error(
-        `Could not fetch Admission Portal URL directly (${err instanceof Error ? err.message : 'CORS/network blocked'}). Paste the JSON/CSV payload or upload a file instead.`
+        `Could not fetch External URL directly (${err instanceof Error ? err.message : 'CORS/network blocked'}). Paste the JSON/CSV payload or upload a file instead.`
       );
     }
   }
@@ -7306,17 +7488,20 @@ export async function importAdmissionsFromUrlOrTextApi(
     payload.defaultDepartmentId || dbObj.departments[0]?.id || 'dept-cs';
   const parsedList = parseAdmissionsFromPayload(textToParse, fallbackDeptId, dbObj.departments);
   if (parsedList.length === 0) {
-    throw new Error('No valid applicant rows found in Admission Portal payload.');
+    throw new Error('No valid applicant rows found in Admission Portal / Merit List payload.');
   }
 
   const nowIso = new Date().toISOString();
   const existingCount = dbObj.admissions?.length || 0;
   const created: AdmissionApplication[] = parsedList.map((item, idx) => {
     const pct = item.totalMarks > 0 ? Math.round((item.marksObtained / item.totalMarks) * 10000) / 100 : 0;
+    const tracking = item.trackingId?.trim() || `TRK-2026-${String(existingCount + idx + 101).padStart(4, '0')}`;
     return {
       id: `adm-url-${Date.now()}-${idx}-${randomHex(2)}`,
-      applicationCode: `ADM-2026-${String(existingCount + idx + 101).padStart(4, '0')}`,
+      applicationCode: tracking,
+      trackingId: tracking,
       fullName: item.fullName,
+      fatherName: item.fatherName || undefined,
       email: item.email,
       phone: item.phone,
       cnicOrId: item.cnicOrId,
@@ -7325,6 +7510,7 @@ export async function importAdmissionsFromUrlOrTextApi(
       marksObtained: item.marksObtained,
       totalMarks: item.totalMarks,
       percentage: pct,
+      meritScore: item.meritScore ?? pct,
       minRequiredPercentage: item.minRequiredPercentage ?? 60,
       documentsSubmitted: item.documentsSubmitted,
       documentsVerified: false,
@@ -7335,7 +7521,11 @@ export async function importAdmissionsFromUrlOrTextApi(
   });
 
   if (targetUrl) {
-    dbObj.settings.admissionPortalUrl = targetUrl;
+    if (payload.urlKind === 'merit') {
+      dbObj.settings.meritListUrl = targetUrl;
+    } else {
+      dbObj.settings.admissionPortalUrl = targetUrl;
+    }
   }
   dbObj.admissions = [...created, ...(dbObj.admissions || [])];
   bumpVersion(dbObj);
@@ -7344,7 +7534,7 @@ export async function importAdmissionsFromUrlOrTextApi(
     admin,
     'IMPORT_ADMISSIONS_PORTAL',
     'admissions',
-    `Imported ${created.length} applicants from ${targetUrl || 'pasted payload'}.`
+    `Fetched ${created.length} student records from ${targetUrl || 'pasted JSON/CSV payload'}.`
   );
   saveLocalDb(dbObj, 'state');
   return { importedCount: created.length, ...buildPublicAppState(dbObj) };
@@ -7384,7 +7574,7 @@ export async function markAdmissionFeePaidAndOnboardApi(
     subjects: dbObj.subjects,
     timetable: dbObj.timetable,
     examNotifications: dbObj.examNotifications || [],
-    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 50,
+    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 40,
     semesterStartDate: dbObj.settings.semesterStartDate,
     semesterEndDate: dbObj.settings.semesterEndDate,
     academicTerm: dbObj.settings.academicTerm,
@@ -7508,6 +7698,105 @@ export async function saveStudentCourseRegistrationApi(payload: {
     portal,
     ...buildPublicAppState(dbObj),
   };
+}
+
+export async function updateStudentAcademicTagApi(
+  token: string,
+  payload: {
+    studentId: string;
+    academicTag: CourseRegistrationTag;
+    retakeSubjectIds?: string[];
+  }
+): Promise<{ student: StudentAccount; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const stu = (dbObj.students || []).find(
+    (s) => s.id === payload.studentId || s.rollNumber === payload.studentId
+  );
+  if (!stu) {
+    throw new Error('Student account not found.');
+  }
+  if (!canAccessDepartment(admin, stu.departmentId)) {
+    throw new Error('Unauthorized department for updating student registration tag.');
+  }
+  const allowedTags: CourseRegistrationTag[] = ['Regular', 'Repeater', 'Improver'];
+  const nextTag: CourseRegistrationTag = allowedTags.includes(payload.academicTag)
+    ? payload.academicTag
+    : 'Regular';
+  const validSubSet = new Set(dbObj.subjects.map((s) => s.id));
+  const nextRetakes =
+    nextTag === 'Regular'
+      ? []
+      : Array.from(
+          new Set((payload.retakeSubjectIds || []).filter((id) => validSubSet.has(id)))
+        );
+
+  stu.academicTag = nextTag;
+  stu.retakeSubjectIds = nextRetakes;
+
+  // Keep courseRegistrations synced as Admin-allotted read-only HEC record
+  const exactSectionSubs = dbObj.subjects.filter(
+    (s) =>
+      isSubjectAssignedToDepartment(s, stu.departmentId) &&
+      s.semester === stu.semester &&
+      (s.section || 'A') === (stu.section || 'A') &&
+      s.shift === stu.shift
+  );
+  const shiftFallbackSubs =
+    exactSectionSubs.length > 0
+      ? exactSectionSubs
+      : dbObj.subjects.filter(
+          (s) =>
+            isSubjectAssignedToDepartment(s, stu.departmentId) &&
+            s.semester === stu.semester &&
+            s.shift === stu.shift
+        );
+  const rawSectionSubs =
+    shiftFallbackSubs.length > 0
+      ? shiftFallbackSubs
+      : dbObj.subjects.filter(
+          (s) => isSubjectAssignedToDepartment(s, stu.departmentId) && s.semester === stu.semester
+        );
+  const seenSubCodes = new Set<string>();
+  const sectionSubs = rawSectionSubs.filter((s) => {
+    const key = `${s.code}|${s.semester}`;
+    if (seenSubCodes.has(key)) return false;
+    seenSubCodes.add(key);
+    return true;
+  });
+  const combinedCourses = [
+    ...sectionSubs.map((s) => ({ subjectId: s.id, tag: 'Regular' as CourseRegistrationTag })),
+    ...nextRetakes
+      .filter((id) => !sectionSubs.some((s) => s.id === id))
+      .map((id) => ({ subjectId: id, tag: nextTag })),
+  ];
+  const reg = validateAndBuildCourseRegistration({
+    studentId: stu.id,
+    academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
+    subjects: dbObj.subjects,
+    selectedCourses: combinedCourses,
+    maxCreditHours: 27,
+  });
+  if (reg.ok) {
+    dbObj.courseRegistrations = [
+      reg.registration,
+      ...(dbObj.courseRegistrations || []).filter((r) => r.studentId !== stu.id),
+    ];
+  }
+
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'UPDATE_STUDENT_ACADEMIC_TAG',
+    'students',
+    `Admin tagged ${stu.rollNumber} (${stu.name}) as ${nextTag}${nextRetakes.length ? ` with ${nextRetakes.length} extra repeat/improve course(s)` : ''}.`,
+    stu.id,
+    stu.departmentId
+  );
+  saveLocalDb(dbObj, 'state');
+  const { passwordHash: _ignored, ...safeStudent } = stu;
+  return { student: safeStudent, ...buildPublicAppState(dbObj) };
 }
 
 export async function createQrAttendanceSessionApi(payload: {
@@ -7805,6 +8094,14 @@ export async function performEmergencyScheduleActionApi(
     | { action: 'change_room'; entryId: string; newRoomId: string; reason?: string }
     | { action: 'assign_substitute'; entryId: string; substituteTeacherId: string; reason?: string }
     | {
+        action: 'reschedule_class';
+        entryId: string;
+        newDay: DayOfWeek;
+        newSlotIndex: number;
+        newRoomId?: string;
+        reason?: string;
+      }
+    | {
         action: 'extra_class';
         departmentId: string;
         subjectId: string;
@@ -7905,6 +8202,64 @@ export async function performEmergencyScheduleActionApi(
     alert = {
       id: `mba-sub-${Date.now()}`,
       title: `Substitute: ${subTeacher.name} (${sub?.code || 'Class'})`,
+      message: msg,
+      category: 'schedule_change',
+      departmentId: entry.departmentId,
+      semester: entry.semester,
+      section: entry.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: admin.fullName,
+      createdAt: nowIso,
+    };
+  } else if (payload.action === 'reschedule_class') {
+    const entry = dbObj.timetable.find((e) => e.id === payload.entryId);
+    if (!entry) throw new Error('Scheduled class not found.');
+    const targetDay = payload.newDay;
+    const targetSlot = Number(payload.newSlotIndex);
+    const targetRoomId = payload.newRoomId?.trim() || entry.roomId;
+    const room = dbObj.rooms.find((r) => r.id === targetRoomId);
+    if (!room) throw new Error('Target room not found.');
+
+    const roomClash = dbObj.timetable.find(
+      (e) => e.id !== entry.id && e.day === targetDay && e.slotIndex === targetSlot && e.roomId === targetRoomId
+    );
+    if (roomClash) {
+      throw new Error(`Room clash: ${room.code} is already booked on ${targetDay} ${slotLabel(targetSlot)}.`);
+    }
+    if (entry.teacherId) {
+      const teacherClash = dbObj.timetable.find(
+        (e) => e.id !== entry.id && e.day === targetDay && e.slotIndex === targetSlot && e.teacherId === entry.teacherId
+      );
+      if (teacherClash) {
+        throw new Error(`Teacher clash: instructor already has a lecture on ${targetDay} ${slotLabel(targetSlot)}.`);
+      }
+    }
+    const cohortClash = dbObj.timetable.find(
+      (e) =>
+        e.id !== entry.id &&
+        e.day === targetDay &&
+        e.slotIndex === targetSlot &&
+        e.departmentId === entry.departmentId &&
+        e.semester === entry.semester &&
+        (e.section || 'A') === (entry.section || 'A') &&
+        e.shift === entry.shift
+    );
+    if (cohortClash) {
+      throw new Error(`Class section clash: Sem ${entry.semester} Sec ${entry.section || 'A'} already has a class at that slot.`);
+    }
+
+    const oldDay = entry.day;
+    const oldSlot = entry.slotIndex;
+    const sub = dbObj.subjects.find((s) => s.id === entry.subjectId);
+    entry.day = targetDay;
+    entry.slotIndex = targetSlot;
+    entry.roomId = targetRoomId;
+
+    const msg = `CLASS RESCHEDULED: ${sub?.code || 'Class'} (Sem ${entry.semester} Sec ${entry.section || 'A'}) moved from ${oldDay} ${slotLabel(oldSlot)} to ${targetDay} (${slotLabel(targetSlot)}) in ${room.code}.${payload.reason ? ` Note: ${payload.reason}` : ''}`;
+    alert = {
+      id: `mba-rsc-${Date.now()}`,
+      title: `Class Rescheduled · ${sub?.code || 'Class'} -> ${targetDay}`,
       message: msg,
       category: 'schedule_change',
       departmentId: entry.departmentId,

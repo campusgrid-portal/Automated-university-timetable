@@ -33,7 +33,6 @@ interface RoleAccessScreenProps {
   state: AppState;
   onAuthenticated: (session: AuthSession) => void;
   onOpenTeacherForm?: () => void;
-  onOpenAdmissionForm?: () => void;
   onBackToHome?: () => void;
   highlightedPortal?: 'student' | 'teacher' | 'admin' | null;
 }
@@ -47,7 +46,6 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
   state,
   onAuthenticated,
   onOpenTeacherForm,
-  onOpenAdmissionForm,
   onBackToHome,
   highlightedPortal,
 }) => {
@@ -308,16 +306,6 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                   Front Page
                 </button>
               )}
-              {onOpenAdmissionForm && (
-                <button
-                  type="button"
-                  onClick={onOpenAdmissionForm}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-700 whitespace-nowrap cursor-pointer"
-                >
-                  <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Online Admission Form</span>
-                </button>
-              )}
               {onOpenTeacherForm && (
                 <>
                   <button
@@ -520,15 +508,6 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                 >
                   Browse Public Timetable (Guest)
                 </button>
-                {onOpenAdmissionForm && (
-                  <button
-                    type="button"
-                    onClick={onOpenAdmissionForm}
-                    className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    Apply for Admission →
-                  </button>
-                )}
               </div>
             </div>
           </section>

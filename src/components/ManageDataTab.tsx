@@ -454,7 +454,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [uTerm, setUTerm] = useState(state.academicTerm || 'Fall 2026');
   const [uSemesters, setUSemesters] = useState(state.semestersCount || 8);
   const [uMaxCapacity, setUMaxCapacity] = useState(
-    state.maxSectionCapacity ?? state.shiftConfig?.maxSectionCapacity ?? 50
+    state.maxSectionCapacity ?? state.shiftConfig?.maxSectionCapacity ?? 40
   );
   const [uSemStart, setUSemStart] = useState(state.semesterStartDate || '2026-09-07');
   const [uSemEnd, setUSemEnd] = useState(state.semesterEndDate || '2027-01-15');
@@ -489,7 +489,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [sLectureDur, setSLectureDur] = useState(currentShiftCfg.lectureDurationMinutes || 50);
   const [sBreakMin, setSBreakMin] = useState(currentShiftCfg.breakMinutes || 0);
   const [sMaxCapacity, setSMaxCapacity] = useState(
-    currentShiftCfg.maxSectionCapacity ?? state.maxSectionCapacity ?? 50
+    currentShiftCfg.maxSectionCapacity ?? state.maxSectionCapacity ?? 40
   );
   const [sRegenerateOnSave, setSRegenerateOnSave] = useState(true);
   const [sSavingShifts, setSSavingShifts] = useState(false);
@@ -511,6 +511,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [tShift, setTShift] = useState<TeacherShift>('Morning');
   const [tMax, setTMax] = useState(3);
   const [tMaxWeek, setTMaxWeek] = useState(12);
+  const [tMaxCreditHours, setTMaxCreditHours] = useState(12);
   const [tUnavailableDays, setTUnavailableDays] = useState<DayOfWeek[]>([]);
   const [tUnavailableSlots, setTUnavailableSlots] = useState<number[]>([]);
   const [tPreferredDays, setTPreferredDays] = useState<DayOfWeek[]>([]);
@@ -530,12 +531,13 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [sSectionId, setSSectionId] = useState<string>('');
   const [sSem, setSSem] = useState(1);
   const [sSection, setSSection] = useState('A');
-  const [sStudents, setSStudents] = useState(48);
+  const [sStudents, setSStudents] = useState(40);
   const [sShift, setSShift] = useState<ShiftType>('Morning');
   const [sCategory, setSCategory] = useState<SubjectCategory>('Core');
+  const [sHecFormat, setSHecFormat] = useState<string>('3+0');
   const [sFormatMode, setSFormatMode] = useState<'theory' | 'lab' | 'mixed'>('theory');
-  const [sTheoryHours, setSTheoryHours] = useState(2);
-  const [sLabHours, setSLabHours] = useState(1);
+  const [sTheoryHours, setSTheoryHours] = useState(3);
+  const [sLabHours, setSLabHours] = useState(0);
   const [sIsLab, setSIsLab] = useState(false);
   const [sLabType, setSLabType] = useState<'Lab' | 'Computer Lab' | 'Physics Lab'>('Lab');
   const [sReqEquip, setSReqEquip] = useState('');
@@ -585,7 +587,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       setUAccentColor(brand.accentColor);
       setUTerm(state.academicTerm || 'Fall 2026');
       setUSemesters(state.semestersCount || 8);
-      setUMaxCapacity(state.maxSectionCapacity ?? state.shiftConfig?.maxSectionCapacity ?? 50);
+      setUMaxCapacity(state.maxSectionCapacity ?? state.shiftConfig?.maxSectionCapacity ?? 40);
       setUSemStart(state.semesterStartDate || '2026-09-07');
       setUSemEnd(state.semesterEndDate || '2027-01-15');
       setUSaasTier(state.saasPlan?.planTier || 'Pro');
@@ -929,6 +931,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setTShift('Both');
     setTMax(4);
     setTMaxWeek(16);
+    setTMaxCreditHours(12);
     setTUnavailableDays([]);
     setTUnavailableSlots([]);
     setTPreferredDays([]);
@@ -949,6 +952,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setTShift(t.shift);
     setTMax(t.maxLecturesPerDay);
     setTMaxWeek(t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12));
+    setTMaxCreditHours(t.maxCreditHoursPerSemester ?? t.maxLecturesPerWeek ?? 12);
     setTUnavailableDays([...(t.unavailableDays ?? [])]);
     setTUnavailableSlots([...(t.unavailableSlots ?? [])]);
     setTPreferredDays([...(t.preferredDays ?? [])]);
@@ -1044,12 +1048,13 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSSectionId(preset?.sectionId || '');
     setSSem(preset?.semester ?? matchingClass?.semester ?? 1);
     setSSection(preset?.section || 'A');
-    setSStudents(preset?.enrolledStudents ?? 45);
+    setSStudents(preset?.enrolledStudents ?? (state.maxSectionCapacity ?? 40));
     setSShift(defaultShift);
     setSCategory('Core');
+    setSHecFormat('3+0');
     setSFormatMode('theory');
-    setSTheoryHours(2);
-    setSLabHours(1);
+    setSTheoryHours(3);
+    setSLabHours(0);
     setSIsLab(false);
     setSLabType('Lab');
     setSReqEquip('');
@@ -1065,6 +1070,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const openEditSubject = (s: Subject) => {
     const totalHrs = s.lecturesPerWeek || 3;
     const labHrs = s.isLab ? Math.max(1, Math.min(totalHrs, s.labHoursPerWeek ?? totalHrs)) : 0;
+    const theoryHrs = Math.max(0, totalHrs - labHrs);
+    const derivedFormat = s.hecCreditFormat || `${theoryHrs}+${labHrs}`;
     const mode: 'theory' | 'lab' | 'mixed' = !s.isLab
       ? 'theory'
       : labHrs < totalHrs
@@ -1083,11 +1090,12 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSSectionId(s.sectionId || '');
     setSSem(s.semester);
     setSSection(s.section || 'A');
-    setSStudents(s.enrolledStudents ?? (s.isLab ? 32 : 48));
+    setSStudents(s.enrolledStudents ?? (s.isLab ? 32 : 40));
     setSShift(s.shift);
     setSCategory(s.subjectCategory || 'Core');
+    setSHecFormat(derivedFormat);
     setSFormatMode(mode);
-    setSTheoryHours(Math.max(1, totalHrs - labHrs));
+    setSTheoryHours(Math.max(1, theoryHrs));
     setSLabHours(Math.max(1, labHrs));
     setSIsLab(s.isLab);
     setSLabType(s.preferredLabType || 'Lab');
@@ -1218,6 +1226,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       shift: tShift,
       maxLecturesPerDay: Math.max(1, Math.min(8, Number(tMax) || 3)),
       maxLecturesPerWeek: Math.max(2, Math.min(30, Number(tMaxWeek) || 12)),
+      maxCreditHoursPerSemester: Math.max(3, Math.min(24, Number(tMaxCreditHours) || 12)),
       unavailableDays: tUnavailableDays,
       unavailableSlots: tUnavailableSlots.filter((idx) => validShiftSlots.includes(idx)),
       preferredDays: tPreferredDays.filter((d) => !tUnavailableDays.includes(d)),
@@ -1399,6 +1408,13 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       (sClassId
         ? sections.find((sec) => sec.classId === sClassId && sec.name === cleanSection)?.id
         : undefined);
+    const derivedLabCr = isLab ? (labHoursPerWeek ?? totalLectures) : 0;
+    const derivedTheoryCr = Math.max(0, totalLectures - derivedLabCr);
+    const hecFormatStr =
+      sHecFormat !== 'custom' && /^\d+\+\d+$/.test(sHecFormat)
+        ? sHecFormat
+        : `${derivedTheoryCr}+${derivedLabCr}`;
+    const [hecT, hecL] = hecFormatStr.split('+').map((v) => Math.max(0, Number(v) || 0));
     const payload: Omit<Subject, 'id'> = {
       code: sCode.trim(),
       name: sName.trim(),
@@ -1409,7 +1425,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       sectionId: resolvedSectionId || undefined,
       semester: Number(sSem),
       section: cleanSection,
-      enrolledStudents: Math.max(5, Math.min(250, Number(sStudents) || 45)),
+      enrolledStudents: Math.max(5, Math.min(250, Number(sStudents) || 40)),
       shift: sShift,
       subjectCategory: sCategory,
       isLab,
@@ -1417,6 +1433,10 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       preferredLabType: isLab ? sLabType : undefined,
       requiredEquipment: isLab && sReqEquip.trim() ? sReqEquip.trim() : undefined,
       lecturesPerWeek: totalLectures,
+      hecCreditFormat: hecFormatStr,
+      theoryCredits: hecT,
+      labCredits: hecL,
+      creditHours: Math.max(1, hecT + hecL),
       teacherId: sTeacherId.trim(),
     };
 
@@ -1533,7 +1553,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setUAccentColor(brand.accentColor);
     setUTerm(state.academicTerm || 'Fall 2026');
     setUSemesters(state.semestersCount || 8);
-    setUMaxCapacity(state.maxSectionCapacity ?? state.shiftConfig?.maxSectionCapacity ?? 50);
+    setUMaxCapacity(state.maxSectionCapacity ?? state.shiftConfig?.maxSectionCapacity ?? 40);
     setUSemStart(state.semesterStartDate || '2026-09-07');
     setUSemEnd(state.semesterEndDate || '2027-01-15');
     setUSaasTier(state.saasPlan?.planTier || 'Pro');
@@ -1590,7 +1610,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       brandAccentColor: uAccentColor,
       academicTerm: uTerm.trim(),
       semestersCount: Number(uSemesters) || 8,
-      maxSectionCapacity: Math.max(15, Math.min(150, Number(uMaxCapacity) || 50)),
+      maxSectionCapacity: Math.max(15, Math.min(150, Number(uMaxCapacity) || 40)),
       semesterStartDate: uSemStart,
       semesterEndDate: uSemEnd,
       saasPlan: nextSaasPlan,
@@ -1656,7 +1676,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSEveningEnd(cfg.eveningEnd);
     setSLectureDur(cfg.lectureDurationMinutes || 50);
     setSBreakMin(cfg.breakMinutes || 0);
-    setSMaxCapacity(cfg.maxSectionCapacity ?? state.maxSectionCapacity ?? 50);
+    setSMaxCapacity(cfg.maxSectionCapacity ?? state.maxSectionCapacity ?? 40);
     setSRegenerateOnSave(true);
     setSShiftError(null);
     setShiftModalOpen(true);
@@ -1692,7 +1712,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
         eveningEnd: sEveningEnd,
         lectureDurationMinutes: Math.max(20, Math.min(180, Number(sLectureDur) || 50)),
         breakMinutes: Math.max(0, Math.min(30, Number(sBreakMin) || 0)),
-        maxSectionCapacity: Math.max(15, Math.min(150, Number(sMaxCapacity) || 50)),
+        maxSectionCapacity: Math.max(15, Math.min(150, Number(sMaxCapacity) || 40)),
       },
       sRegenerateOnSave
     );
@@ -3225,16 +3245,24 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                           {sub.enrolledStudents ?? (sub.isLab ? 32 : 48)}
                         </td>
                         <td className="px-5 py-3 text-xs">
-                          {sub.isLab ? (
-                            <span className="font-bold text-[#1D4ED8]">
-                              {theoryHrs > 0
-                                ? `Theory (${theoryHrs}h) + ${sub.preferredLabType ?? 'Lab'} (${labHrs}h)`
-                                : sub.preferredLabType ?? 'Practical Lab'}
-                              {sub.requiredEquipment ? ` · ${sub.requiredEquipment}` : ''}
-                            </span>
-                          ) : (
-                            <span className="font-medium text-slate-500">Theory</span>
-                          )}
+                          <div className="mb-0.5 inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#0F294A]">
+                            HEC {sub.creditHours ?? sub.lecturesPerWeek} CH (
+                            {sub.hecCreditFormat ||
+                              `${Math.max(0, sub.lecturesPerWeek - labHrs)}+${labHrs}`}
+                            )
+                          </div>
+                          <div>
+                            {sub.isLab ? (
+                              <span className="font-bold text-[#1D4ED8]">
+                                {theoryHrs > 0
+                                  ? `Theory (${theoryHrs}h) + ${sub.preferredLabType ?? 'Lab'} (${labHrs}h)`
+                                  : sub.preferredLabType ?? 'Practical Lab'}
+                                {sub.requiredEquipment ? ` · ${sub.requiredEquipment}` : ''}
+                              </span>
+                            ) : (
+                              <span className="font-medium text-slate-500">Theory</span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-5 py-3 font-medium text-slate-700">
                           {teacherMap.get(sub.teacherId)?.name ?? 'TBA / Visiting'}
@@ -3870,6 +3898,20 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Max Credit Hours / Sem
+                  </label>
+                  <input
+                    type="number"
+                    min={3}
+                    max={24}
+                    required
+                    value={tMaxCreditHours}
+                    onChange={(e) => setTMaxCreditHours(Number(e.target.value))}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-[#1D4ED8] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 space-y-3">
@@ -4494,6 +4536,55 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 </select>
               </div>
 
+              <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-extrabold text-[#0F294A]">
+                    HEC Credit Hour Policy Format (Fixed by Admin)
+                  </label>
+                  <span className="font-mono text-[11px] font-bold text-[#1D4ED8]">
+                    Students cannot alter credit hours
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(['3+0', '2+1', '3+1', '2+0', '1+1', '0+1', 'custom'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => {
+                        setSHecFormat(fmt);
+                        if (fmt !== 'custom') {
+                          const [t, l] = fmt.split('+').map(Number);
+                          const total = Math.max(1, t + l);
+                          setSLectures(total);
+                          if (t > 0 && l > 0) {
+                            setSFormatMode('mixed');
+                            setSIsLab(true);
+                            setSTheoryHours(t);
+                            setSLabHours(l);
+                          } else if (l > 0) {
+                            setSFormatMode('lab');
+                            setSIsLab(true);
+                            setSLabHours(l);
+                          } else {
+                            setSFormatMode('theory');
+                            setSIsLab(false);
+                            setSTheoryHours(t);
+                            setSLabHours(0);
+                          }
+                        }
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-extrabold cursor-pointer ${
+                        sHecFormat === fmt
+                          ? 'bg-[#0F294A] text-white'
+                          : 'border border-slate-300 bg-white text-[#0F294A] hover:border-[#1D4ED8]'
+                      }`}
+                    >
+                      {fmt === 'custom' ? 'Custom' : `${fmt} (${fmt.split('+').reduce((a, b) => a + Number(b), 0)} CH)`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -4505,6 +4596,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                       const nextMode = e.target.value as 'theory' | 'lab' | 'mixed';
                       setSFormatMode(nextMode);
                       setSIsLab(nextMode !== 'theory');
+                      setSHecFormat('custom');
                     }}
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                   >
