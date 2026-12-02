@@ -46,6 +46,7 @@ const ROLE_LABELS: Record<NotificationRecipientRole, string> = {
   SUPER_ADMIN: 'Super Admin',
   DEPARTMENT_ADMIN: 'Department Admins',
   TEACHER: 'Teachers',
+  STUDENT: 'Students',
 };
 
 const QUICK_TEMPLATES = [

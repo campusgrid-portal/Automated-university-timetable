@@ -17,9 +17,11 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
+  Upload,
   UserCog,
   Users,
 } from 'lucide-react';
+import { DEFAULT_SHIFT_CONFIG } from '../types/timetable';
 import type {
   ActiveTab,
   AdminAccountSummary,
@@ -43,6 +45,7 @@ interface SuperAdminDashboardProps {
   onOpenUniversitySettings: () => void;
   onOpenAddDepartment?: () => void;
   onOpenChangePassword?: () => void;
+  onOpenImportDataset?: () => void;
 }
 
 const DEPT_BADGE_STYLES: Record<string, string> = {
@@ -66,6 +69,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   onOpenUniversitySettings,
   onOpenAddDepartment,
   onOpenChangePassword,
+  onOpenImportDataset,
 }) => {
   const { departments, teachers, subjects, rooms, timetable, verification, semestersCount } = state;
   const [selectedDeptId, setSelectedDeptId] = useState<string>('all');
@@ -336,6 +340,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             <UserCog className="h-3.5 w-3.5" aria-hidden="true" />
             Manage Department Admins ({deptAdmins.length})
           </button>
+          {onOpenImportDataset && (
+            <button
+              type="button"
+              onClick={onOpenImportDataset}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#1D4ED8] px-3.5 py-1.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#0F294A] cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              Import / Upload University Data (JSON/CSV)
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenUniversitySettings}
@@ -528,6 +542,74 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           <p className="text-xs font-bold text-slate-600">Scheduled Classes/Wk</p>
         </button>
       </section>
+
+      {/* University ERP Operations Analytics Strip */}
+      {(() => {
+        const admissionsList =
+          selectedDeptId === 'all'
+            ? state.admissions ?? []
+            : (state.admissions ?? []).filter((a) => a.departmentId === selectedDeptId);
+        const pendingAdm = admissionsList.filter((a) => a.status === 'Pending').length;
+        const selectedAdm = admissionsList.filter((a) => a.status === 'Selected').length;
+        const studentsList =
+          selectedDeptId === 'all'
+            ? state.students ?? []
+            : (state.students ?? []).filter((s) => s.departmentId === selectedDeptId);
+        const paidStudents = studentsList.filter((s) => s.feeStatus === 'Paid').length;
+        const unpaidStudents = studentsList.length - paidStudents;
+        const shiftCfg = state.shiftConfig ?? DEFAULT_SHIFT_CONFIG;
+        const fbWin = state.feedbackWindow;
+        return (
+          <section className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('admissions')}
+              className="rounded-2xl border border-[#CBD5E1] bg-white p-4 text-left shadow-xs hover:border-[#1D4ED8] hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Admissions &amp; Merit</p>
+              <p className="mt-1 font-display text-lg font-extrabold text-[#0F294A] tabular-nums">
+                {pendingAdm} Pending · {selectedAdm} Selected
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">Run automated merit allocation →</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('fees')}
+              className="rounded-2xl border border-[#CBD5E1] bg-white p-4 text-left shadow-xs hover:border-[#1D4ED8] hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Fee Clearance &amp; Exams</p>
+              <p className="mt-1 font-display text-lg font-extrabold text-[#0F294A] tabular-nums">
+                {paidStudents} Paid · <span className="text-amber-700">{unpaidStudents} Unpaid</span>
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">Auto Fee Alerts &amp; Paid-only Exams →</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateManage('classes')}
+              className="rounded-2xl border border-[#CBD5E1] bg-white p-4 text-left shadow-xs hover:border-[#1D4ED8] hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Dynamic Shifts</p>
+              <p className="mt-1 font-display text-lg font-extrabold text-[#0F294A] tabular-nums">
+                {shiftCfg.lectureDurationMinutes}m Lecture Duration
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-[#1D4ED8] tabular-nums">
+                {shiftCfg.morningStart}–{shiftCfg.morningEnd} · {shiftCfg.eveningStart}–{shiftCfg.eveningEnd}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('notices')}
+              className="rounded-2xl border border-[#CBD5E1] bg-white p-4 text-left shadow-xs hover:border-[#1D4ED8] hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Notices &amp; Feedback</p>
+              <p className="mt-1 font-display text-lg font-extrabold text-[#0F294A] tabular-nums">
+                {(state.notices ?? []).length} Notices · {fbWin?.isOpen ? 'Window Open' : 'Window Closed'}
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">Notice Board &amp; Attendance ({(state.attendanceRecords ?? []).length}) →</p>
+            </button>
+          </section>
+        );
+      })()}
 
       {/* Department-Wise Statistics Table */}
       <section className="rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">

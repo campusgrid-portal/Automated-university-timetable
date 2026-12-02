@@ -20,12 +20,13 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { DAYS, TIME_SLOTS } from '../types/timetable';
+import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
 import type {
   AppState,
   AuthSession,
   DayOfWeek,
   ShiftType,
+  StudentPortalData,
   TeacherFeedbackEntry,
   TeacherRatingSummary,
   TimetableEntry,
@@ -40,6 +41,7 @@ import { UniversityBrandMark } from './UniversityBrandMark';
 interface MobileAppShellProps {
   state: AppState;
   session: AuthSession;
+  portalData?: StudentPortalData | null;
   onSwitchRole: () => void;
   onOpenFrontPage: () => void;
   feedbackList?: TeacherFeedbackEntry[];
@@ -53,6 +55,8 @@ interface MobileAppShellProps {
     comment: string;
     studentName?: string;
     studentRollNumber?: string;
+    submittedByStudentId?: string;
+    academicTerm?: string;
     isAnonymous?: boolean;
     semester?: number;
     section?: string;
@@ -167,6 +171,7 @@ export const MobileAdminBlockedScreen: React.FC<{
 export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   state,
   session,
+  portalData = null,
   onSwitchRole,
   onOpenFrontPage,
   feedbackList = [],
@@ -200,19 +205,21 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   const [fbClarity, setFbClarity] = useState<number>(5);
   const [fbPunctuality, setFbPunctuality] = useState<number>(5);
   const [fbComment, setFbComment] = useState<string>('');
-  const [fbStudentName, setFbStudentName] = useState<string>('');
-  const [fbRollNo, setFbRollNo] = useState<string>('');
+  const [fbStudentName, setFbStudentName] = useState<string>(session.studentName || '');
+  const [fbRollNo, setFbRollNo] = useState<string>(session.rollNumber || '');
   const [fbAnonymous, setFbAnonymous] = useState<boolean>(true);
   const [fbSubmitting, setFbSubmitting] = useState<boolean>(false);
   const [fbStatus, setFbStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [studentPrefs, setStudentPrefs] = useState<StudentClassPrefs>(() => {
     const fallback: StudentClassPrefs = {
-      deptId: departments[0]?.id || 'dept-it',
-      semester: 1,
-      section: 'A',
-      shift: 'Morning',
+      deptId: session.departmentId || departments[0]?.id || 'dept-it',
+      classId: session.classId || undefined,
+      semester: session.semester ?? 1,
+      section: session.section || 'A',
+      shift: session.shift === 'Evening' ? 'Evening' : 'Morning',
     };
+    if (session.studentId && session.departmentId) return fallback;
     if (typeof window === 'undefined') return fallback;
     try {
       const raw = localStorage.getItem(STUDENT_PREFS_KEY);
@@ -261,9 +268,10 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
     () => new Map(subjects.map((s) => [s.id, s])),
     [subjects]
   );
+  const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
   const slotMap = useMemo(
-    () => new Map(TIME_SLOTS.map((s) => [s.index, s])),
-    []
+    () => new Map(effectiveSlots.map((s) => [s.index, s])),
+    [effectiveSlots]
   );
 
   const currentTeacher = useMemo(
@@ -1252,10 +1260,10 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h1 className="font-display text-lg font-extrabold text-[#0F294A]">
-                  Notifications &amp; Notices
+                  Notifications, Fees &amp; Notices
                 </h1>
                 <p className="text-xs text-slate-600">
-                  Live substitute assignments, lab advisories &amp; term status
+                  University notices, fee clearance alerts, and Paid-only exam date sheets
                 </p>
               </div>
               {unreadCount > 0 && (
@@ -1268,6 +1276,67 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                 </button>
               )}
             </div>
+
+            {!isTeacher && portalData && (
+              <div
+                className={`rounded-2xl border p-4 shadow-xs space-y-2 ${
+                  portalData.student.feeStatus === 'Paid'
+                    ? 'border-emerald-200 bg-emerald-50/70'
+                    : 'border-amber-300 bg-amber-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[#0F294A]">
+                    Fee Status: {portalData.student.feeStatus}
+                  </span>
+                  <span className="font-mono text-[11px] font-bold text-slate-600">
+                    {portalData.student.challanNumber}
+                  </span>
+                </div>
+                {portalData.examAccessBlocked ? (
+                  <p className="text-xs font-semibold text-amber-900">
+                    Exam Date Sheet and Roll Number Slip are restricted until your fee status is Paid.
+                  </p>
+                ) : portalData.examNotifications.length > 0 ? (
+                  <div className="space-y-1.5 pt-1">
+                    <p className="text-[11px] font-extrabold text-emerald-800">
+                      Exam Notifications ({portalData.examNotifications.length})
+                    </p>
+                    {portalData.examNotifications.map((ex) => (
+                      <div key={ex.id} className="rounded-xl border border-emerald-200 bg-white p-2.5 text-xs">
+                        <p className="font-extrabold text-[#0F294A]">
+                          {ex.subjectCode} · {ex.subjectName}
+                        </p>
+                        <p className="text-[11px] text-slate-600">
+                          {ex.examDate} · {ex.examTime} · {ex.roomOrHall}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {portalData.feeAlerts.map((alert) => (
+                  <p key={alert.id} className="text-xs text-amber-900 font-medium">
+                    · {alert.message}
+                  </p>
+                ))}
+              </div>
+            )}
+
+            {(state.notices ?? []).slice(0, 5).map((notice) => (
+              <article
+                key={notice.id}
+                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-extrabold text-[#1D4ED8]">{notice.category}</span>
+                  <span className="text-slate-500">{notice.audience}</span>
+                </div>
+                <h2 className="font-display text-sm font-extrabold text-[#0F294A]">
+                  {notice.title}
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-700">{notice.body}</p>
+              </article>
+            ))}
 
             {notifications.map((item) => {
               const isSeen = seenNoticeIds.includes(item.id);
@@ -1405,6 +1474,7 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                       if (!chosenTeacher) return;
                       setFbStatus(null);
                       setFbSubmitting(true);
+                      const effectiveRoll = (session.rollNumber || fbRollNo || '').trim();
                       const res = await onSubmitFeedback({
                         teacherId: chosenTeacher,
                         subjectId: fbSubjectId || undefined,
@@ -1412,8 +1482,10 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                         clarityRating: fbClarity,
                         punctualityRating: fbPunctuality,
                         comment: fbComment,
-                        studentName: fbAnonymous ? undefined : fbStudentName,
-                        studentRollNumber: fbAnonymous ? undefined : fbRollNo,
+                        studentName: fbAnonymous ? undefined : fbStudentName || session.studentName,
+                        studentRollNumber: effectiveRoll || undefined,
+                        submittedByStudentId: session.studentId,
+                        academicTerm: state.feedbackWindow?.academicTerm || state.academicTerm,
                         isAnonymous: fbAnonymous,
                         semester: studentPrefs.semester,
                         section: effectiveSection,
@@ -1565,20 +1637,21 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                       Post anonymously (hide my name &amp; roll number)
                     </label>
 
-                    {!fbAnonymous && (
+                    {!session.rollNumber && (
                       <div className="grid grid-cols-2 gap-2">
                         <input
                           type="text"
                           value={fbStudentName}
                           onChange={(e) => setFbStudentName(e.target.value)}
-                          placeholder="Student name"
+                          placeholder="Student name (optional)"
                           className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-[#0F172A]"
                         />
                         <input
                           type="text"
+                          required
                           value={fbRollNo}
                           onChange={(e) => setFbRollNo(e.target.value)}
-                          placeholder="Roll number"
+                          placeholder="Roll Number (1x/teacher)"
                           className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-[#0F172A]"
                         />
                       </div>

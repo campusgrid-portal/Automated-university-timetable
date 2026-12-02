@@ -23,6 +23,7 @@ import {
   bootstrapSuperAdminApi,
   fetchSuperAdminStatusApi,
   loginAdminCredentials,
+  loginStudentApi,
 } from '../utils/api';
 import { getBrandTheme, getHeaderGradientStyle } from '../utils/branding';
 import { MOBILE_ADMIN_RESTRICTION_MESSAGE, useIsMobileExperience } from '../utils/device';
@@ -32,6 +33,7 @@ interface RoleAccessScreenProps {
   state: AppState;
   onAuthenticated: (session: AuthSession) => void;
   onOpenTeacherForm?: () => void;
+  onOpenAdmissionForm?: () => void;
   onBackToHome?: () => void;
   highlightedPortal?: 'student' | 'teacher' | 'admin' | null;
 }
@@ -45,6 +47,7 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
   state,
   onAuthenticated,
   onOpenTeacherForm,
+  onOpenAdmissionForm,
   onBackToHome,
   highlightedPortal,
 }) => {
@@ -72,6 +75,24 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
   const [teacherSearch, setTeacherSearch] = useState<string>('');
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>(teachers[0]?.id || '');
   const [copiedTeacherForm, setCopiedTeacherForm] = useState(false);
+
+  const quickPaidStudent = useMemo(
+    () => (state.students ?? []).find((s) => s.feeStatus === 'Paid'),
+    [state.students]
+  );
+  const quickUnpaidStudent = useMemo(
+    () => (state.students ?? []).find((s) => s.feeStatus === 'Unpaid'),
+    [state.students]
+  );
+
+  // Student Login state
+  const [studentIdentifier, setStudentIdentifier] = useState<string>(
+    () => quickPaidStudent?.rollNumber || (state.students ?? [])[0]?.rollNumber || ''
+  );
+  const [studentPassword, setStudentPassword] = useState<string>('');
+  const [showStudentPw, setShowStudentPw] = useState<boolean>(false);
+  const [studentError, setStudentError] = useState<string | null>(null);
+  const [isStudentLoggingIn, setIsStudentLoggingIn] = useState<boolean>(false);
 
   useEffect(() => {
     if (isMobile) return;
@@ -217,6 +238,38 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
     });
   };
 
+  const handleStudentLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStudentError(null);
+    setIsStudentLoggingIn(true);
+    try {
+      const res = await loginStudentApi({
+        identifier: studentIdentifier.trim(),
+        password: studentPassword,
+      });
+      onAuthenticated({
+        role: 'student',
+        rbacRole: 'STUDENT',
+        token: res.token,
+        studentId: res.student.id,
+        rollNumber: res.student.rollNumber,
+        studentName: res.student.name,
+        departmentId: res.student.departmentId,
+        departmentName: res.departmentName,
+        classId: res.student.classId,
+        sectionId: res.student.sectionId,
+        semester: res.student.semester,
+        section: res.student.section,
+        shift: res.student.shift,
+        userEmail: res.student.email,
+      });
+    } catch (err) {
+      setStudentError(err instanceof Error ? err.message : 'Student login failed.');
+    } finally {
+      setIsStudentLoggingIn(false);
+    }
+  };
+
   const handleStudentEnter = () => {
     onAuthenticated({ role: 'student', rbacRole: 'STUDENT' });
   };
@@ -253,6 +306,16 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                 >
                   <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                   Front Page
+                </button>
+              )}
+              {onOpenAdmissionForm && (
+                <button
+                  type="button"
+                  onClick={onOpenAdmissionForm}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-700 whitespace-nowrap cursor-pointer"
+                >
+                  <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Online Admission Form</span>
                 </button>
               )}
               {onOpenTeacherForm && (
@@ -327,33 +390,147 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                 <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0F294A] text-white shadow-xs">
                   <GraduationCap className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <span className="rounded-md bg-slate-100 border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-600">
-                  Public Read-Only
+                <span className="rounded-md bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-bold text-[#1D4ED8]">
+                  Student Sign-In
                 </span>
               </div>
               <h2 className="mt-4 font-display text-lg font-extrabold text-[#0F294A]">
                 Student Portal
               </h2>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-                Inspect official Monday–Friday Morning &amp; Evening class timetables across all {departments.length} departments and {state.semestersCount} semesters.
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                Sign in with your Roll Number or Email to view your class schedule, attendance, fee status, Paid-only exam slip, and teacher feedback.
               </p>
 
-              <div className="mt-5 rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-xs text-slate-700 space-y-1.5">
-                <p className="font-bold text-[#0F294A]">Academic Scope:</p>
-                <p>· Morning (09:00–12:00) &amp; Evening (01:00–04:00)</p>
-                <p>· {departments.length} Departments · Semesters 1–{state.semestersCount} · Science &amp; CS Labs</p>
-                <p>· Real-time sync with Central &amp; Department Admins</p>
-              </div>
+              <form id="student-login-form" onSubmit={handleStudentLoginSubmit} className="mt-4 space-y-3">
+                <div>
+                  <label
+                    htmlFor="portal-student-id"
+                    className="block text-xs font-bold text-[#0F294A] mb-1"
+                  >
+                    Roll Number or Email
+                  </label>
+                  <input
+                    id="portal-student-id"
+                    type="text"
+                    required
+                    value={studentIdentifier}
+                    onChange={(e) => {
+                      setStudentIdentifier(e.target.value);
+                      setStudentError(null);
+                    }}
+                    placeholder="e.g. BSCS-F26-001"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="portal-student-pw"
+                    className="block text-xs font-bold text-[#0F294A] mb-1"
+                  >
+                    Student Password
+                  </label>
+                  <div className="relative">
+                    <Lock
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="portal-student-pw"
+                      type={showStudentPw ? 'text' : 'password'}
+                      required
+                      value={studentPassword}
+                      onChange={(e) => {
+                        setStudentPassword(e.target.value);
+                        setStudentError(null);
+                      }}
+                      placeholder="Demo: Student@123"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white pl-9 pr-10 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowStudentPw((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-[#0F294A] cursor-pointer"
+                      aria-label={showStudentPw ? 'Hide student password' : 'Show student password'}
+                    >
+                      {showStudentPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {(quickPaidStudent || quickUnpaidStudent) && (
+                  <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-2.5 text-[11px] space-y-1.5">
+                    <p className="font-bold text-[#0F294A]">
+                      Quick Account Fill (Default Pw: <span className="font-mono">Student@123</span>):
+                    </p>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {quickPaidStudent && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStudentIdentifier(quickPaidStudent.rollNumber);
+                            setStudentPassword('Student@123');
+                            setStudentError(null);
+                          }}
+                          className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-left font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer truncate"
+                        >
+                          {quickPaidStudent.rollNumber} · Paid
+                        </button>
+                      )}
+                      {quickUnpaidStudent && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStudentIdentifier(quickUnpaidStudent.rollNumber);
+                            setStudentPassword('Student@123');
+                            setStudentError(null);
+                          }}
+                          className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1.5 text-left font-bold text-amber-800 hover:bg-amber-100 cursor-pointer truncate"
+                        >
+                          {quickUnpaidStudent.rollNumber} · Unpaid
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {studentError && (
+                  <p role="alert" className="text-xs font-bold text-rose-600">
+                    {studentError}
+                  </p>
+                )}
+              </form>
             </div>
 
-            <button
-              type="button"
-              onClick={handleStudentEnter}
-              className="mt-6 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] cursor-pointer"
-            >
-              View Full Timetable
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <div className="mt-5 space-y-2">
+              <button
+                type="submit"
+                form="student-login-form"
+                disabled={isStudentLoggingIn}
+                className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
+              >
+                {isStudentLoggingIn ? 'Signing In...' : 'Sign In to Student Portal'}
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={handleStudentEnter}
+                  className="text-[11px] font-bold text-[#1D4ED8] hover:underline cursor-pointer"
+                >
+                  Browse Public Timetable (Guest)
+                </button>
+                {onOpenAdmissionForm && (
+                  <button
+                    type="button"
+                    onClick={onOpenAdmissionForm}
+                    className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Apply for Admission →
+                  </button>
+                )}
+              </div>
+            </div>
           </section>
 
           {/* 2. Teacher Portal Card */}

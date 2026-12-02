@@ -16,9 +16,11 @@ import {
   MessageSquare,
   RefreshCw,
   ShieldCheck,
+  Upload,
   UserCheck,
   Users,
 } from 'lucide-react';
+import { DEFAULT_SHIFT_CONFIG } from '../types/timetable';
 import type {
   ActiveTab,
   AppState,
@@ -41,6 +43,7 @@ interface DashboardTabProps {
   onNavigateTab: (tab: ActiveTab) => void;
   onNavigateManage: (subTab: 'classes' | 'teachers' | 'subjects' | 'rooms' | 'departments') => void;
   onOpenChangePassword?: () => void;
+  onOpenImportDataset?: () => void;
 }
 
 const DEPT_BADGE_STYLES: Record<string, string> = {
@@ -63,6 +66,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onNavigateTab,
   onNavigateManage,
   onOpenChangePassword,
+  onOpenImportDataset,
 }) => {
   const {
     departments,
@@ -421,6 +425,17 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </select>
           )}
 
+          {isAdmin && onOpenImportDataset && (
+            <button
+              type="button"
+              onClick={onOpenImportDataset}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#1D4ED8] px-3.5 py-1.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#0F294A] cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              Import Data (JSON/CSV)
+            </button>
+          )}
+
           {isAdmin && canViewReports && (
             <button
               type="button"
@@ -608,6 +623,71 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           </div>
         </button>
       </section>
+
+      {/* University ERP Quick Operations Strip */}
+      {isAdmin && (() => {
+        const admissionsList = (state.admissions ?? []).filter((a) =>
+          activeScopeIds.includes(a.departmentId)
+        );
+        const pendingAdmissions = admissionsList.filter((a) => a.status === 'Pending').length;
+        const selectedAdmissions = admissionsList.filter((a) => a.status === 'Selected').length;
+        const scopedStudents = (state.students ?? []).filter((st) =>
+          activeScopeIds.includes(st.departmentId)
+        );
+        const paidCount = scopedStudents.filter((st) => st.feeStatus === 'Paid').length;
+        const unpaidCount = scopedStudents.length - paidCount;
+        const shiftCfg = state.shiftConfig ?? DEFAULT_SHIFT_CONFIG;
+        return (
+          <section aria-label="University ERP modules" className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('admissions')}
+              className="rounded-2xl border border-[#CBD5E1] bg-white p-4 text-left shadow-xs hover:border-[#1D4ED8] hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Admissions &amp; Merit</p>
+              <p className="mt-1 font-display text-lg font-extrabold text-[#0F294A] tabular-nums">
+                {pendingAdmissions} Pending · {selectedAdmissions} Selected
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">Auto-verify docs &amp; fill seats →</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('fees')}
+              className="rounded-2xl border border-[#CBD5E1] bg-white p-4 text-left shadow-xs hover:border-[#1D4ED8] hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Fees &amp; Exam Access</p>
+              <p className="mt-1 font-display text-lg font-extrabold text-[#0F294A] tabular-nums">
+                {paidCount} Paid · <span className="text-amber-700">{unpaidCount} Unpaid</span>
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">Fee alerts &amp; Paid-only exams →</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('attendance')}
+              className="rounded-2xl border border-[#CBD5E1] bg-white p-4 text-left shadow-xs hover:border-[#1D4ED8] hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Attendance &amp; Shifts</p>
+              <p className="mt-1 font-display text-lg font-extrabold text-[#0F294A] tabular-nums">
+                {shiftCfg.lectureDurationMinutes}m Lectures · {(state.attendanceRecords ?? []).length} Logs
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">
+                {shiftCfg.morningStart}–{shiftCfg.morningEnd} / {shiftCfg.eveningStart}–{shiftCfg.eveningEnd}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('notices')}
+              className="rounded-2xl border border-[#CBD5E1] bg-white p-4 text-left shadow-xs hover:border-[#1D4ED8] hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Notice Board</p>
+              <p className="mt-1 font-display text-lg font-extrabold text-[#0F294A] tabular-nums">
+                {(state.notices ?? []).length} Active Notice(s)
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">Publish university announcements →</p>
+            </button>
+          </section>
+        );
+      })()}
 
       {/* Primary Action Card: Smart Auto-Scheduling Engine */}
       <section className="rounded-2xl border border-[#CBD5E1] border-t-4 border-t-[#0F294A] bg-white p-6 shadow-md shadow-slate-900/5 sm:p-7">

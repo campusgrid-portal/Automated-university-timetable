@@ -12,18 +12,118 @@ export interface TimeSlot {
   endTime: string;
 }
 
-export const TIME_SLOTS: TimeSlot[] = [
-  // Morning Shift (09:00 AM – 12:00 PM)
-  { index: 0, shift: 'Morning', label: '09:00 – 09:45', startTime: '09:00 AM', endTime: '09:45 AM' },
-  { index: 1, shift: 'Morning', label: '09:45 – 10:30', startTime: '09:45 AM', endTime: '10:30 AM' },
-  { index: 2, shift: 'Morning', label: '10:30 – 11:15', startTime: '10:30 AM', endTime: '11:15 AM' },
-  { index: 3, shift: 'Morning', label: '11:15 – 12:00', startTime: '11:15 AM', endTime: '12:00 PM' },
-  // Evening Shift (01:00 PM – 04:00 PM)
-  { index: 4, shift: 'Evening', label: '01:00 – 01:45', startTime: '01:00 PM', endTime: '01:45 PM' },
-  { index: 5, shift: 'Evening', label: '01:45 – 02:30', startTime: '01:45 PM', endTime: '02:30 PM' },
-  { index: 6, shift: 'Evening', label: '02:30 – 03:15', startTime: '02:30 PM', endTime: '03:15 PM' },
-  { index: 7, shift: 'Evening', label: '03:15 – 04:00', startTime: '03:15 PM', endTime: '04:00 PM' },
-];
+export interface ShiftConfig {
+  morningStart: string;
+  morningEnd: string;
+  eveningStart: string;
+  eveningEnd: string;
+  lectureDurationMinutes: number;
+  breakMinutes?: number;
+}
+
+export const DEFAULT_SHIFT_CONFIG: ShiftConfig = {
+  morningStart: '08:30',
+  morningEnd: '12:00',
+  eveningStart: '13:00',
+  eveningEnd: '16:30',
+  lectureDurationMinutes: 50,
+  breakMinutes: 0,
+};
+
+function parseHmToMinutes(hm: string, fallbackMinutes: number): number {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((hm || '').trim());
+  if (!m) return fallbackMinutes;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (Number.isNaN(hh) || Number.isNaN(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return fallbackMinutes;
+  }
+  return hh * 60 + mm;
+}
+
+function formatMinutes12h(totalMinutes: number): string {
+  const wrapped = ((totalMinutes % 1440) + 1440) % 1440;
+  const h24 = Math.floor(wrapped / 60);
+  const mins = wrapped % 60;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, '0')}:${String(mins).padStart(2, '0')} ${suffix}`;
+}
+
+function formatMinutesCompactLabel(totalMinutes: number): string {
+  const wrapped = ((totalMinutes % 1440) + 1440) % 1440;
+  const h24 = Math.floor(wrapped / 60);
+  const mins = wrapped % 60;
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+}
+
+export function computeDynamicTimeSlots(config?: Partial<ShiftConfig> | null): TimeSlot[] {
+  const merged: ShiftConfig = {
+    morningStart: config?.morningStart || DEFAULT_SHIFT_CONFIG.morningStart,
+    morningEnd: config?.morningEnd || DEFAULT_SHIFT_CONFIG.morningEnd,
+    eveningStart: config?.eveningStart || DEFAULT_SHIFT_CONFIG.eveningStart,
+    eveningEnd: config?.eveningEnd || DEFAULT_SHIFT_CONFIG.eveningEnd,
+    lectureDurationMinutes: Math.max(
+      25,
+      Math.min(120, Math.round(Number(config?.lectureDurationMinutes) || 50))
+    ),
+    breakMinutes: Math.max(0, Math.min(30, Math.round(Number(config?.breakMinutes) || 0))),
+  };
+
+  const duration = merged.lectureDurationMinutes;
+  const gap = merged.breakMinutes ?? 0;
+  const slots: TimeSlot[] = [];
+  let idx = 0;
+
+  const pushShiftSlots = (shift: ShiftType, startHm: string, endHm: string, fbStart: number, fbEnd: number) => {
+    const startMin = parseHmToMinutes(startHm, fbStart);
+    const endMin = Math.max(startMin + duration, parseHmToMinutes(endHm, fbEnd));
+    let cursor = startMin;
+    let countForShift = 0;
+    while (cursor + duration <= endMin && countForShift < 8) {
+      const slotEnd = cursor + duration;
+      slots.push({
+        index: idx++,
+        shift,
+        label: `${formatMinutesCompactLabel(cursor)} – ${formatMinutesCompactLabel(slotEnd)}`,
+        startTime: formatMinutes12h(cursor),
+        endTime: formatMinutes12h(slotEnd),
+      });
+      countForShift++;
+      cursor = slotEnd + gap;
+    }
+    if (countForShift === 0) {
+      const slotEnd = startMin + duration;
+      slots.push({
+        index: idx++,
+        shift,
+        label: `${formatMinutesCompactLabel(startMin)} – ${formatMinutesCompactLabel(slotEnd)}`,
+        startTime: formatMinutes12h(startMin),
+        endTime: formatMinutes12h(slotEnd),
+      });
+    }
+  };
+
+  pushShiftSlots('Morning', merged.morningStart, merged.morningEnd, 8 * 60 + 30, 12 * 60);
+  pushShiftSlots('Evening', merged.eveningStart, merged.eveningEnd, 13 * 60, 16 * 60 + 30);
+
+  return slots;
+}
+
+export function getEffectiveTimeSlots(
+  source?: { shiftConfig?: ShiftConfig; dynamicTimeSlots?: TimeSlot[] } | null
+): TimeSlot[] {
+  if (source?.dynamicTimeSlots && source.dynamicTimeSlots.length > 0) {
+    return source.dynamicTimeSlots;
+  }
+  if (source?.shiftConfig) {
+    return computeDynamicTimeSlots(source.shiftConfig);
+  }
+  return TIME_SLOTS;
+}
+
+export const TIME_SLOTS: TimeSlot[] = computeDynamicTimeSlots(DEFAULT_SHIFT_CONFIG);
 
 export type RoomType = 'Lecture Hall' | 'Lab' | 'Computer Lab' | 'Physics Lab';
 
@@ -87,6 +187,7 @@ export interface ClassSection {
   departmentId: string;
   name: string;
   enrolledStudents: number;
+  maxCapacity?: number;
   students?: SectionStudent[];
   createdAt?: string;
 }
@@ -235,6 +336,177 @@ export interface AbsentRecord {
   createdAt: string;
 }
 
+// ============================================================================
+// University ERP Extension Types (Admissions, Students, Fees/Exams,
+// Attendance, Notices, Dynamic Shifts, Time-Bound Unique Feedback)
+// ============================================================================
+
+export interface AdmissionDocumentStatus {
+  transcript: boolean;
+  idCard: boolean;
+  photo: boolean;
+}
+
+export type AdmissionStatus = 'Pending' | 'Eligible' | 'Selected' | 'Rejected' | 'Waitlisted';
+
+export interface AdmissionApplication {
+  id: string;
+  applicationCode: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  cnicOrId: string;
+  departmentId: string;
+  preferredShift: ShiftType;
+  marksObtained: number;
+  totalMarks: number;
+  percentage: number;
+  minRequiredPercentage: number;
+  documentsSubmitted: AdmissionDocumentStatus;
+  documentsVerified: boolean;
+  meritRank?: number | null;
+  status: AdmissionStatus;
+  assignedClassId?: string | null;
+  assignedSectionId?: string | null;
+  assignedRollNumber?: string | null;
+  rejectionReason?: string | null;
+  createdAt: string;
+  processedAt?: string | null;
+}
+
+export type FeeStatus = 'Paid' | 'Unpaid';
+
+export interface StudentAccount {
+  id: string;
+  rollNumber: string;
+  name: string;
+  email: string;
+  departmentId: string;
+  classId: string;
+  sectionId: string;
+  semester: number;
+  section: string;
+  shift: ShiftType;
+  admissionApplicationId?: string | null;
+  feeStatus: FeeStatus;
+  feeAmount: number;
+  feeDueDate: string;
+  feePaidAt?: string | null;
+  challanNumber: string;
+  status: 'Active' | 'Inactive';
+  createdAt: string;
+}
+
+export interface ExamNotification {
+  id: string;
+  title: string;
+  examType: 'Midterm' | 'Final' | 'Practical';
+  departmentId: string;
+  semester: number;
+  subjectId?: string | null;
+  subjectCode: string;
+  subjectName: string;
+  examDate: string;
+  examTime: string;
+  roomOrHall: string;
+  instructions?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface FeedbackWindowConfig {
+  isOpen: boolean;
+  title: string;
+  academicTerm: string;
+  startsAt: string;
+  endsAt: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export type AttendanceStatus = 'Present' | 'Absent' | 'Late';
+
+export interface AttendanceEntryItem {
+  studentId: string;
+  rollNumber: string;
+  studentName: string;
+  status: AttendanceStatus;
+}
+
+export interface AttendanceRecord {
+  id: string;
+  date: string;
+  departmentId: string;
+  classId: string;
+  sectionId: string;
+  semester: number;
+  section: string;
+  subjectId: string;
+  subjectCode?: string;
+  subjectName?: string;
+  teacherId: string;
+  slotIndex: number;
+  entries: AttendanceEntryItem[];
+  markedBy: string;
+  createdAt: string;
+}
+
+export type NoticeCategory = 'General' | 'Academic' | 'Exam' | 'Fee' | 'Admission';
+export type NoticeAudience = 'All' | 'Students' | 'Teachers' | 'Department';
+
+export interface NoticeItem {
+  id: string;
+  title: string;
+  body: string;
+  category: NoticeCategory;
+  audience: NoticeAudience;
+  departmentId?: string | null;
+  isPinned?: boolean;
+  postedBy: string;
+  createdAt: string;
+}
+
+export interface StudentPortalData {
+  student: StudentAccount;
+  department: Department | null;
+  academicClass: AcademicClass | null;
+  sectionObj: ClassSection | null;
+  timetable: TimetableEntry[];
+  subjects: Subject[];
+  teachers: Teacher[];
+  rooms: Room[];
+  attendanceSummary: Array<{
+    subjectId: string;
+    subjectCode: string;
+    subjectName: string;
+    totalClasses: number;
+    presentCount: number;
+    lateCount: number;
+    absentCount: number;
+    percentage: number;
+  }>;
+  attendanceRecords: AttendanceRecord[];
+  feeAlerts: NotificationLogEntry[];
+  /** Strictly empty when student.feeStatus !== 'Paid' */
+  examNotifications: ExamNotification[];
+  /** Strictly null when student.feeStatus !== 'Paid' */
+  rollNumberSlip: {
+    slipNumber: string;
+    studentName: string;
+    rollNumber: string;
+    departmentName: string;
+    semester: number;
+    section: string;
+    shift: ShiftType;
+    academicTerm: string;
+    exams: ExamNotification[];
+    issuedAt: string;
+  } | null;
+  examAccessBlocked: boolean;
+  examBlockReason: string | null;
+  notices: NoticeItem[];
+}
+
 export interface AppState {
   universityName?: string;
   universityShortName?: string;
@@ -243,6 +515,8 @@ export interface AppState {
   brandPrimaryColor?: string;
   brandAccentColor?: string;
   academicTerm?: string;
+  shiftConfig?: ShiftConfig;
+  dynamicTimeSlots?: TimeSlot[];
   departments: Department[];
   classes?: AcademicClass[];
   sections?: ClassSection[];
@@ -253,6 +527,11 @@ export interface AppState {
   timetable: TimetableEntry[];
   verification: VerificationReport;
   absentRecords: AbsentRecord[];
+  feedbackWindow?: FeedbackWindowConfig;
+  notices?: NoticeItem[];
+  students?: StudentAccount[];
+  admissions?: AdmissionApplication[];
+  attendanceRecords?: AttendanceRecord[];
 }
 
 export type ActiveTab =
@@ -260,6 +539,10 @@ export type ActiveTab =
   | 'timetable'
   | 'manage'
   | 'substitute'
+  | 'admissions'
+  | 'fees'
+  | 'attendance'
+  | 'notices'
   | 'admins'
   | 'audit'
   | 'notifications'
@@ -332,9 +615,21 @@ export interface AuthSession {
   authProvider?: 'google' | 'department';
   teacherId?: string;
   teacherName?: string;
+  studentId?: string;
+  rollNumber?: string;
+  studentName?: string;
+  classId?: string;
+  sectionId?: string;
+  semester?: number;
+  section?: string;
+  shift?: ShiftType;
 }
 
-export type NotificationRecipientRole = 'SUPER_ADMIN' | 'DEPARTMENT_ADMIN' | 'TEACHER';
+export type NotificationRecipientRole =
+  | 'SUPER_ADMIN'
+  | 'DEPARTMENT_ADMIN'
+  | 'TEACHER'
+  | 'STUDENT';
 
 export type NotificationDeliveryStatus = 'sent' | 'queued_no_smtp' | 'failed';
 
@@ -400,6 +695,8 @@ export interface TeacherFeedbackEntry {
   subjectId?: string | null;
   subjectCode?: string | null;
   subjectName?: string | null;
+  academicTerm?: string | null;
+  submittedByStudentId?: string | null;
   rating: number;
   clarityRating?: number;
   punctualityRating?: number;

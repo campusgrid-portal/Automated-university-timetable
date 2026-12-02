@@ -11,7 +11,7 @@ import {
   Share2,
   Users,
 } from 'lucide-react';
-import { DAYS, TIME_SLOTS } from '../types/timetable';
+import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
 import type { AppState, DayOfWeek, Teacher, TeacherShift } from '../types/timetable';
 import { getBrandTheme, getHeaderGradientStyle } from '../utils/branding';
 import { submitPublicTeacherIntakeApi } from '../utils/api';
@@ -39,6 +39,7 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
   onExitForm,
 }) => {
   const { departments, teachers } = state;
+  const effectiveSlots = getEffectiveTimeSlots(state);
 
   const initialDeptId =
     departments.find((d) => d.id === presetDepartmentId)?.id ||
@@ -178,7 +179,7 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
 
     setIsSubmitting(true);
     try {
-      const validSlots = TIME_SLOTS.filter(
+      const validSlots = effectiveSlots.filter(
         (slot) => shift === 'Both' || slot.shift === shift
       ).map((slot) => slot.index);
       const filteredPreferredSlots = preferredSlots.filter((idx) => validSlots.includes(idx));
@@ -393,7 +394,7 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
                       : ''}
                     {submittedTeacher.preferredSlots && submittedTeacher.preferredSlots.length > 0
                       ? `Slots: ${submittedTeacher.preferredSlots
-                          .map((idx) => TIME_SLOTS.find((s) => s.index === idx)?.label || idx)
+                          .map((idx) => effectiveSlots.find((s) => s.index === idx)?.label || idx)
                           .join(', ')}`
                       : ''}
                   </p>
@@ -683,7 +684,7 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
                   Preferred Time Slots ({shift} Shift)
                 </p>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {TIME_SLOTS.filter((slot) => shift === 'Both' || slot.shift === shift).map(
+                  {effectiveSlots.filter((slot) => shift === 'Both' || slot.shift === shift).map(
                     (slot) => {
                       const preferred = preferredSlots.includes(slot.index);
                       return (

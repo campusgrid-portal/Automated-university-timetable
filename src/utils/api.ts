@@ -1,10 +1,14 @@
 import {
   DEFAULT_DEPARTMENT_ADMIN_PERMISSIONS,
-  TIME_SLOTS,
+  DEFAULT_SHIFT_CONFIG,
+  getEffectiveTimeSlots,
   type AbsentRecord,
   type AcademicClass,
   type AdminAccountSummary,
+  type AdmissionApplication,
   type AppState,
+  type AttendanceEntryItem,
+  type AttendanceRecord,
   type AuditLogEntry,
   type AuthSession,
   type BackupSnapshotMeta,
@@ -12,6 +16,12 @@ import {
   type DayOfWeek,
   type Department,
   type DepartmentAdminPermissions,
+  type ExamNotification,
+  type FeeStatus,
+  type FeedbackWindowConfig,
+  type NoticeAudience,
+  type NoticeCategory,
+  type NoticeItem,
   type NotificationDirectoryRecipient,
   type NotificationLogEntry,
   type NotificationRecipientRole,
@@ -19,8 +29,11 @@ import {
   type Room,
   type RoomType,
   type SectionStudent,
+  type ShiftConfig,
   type ShiftType,
   type SmtpStatusSummary,
+  type StudentAccount,
+  type StudentPortalData,
   type Subject,
   type SubjectCategory,
   type Teacher,
@@ -32,6 +45,13 @@ import {
 } from '../types/timetable';
 import { MOBILE_ADMIN_RESTRICTION_MESSAGE, isMobileInterface } from './device';
 import {
+  DEFAULT_STUDENT_PASSWORD_HINT,
+  buildStudentPortalSnapshot,
+  normalizeShiftConfig,
+  runAutomatedMeritSelectionEngine,
+  validateTimeBoundUniqueFeedback,
+} from './erpEngine';
+import {
   findAlternativeSlotsForEntry,
   generateTimetable,
   isSubjectAssignedToDepartment,
@@ -40,9 +60,15 @@ import {
 } from './scheduler';
 
 import {
+  applyDatasetBundleToState,
+  normalizeDatasetInput,
+  type DatasetEntityCategory,
+} from './datasetImporter';
+import {
   DEFAULT_DEPARTMENTS,
   DEFAULT_PASSWORDS,
   DEFAULT_ROOMS,
+  buildErpSeedData,
   getRichUniversitySeed,
 } from './seedData';
 import { createInitialDemoState } from './storage';
@@ -111,8 +137,21 @@ interface StoredUniversitySettings {
   brandAccentColor: string;
   academicTerm: string;
   semestersCount: number;
+  shiftConfig?: ShiftConfig;
+  isWorkspaceEmptyCleared?: boolean;
   stateVersion: number;
   updatedAt: string;
+}
+
+interface StoredStudentRecord extends StudentAccount {
+  passwordHash: string;
+}
+
+interface StoredStudentSession {
+  token: string;
+  studentId: string;
+  rollNumber: string;
+  createdAt: string;
 }
 
 interface CampusGridDatabase {
@@ -131,6 +170,13 @@ interface CampusGridDatabase {
   notificationLogs: NotificationLogEntry[];
   teacherFeedback: TeacherFeedbackEntry[];
   unscheduledSubjects?: UnscheduledSubjectWarning[];
+  students?: StoredStudentRecord[];
+  studentSessions?: StoredStudentSession[];
+  admissions?: AdmissionApplication[];
+  examNotifications?: ExamNotification[];
+  feedbackWindow?: FeedbackWindowConfig;
+  attendanceRecords?: AttendanceRecord[];
+  notices?: NoticeItem[];
 }
 
 interface BackupSnapshotFile {
@@ -456,7 +502,11 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
     dirty = true;
   }
 
-  if (!Array.isArray(dbObj.departments) || dbObj.departments.length === 0) {
+  if (!Array.isArray(dbObj.departments)) {
+    dbObj.departments = [];
+    dirty = true;
+  }
+  if (dbObj.departments.length === 0 && !dbObj.settings.isWorkspaceEmptyCleared) {
     const now = new Date().toISOString();
     dbObj.departments = DEFAULT_DEPARTMENTS.map((d) => ({
       ...d,
@@ -597,6 +647,87 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
     }
   }
 
+  // 4. Migrate / Hydrate ERP collections (Dynamic ShiftConfig, Students, Admissions, Exams, FeedbackWindow, Attendance, Notices)
+  if (!dbObj.settings.shiftConfig) {
+    dbObj.settings.shiftConfig = normalizeShiftConfig().shiftConfig;
+    dirty = true;
+  }
+
+  if (!Array.isArray(dbObj.studentSessions)) {
+    dbObj.studentSessions = [];
+    dirty = true;
+  }
+
+  if (!dbObj.settings.isWorkspaceEmptyCleared && (!Array.isArray(dbObj.students) || dbObj.students.length === 0)) {
+    const erpSeed = buildErpSeedData({
+      departments: dbObj.departments,
+      classes: dbObj.classes,
+      sections: dbObj.sections,
+      subjects: dbObj.subjects,
+      teachers: dbObj.teachers,
+    });
+    const defaultStudentHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
+    dbObj.students = erpSeed.students.map((stu) => ({
+      ...stu,
+      passwordHash: defaultStudentHash,
+    }));
+    if (!Array.isArray(dbObj.admissions) || dbObj.admissions.length === 0) {
+      dbObj.admissions = erpSeed.admissions;
+    }
+    if (!Array.isArray(dbObj.examNotifications) || dbObj.examNotifications.length === 0) {
+      dbObj.examNotifications = erpSeed.examNotifications;
+    }
+    if (!dbObj.feedbackWindow) {
+      dbObj.feedbackWindow = erpSeed.feedbackWindow;
+    }
+    if (!Array.isArray(dbObj.attendanceRecords) || dbObj.attendanceRecords.length === 0) {
+      dbObj.attendanceRecords = erpSeed.attendanceRecords;
+    }
+    if (!Array.isArray(dbObj.notices) || dbObj.notices.length === 0) {
+      dbObj.notices = erpSeed.notices;
+    }
+    dirty = true;
+  } else {
+    if (!Array.isArray(dbObj.students)) {
+      dbObj.students = [];
+      dirty = true;
+    }
+    const defaultStudentHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
+    for (const stu of dbObj.students) {
+      if (!stu.passwordHash || stu.passwordHash.startsWith('scrypt:')) {
+        stu.passwordHash = defaultStudentHash;
+        dirty = true;
+      }
+    }
+    if (!Array.isArray(dbObj.admissions)) {
+      dbObj.admissions = [];
+      dirty = true;
+    }
+    if (!Array.isArray(dbObj.examNotifications)) {
+      dbObj.examNotifications = [];
+      dirty = true;
+    }
+    if (!dbObj.feedbackWindow) {
+      const erpSeed = buildErpSeedData({
+        departments: dbObj.departments,
+        classes: dbObj.classes,
+        sections: dbObj.sections,
+        subjects: dbObj.subjects,
+        teachers: dbObj.teachers,
+      });
+      dbObj.feedbackWindow = erpSeed.feedbackWindow;
+      dirty = true;
+    }
+    if (!Array.isArray(dbObj.attendanceRecords)) {
+      dbObj.attendanceRecords = [];
+      dirty = true;
+    }
+    if (!Array.isArray(dbObj.notices)) {
+      dbObj.notices = [];
+      dirty = true;
+    }
+  }
+
   return dirty;
 }
 
@@ -656,6 +787,7 @@ function buildSeedDatabase(): CampusGridDatabase {
       brandAccentColor: cachedState?.brandAccentColor || '#D97706',
       academicTerm: cachedState?.academicTerm || 'Fall 2026',
       semestersCount: cachedState?.semestersCount || SEMESTERS_COUNT,
+      shiftConfig: cachedState?.shiftConfig || richSeed.erp.shiftConfig,
       stateVersion: 5,
       updatedAt: now,
     },
@@ -672,6 +804,13 @@ function buildSeedDatabase(): CampusGridDatabase {
     auditLogs: [],
     notificationLogs: [],
     teacherFeedback: [],
+    students: [],
+    studentSessions: [],
+    admissions: richSeed.erp.admissions,
+    examNotifications: richSeed.erp.examNotifications,
+    feedbackWindow: richSeed.erp.feedbackWindow,
+    attendanceRecords: richSeed.erp.attendanceRecords,
+    notices: richSeed.erp.notices,
   };
 
   syncAdminAndCohortMigrations(dbObj);
@@ -707,6 +846,13 @@ function getLocalDb(): CampusGridDatabase {
           notificationLogs: Array.isArray(parsed.notificationLogs) ? parsed.notificationLogs : [],
           teacherFeedback: Array.isArray(parsed.teacherFeedback) ? parsed.teacherFeedback : [],
           unscheduledSubjects: Array.isArray(parsed.unscheduledSubjects) ? parsed.unscheduledSubjects : [],
+          students: Array.isArray(parsed.students) ? (parsed.students as StoredStudentRecord[]) : undefined,
+          studentSessions: Array.isArray(parsed.studentSessions) ? parsed.studentSessions : [],
+          admissions: Array.isArray(parsed.admissions) ? parsed.admissions : undefined,
+          examNotifications: Array.isArray(parsed.examNotifications) ? parsed.examNotifications : undefined,
+          feedbackWindow: parsed.feedbackWindow,
+          attendanceRecords: Array.isArray(parsed.attendanceRecords) ? parsed.attendanceRecords : undefined,
+          notices: Array.isArray(parsed.notices) ? parsed.notices : undefined,
         };
         const migrated = syncAdminAndCohortMigrations(dbObj);
         if (migrated) {
@@ -874,14 +1020,22 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
     0
   );
 
+  const { shiftConfig, dynamicTimeSlots } = normalizeShiftConfig(dbObj.settings.shiftConfig);
+
   const verification = verifyTimetable({
     timetable: mappedEntries,
     teachers: mappedTeachers,
     rooms: mappedRooms,
     subjects: mappedSubjects,
+    timeSlots: dynamicTimeSlots,
     unscheduledSessions: storedUnscheduledSessions,
     unscheduledSubjects: storedUnscheduled,
   });
+
+  // Never expose password hashes or raw examNotifications in public state
+  const publicStudents: StudentAccount[] = (dbObj.students || []).map(
+    ({ passwordHash: _ignored, ...rest }) => rest
+  );
 
   return {
     version: dbObj.settings.stateVersion || 5,
@@ -894,6 +1048,13 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       brandAccentColor: dbObj.settings.brandAccentColor || '#D97706',
       academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
       semestersCount: dbObj.settings.semestersCount || 8,
+      shiftConfig,
+      dynamicTimeSlots,
+      feedbackWindow: dbObj.feedbackWindow,
+      notices: Array.isArray(dbObj.notices) ? [...dbObj.notices] : [],
+      students: publicStudents,
+      admissions: Array.isArray(dbObj.admissions) ? [...dbObj.admissions] : [],
+      attendanceRecords: Array.isArray(dbObj.attendanceRecords) ? [...dbObj.attendanceRecords] : [],
       departments: mappedDepts,
       classes: mappedClasses,
       sections: mappedSections,
@@ -1417,6 +1578,7 @@ function validateAndNormalizeBackupPayload(rawPayload: unknown): CampusGridDatab
       brandAccentColor: String(data.settings?.brandAccentColor || '#D97706'),
       academicTerm: String(data.settings?.academicTerm || 'Fall 2026'),
       semestersCount: Math.max(1, Math.min(12, Number(data.settings?.semestersCount) || 8)),
+      shiftConfig: data.settings?.shiftConfig,
       stateVersion: Number(data.settings?.stateVersion) || 5,
       updatedAt: new Date().toISOString(),
     },
@@ -1433,6 +1595,13 @@ function validateAndNormalizeBackupPayload(rawPayload: unknown): CampusGridDatab
     auditLogs: Array.isArray(data.auditLogs) ? data.auditLogs : [],
     notificationLogs: Array.isArray(data.notificationLogs) ? data.notificationLogs : [],
     teacherFeedback: Array.isArray(data.teacherFeedback) ? data.teacherFeedback : [],
+    students: Array.isArray(data.students) ? (data.students as StoredStudentRecord[]) : undefined,
+    studentSessions: [],
+    admissions: Array.isArray(data.admissions) ? data.admissions : undefined,
+    examNotifications: Array.isArray(data.examNotifications) ? data.examNotifications : undefined,
+    feedbackWindow: data.feedbackWindow,
+    attendanceRecords: Array.isArray(data.attendanceRecords) ? data.attendanceRecords : undefined,
+    notices: Array.isArray(data.notices) ? data.notices : undefined,
   };
 
   syncAdminAndCohortMigrations(normalized);
@@ -1638,6 +1807,7 @@ function sanitizeDbForCloud(dbObj: CampusGridDatabase): CampusGridDatabase {
   const clone = JSON.parse(JSON.stringify(dbObj)) as CampusGridDatabase;
   // Never sync active login session tokens across devices
   clone.adminSessions = [];
+  clone.studentSessions = [];
   if (Array.isArray(clone.auditLogs) && clone.auditLogs.length > 300) {
     clone.auditLogs = clone.auditLogs.slice(0, 300);
   }
@@ -1712,7 +1882,10 @@ function normalizeCloudDbRecord(
   });
 
   const normalized: CampusGridDatabase = {
-    settings: normalizedSettings,
+    settings: {
+      ...normalizedSettings,
+      shiftConfig: rawSettings?.shiftConfig || raw.shiftConfig,
+    },
     departments: normalizedDepts,
     classes: Array.isArray(raw.classes) ? raw.classes : [],
     sections: Array.isArray(raw.sections) ? raw.sections : [],
@@ -1727,6 +1900,13 @@ function normalizeCloudDbRecord(
     notificationLogs: Array.isArray(raw.notificationLogs) ? raw.notificationLogs : [],
     teacherFeedback: Array.isArray(raw.teacherFeedback) ? raw.teacherFeedback : [],
     unscheduledSubjects: Array.isArray(raw.unscheduledSubjects) ? raw.unscheduledSubjects : [],
+    students: Array.isArray(raw.students) ? (raw.students as StoredStudentRecord[]) : undefined,
+    studentSessions: [],
+    admissions: Array.isArray(raw.admissions) ? raw.admissions : undefined,
+    examNotifications: Array.isArray(raw.examNotifications) ? raw.examNotifications : undefined,
+    feedbackWindow: raw.feedbackWindow,
+    attendanceRecords: Array.isArray(raw.attendanceRecords) ? raw.attendanceRecords : undefined,
+    notices: Array.isArray(raw.notices) ? raw.notices : undefined,
   };
   syncAdminAndCohortMigrations(normalized);
   return normalized;
@@ -3139,6 +3319,7 @@ export async function generateTimetableApi(
     teachers: current.state.teachers,
     rooms: current.state.rooms,
     subjects: scopedSubjects,
+    timeSlots: getEffectiveTimeSlots(current.state),
     lockedEntries,
     seed: Date.now() % 1000000,
   });
@@ -3781,6 +3962,7 @@ export async function addTeacherApi(
   };
 
   dbObj.teachers.push(newTeacher);
+  maybeAutoGenerateTimetableForNewResource(dbObj);
   bumpVersion(dbObj);
   appendAuditLog(
     dbObj,
@@ -3885,6 +4067,7 @@ export async function bulkImportTeachersApi(
   for (const t of toInsert) {
     dbObj.teachers.push(t);
   }
+  maybeAutoGenerateTimetableForNewResource(dbObj);
   bumpVersion(dbObj);
   appendAuditLog(
     dbObj,
@@ -4008,6 +4191,36 @@ export async function deleteTeacherApi(
   return buildPublicAppState(dbObj);
 }
 
+function maybeAutoGenerateTimetableForNewResource(dbObj: CampusGridDatabase): void {
+  if (dbObj.subjects.length === 0 || dbObj.rooms.length === 0) return;
+  const hasGapOrEmpty =
+    dbObj.timetable.length === 0 || (dbObj.unscheduledSubjects?.length ?? 0) > 0;
+  if (!hasGapOrEmpty) return;
+
+  const { timetable, verification } = generateTimetable({
+    departments: dbObj.departments.map((d) => ({
+      id: d.id,
+      code: d.code,
+      name: d.name,
+      faculty: d.faculty,
+    })),
+    semestersCount: dbObj.settings.semestersCount || SEMESTERS_COUNT,
+    teachers: dbObj.teachers.map((t) => ({ ...t, shift: normalizeTeacherShift(t.shift) })),
+    rooms: dbObj.rooms.map((r) => ({
+      ...r,
+      type: (r.type as RoomType) || 'Lecture Hall',
+      departmentId: r.departmentId ?? null,
+      isOperational: r.isOperational !== false,
+    })),
+    subjects: dbObj.subjects,
+    timeSlots: getEffectiveTimeSlots({ shiftConfig: dbObj.settings.shiftConfig }),
+    seed: Date.now() % 1000000,
+  });
+
+  dbObj.timetable = timetable;
+  dbObj.unscheduledSubjects = verification.unscheduledSubjects || [];
+}
+
 function autoScheduleSubjectCohorts(
   dbObj: CampusGridDatabase,
   subjectsToSync: Subject[]
@@ -4076,6 +4289,7 @@ function autoScheduleSubjectCohorts(
     teachers: mappedTeachers,
     rooms: mappedRooms,
     subjects: scopedSubjects,
+    timeSlots: getEffectiveTimeSlots({ shiftConfig: dbObj.settings.shiftConfig }),
     lockedEntries,
     seed: Date.now() % 1000000,
   });
@@ -4744,7 +4958,8 @@ export async function reassignSubjectTeacherApi(
 
   const previousTeacher = dbObj.teachers.find((t) => t.id === subject.teacherId);
   const publicSnapshot = buildPublicAppState(dbObj);
-  const slotLabelMap = new Map(TIME_SLOTS.map((s) => [s.index, s.label]));
+  const effectiveSlots = getEffectiveTimeSlots(publicSnapshot.state);
+  const slotLabelMap = new Map(effectiveSlots.map((s) => [s.index, s.label]));
   const workingTimetable = dbObj.timetable.map((e) => ({ ...e }));
   const targetEntries = workingTimetable.filter((e) => e.subjectId === subject.id);
 
@@ -4768,7 +4983,8 @@ export async function reassignSubjectTeacherApi(
       newTeacher,
       entry.day as DayOfWeek,
       entry.slotIndex,
-      shiftVal
+      shiftVal,
+      effectiveSlots
     );
 
     if (hasTeacherSlotClash || !isAvailable) {
@@ -4794,6 +5010,7 @@ export async function reassignSubjectTeacherApi(
         teachers: publicSnapshot.state.teachers,
         rooms: publicSnapshot.state.rooms,
         subjects: publicSnapshot.state.subjects,
+        timeSlots: effectiveSlots,
         limit: 1,
       });
 
@@ -4930,6 +5147,7 @@ export async function addRoomApi(
   };
 
   dbObj.rooms.push(newRoom);
+  maybeAutoGenerateTimetableForNewResource(dbObj);
   bumpVersion(dbObj);
   appendAuditLog(
     dbObj,
@@ -5259,6 +5477,12 @@ export async function resetDemoApi(
   dbObj.subjects = [];
   dbObj.timetable = [];
   dbObj.absentRecords = [];
+  dbObj.students = [];
+  dbObj.admissions = [];
+  dbObj.examNotifications = [];
+  dbObj.attendanceRecords = [];
+  dbObj.notices = [];
+  dbObj.feedbackWindow = undefined;
 
   syncAdminAndCohortMigrations(dbObj);
   appendAuditLog(
@@ -5579,6 +5803,13 @@ function applyBackupRestore(
   dbObj.auditLogs = validated.auditLogs;
   dbObj.notificationLogs = validated.notificationLogs;
   dbObj.teacherFeedback = validated.teacherFeedback;
+  dbObj.students = validated.students;
+  dbObj.admissions = validated.admissions;
+  dbObj.examNotifications = validated.examNotifications;
+  dbObj.feedbackWindow = validated.feedbackWindow;
+  dbObj.attendanceRecords = validated.attendanceRecords;
+  dbObj.notices = validated.notices;
+  syncAdminAndCohortMigrations(dbObj);
 
   appendAuditLog(
     dbObj,
@@ -5761,6 +5992,8 @@ export async function submitTeacherFeedbackApi(payload: {
   comment: string;
   studentName?: string;
   studentRollNumber?: string;
+  submittedByStudentId?: string;
+  academicTerm?: string;
   isAnonymous?: boolean;
   semester?: number;
   section?: string;
@@ -5785,6 +6018,34 @@ export async function submitTeacherFeedbackApi(payload: {
     throw new Error('Selected teacher was not found.');
   }
 
+  const feedbackWindow: FeedbackWindowConfig = dbObj.feedbackWindow || {
+    isOpen: true,
+    title: 'Faculty Evaluation',
+    academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
+    startsAt: new Date(Date.now() - 86400000).toISOString(),
+    endsAt: new Date(Date.now() + 7 * 86400000).toISOString(),
+  };
+
+  const studentIdentity = (
+    payload.submittedByStudentId?.trim() ||
+    payload.studentRollNumber?.trim() ||
+    ''
+  ).toUpperCase();
+
+  const validation = validateTimeBoundUniqueFeedback({
+    feedbackWindow,
+    existingFeedback: dbObj.teacherFeedback,
+    teacherId: teacher.id,
+    subjectId: payload.subjectId?.trim() || null,
+    academicTerm: payload.academicTerm || feedbackWindow.academicTerm || dbObj.settings.academicTerm,
+    semester: payload.semester ? Number(payload.semester) : null,
+    studentIdentity,
+  });
+
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+
   const subject = payload.subjectId
     ? dbObj.subjects.find((s) => s.id === payload.subjectId?.trim())
     : undefined;
@@ -5798,6 +6059,9 @@ export async function submitTeacherFeedbackApi(payload: {
     subjectId: subject?.id || null,
     subjectCode: subject?.code || null,
     subjectName: subject?.name || null,
+    academicTerm:
+      payload.academicTerm || feedbackWindow.academicTerm || dbObj.settings.academicTerm || 'Fall 2026',
+    submittedByStudentId: studentIdentity,
     rating: Math.max(1, Math.min(5, Math.round(rating))),
     clarityRating: payload.clarityRating
       ? Math.max(1, Math.min(5, Math.round(payload.clarityRating)))
@@ -5856,3 +6120,876 @@ export async function deleteTeacherFeedbackApi(
   saveLocalDb(dbObj, 'feedback');
   return { ok: true };
 }
+
+// =========================================================================
+// University ERP Client APIs (LocalStorage + Cloud Sync Parity with server.ts)
+// =========================================================================
+
+export async function updateShiftSettingsApi(
+  token: string,
+  input: Partial<ShiftConfig>,
+  regenerate = false
+): Promise<{ version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireSuperAdminCtx(dbObj, token);
+  const { shiftConfig, dynamicTimeSlots } = normalizeShiftConfig({
+    ...(dbObj.settings.shiftConfig || DEFAULT_SHIFT_CONFIG),
+    ...input,
+  });
+  dbObj.settings.shiftConfig = shiftConfig;
+
+  if (regenerate) {
+    const current = buildPublicAppState(dbObj);
+    const { timetable, verification } = generateTimetable({
+      departments: current.state.departments,
+      semestersCount: current.state.semestersCount,
+      teachers: current.state.teachers,
+      rooms: current.state.rooms,
+      subjects: current.state.subjects,
+      timeSlots: dynamicTimeSlots,
+      seed: Date.now() % 1000000,
+    });
+    dbObj.timetable = timetable;
+    dbObj.unscheduledSubjects = verification.unscheduledSubjects || [];
+  }
+
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'UPDATE_SHIFT_SETTINGS',
+    'settings',
+    `Updated university shift timings (${shiftConfig.lectureDurationMinutes} min/lecture)${
+      regenerate ? ' and regenerated conflict-free timetable' : ''
+    }.`
+  );
+  saveLocalDb(dbObj, 'state');
+  return buildPublicAppState(dbObj);
+}
+
+export async function updateFeedbackWindowApi(
+  token: string,
+  input: Partial<FeedbackWindowConfig>
+): Promise<{ feedbackWindow: FeedbackWindowConfig; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const prev = dbObj.feedbackWindow || {
+    isOpen: true,
+    title: 'Faculty Evaluation',
+    academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
+    startsAt: new Date(Date.now() - 86400000).toISOString(),
+    endsAt: new Date(Date.now() + 7 * 86400000).toISOString(),
+  };
+
+  const next: FeedbackWindowConfig = {
+    isOpen: input.isOpen !== undefined ? Boolean(input.isOpen) : prev.isOpen,
+    title: input.title?.trim() || prev.title,
+    academicTerm: input.academicTerm?.trim() || prev.academicTerm,
+    startsAt: input.startsAt || prev.startsAt,
+    endsAt: input.endsAt || prev.endsAt,
+    updatedBy: admin.fullName,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (Date.parse(next.endsAt) <= Date.parse(next.startsAt)) {
+    throw new Error('Feedback window end date/time must be after start date/time.');
+  }
+
+  dbObj.feedbackWindow = next;
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'UPDATE_FEEDBACK_WINDOW',
+    'feedback',
+    `Configured teacher feedback timer window (${next.isOpen ? 'OPEN' : 'CLOSED'} until ${next.endsAt}).`
+  );
+  saveLocalDb(dbObj, 'state');
+  return { feedbackWindow: next, ...buildPublicAppState(dbObj) };
+}
+
+export async function submitAdmissionApplicationApi(payload: {
+  fullName: string;
+  email: string;
+  phone: string;
+  cnicOrId: string;
+  departmentId: string;
+  preferredShift: ShiftType;
+  marksObtained: number;
+  totalMarks: number;
+  documentsSubmitted: { transcript: boolean; idCard: boolean; photo: boolean };
+  minRequiredPercentage?: number;
+}): Promise<{ application: AdmissionApplication; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  if (!payload.fullName?.trim() || !payload.email?.trim() || !payload.departmentId?.trim()) {
+    throw new Error('Applicant name, email, and target department are required.');
+  }
+  if (!dbObj.departments.some((d) => d.id === payload.departmentId)) {
+    throw new Error('Selected department does not exist.');
+  }
+
+  const totalMarks = Math.max(100, Math.min(2000, Number(payload.totalMarks) || 1100));
+  const marksObtained = Math.max(0, Math.min(totalMarks, Number(payload.marksObtained) || 0));
+  const percentage = Math.round((marksObtained / totalMarks) * 10000) / 100;
+
+  const application: AdmissionApplication = {
+    id: `adm-app-${Date.now()}-${randomHex(2)}`,
+    applicationCode: `ADM-2026-${String((dbObj.admissions?.length || 0) + 101).padStart(4, '0')}`,
+    fullName: payload.fullName.trim(),
+    email: payload.email.trim().toLowerCase(),
+    phone: payload.phone?.trim() || '',
+    cnicOrId: payload.cnicOrId?.trim() || '',
+    departmentId: payload.departmentId,
+    preferredShift: payload.preferredShift === 'Evening' ? 'Evening' : 'Morning',
+    marksObtained,
+    totalMarks,
+    percentage,
+    minRequiredPercentage: Math.max(35, Math.min(95, Number(payload.minRequiredPercentage) || 60)),
+    documentsSubmitted: {
+      transcript: Boolean(payload.documentsSubmitted?.transcript),
+      idCard: Boolean(payload.documentsSubmitted?.idCard),
+      photo: Boolean(payload.documentsSubmitted?.photo),
+    },
+    documentsVerified: false,
+    meritRank: null,
+    status: 'Pending',
+    createdAt: new Date().toISOString(),
+  };
+
+  dbObj.admissions = [application, ...(dbObj.admissions || [])];
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, 'state');
+  return { application, ...buildPublicAppState(dbObj) };
+}
+
+export async function runMeritSelectionApi(
+  token: string,
+  options?: { minRequiredPercentage?: number; defaultFeeAmount?: number }
+): Promise<{
+  summary: {
+    processedCount: number;
+    selectedCount: number;
+    waitlistedCount: number;
+    rejectedCount: number;
+  };
+  createdStudents: StudentAccount[];
+  admissions: AdmissionApplication[];
+  version: number;
+  state: AppState;
+}> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const existingPublicStudents: StudentAccount[] = (dbObj.students || []).map(
+    ({ passwordHash: _ignored, ...rest }) => rest
+  );
+
+  const result = runAutomatedMeritSelectionEngine({
+    admissions: dbObj.admissions || [],
+    departments: dbObj.departments,
+    classes: dbObj.classes,
+    sections: dbObj.sections,
+    existingStudents: existingPublicStudents,
+    minRequiredPercentage: options?.minRequiredPercentage,
+    defaultFeeAmount: options?.defaultFeeAmount,
+  });
+
+  const defaultPassHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
+  const newStoredStudents: StoredStudentRecord[] = result.createdStudents.map((stu) => ({
+    ...stu,
+    passwordHash: defaultPassHash,
+  }));
+
+  dbObj.admissions = result.admissions;
+  dbObj.sections = result.sections;
+  dbObj.students = [...(dbObj.students || []), ...newStoredStudents];
+  bumpVersion(dbObj);
+
+  appendAuditLog(
+    dbObj,
+    admin,
+    'RUN_MERIT_SELECTION',
+    'admissions',
+    `Ran automated document verification & merit seat allocation: ${result.summary.selectedCount} Selected, ${result.summary.waitlistedCount} Waitlisted, ${result.summary.rejectedCount} Rejected.`
+  );
+  saveLocalDb(dbObj, 'state');
+
+  return {
+    summary: {
+      processedCount: result.summary.evaluatedCount,
+      selectedCount: result.summary.selectedCount,
+      waitlistedCount: result.summary.waitlistedCount,
+      rejectedCount: result.summary.rejectedCount,
+    },
+    createdStudents: result.createdStudents,
+    admissions: result.admissions,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function loginStudentApi(payload: {
+  identifier: string;
+  password: string;
+}): Promise<{
+  token: string;
+  student: StudentAccount;
+  departmentName: string;
+}> {
+  const dbObj = getLocalDb();
+  const q = payload.identifier.trim().toLowerCase();
+  if (!q || !payload.password) {
+    throw new Error('Student Roll Number (or Email) and password are required.');
+  }
+  const found = (dbObj.students || []).find(
+    (s) => s.rollNumber.toLowerCase() === q || s.email.toLowerCase() === q
+  );
+  if (!found) {
+    throw new Error('Student Roll Number or Email not found.');
+  }
+  if (!verifyPasswordLocal(payload.password, found.passwordHash)) {
+    throw new Error(`Invalid password. Demo student password is ${DEFAULT_STUDENT_PASSWORD_HINT}`);
+  }
+
+  const token = `stu-tok-${randomHex(16)}`;
+  dbObj.studentSessions = [
+    ...(dbObj.studentSessions || []).slice(-60),
+    {
+      token,
+      studentId: found.id,
+      rollNumber: found.rollNumber,
+      createdAt: new Date().toISOString(),
+    },
+  ];
+  saveLocalDb(dbObj, false, { skipCloudPush: true });
+
+  const { passwordHash: _ignored, ...safeStudent } = found;
+  const dept = dbObj.departments.find((d) => d.id === found.departmentId);
+  return {
+    token,
+    student: safeStudent,
+    departmentName: dept?.name || found.departmentId,
+  };
+}
+
+export async function fetchStudentPortalDataApi(params: {
+  studentId?: string;
+  rollNumber?: string;
+}): Promise<{ portal: StudentPortalData }> {
+  const dbObj = getLocalDb();
+  const found = (dbObj.students || []).find(
+    (s) =>
+      (params.studentId && s.id === params.studentId) ||
+      (params.rollNumber && s.rollNumber.toLowerCase() === params.rollNumber.toLowerCase())
+  );
+  if (!found) {
+    throw new Error('Student profile not found. Please sign in again.');
+  }
+  const { passwordHash: _ignored, ...safeStudent } = found;
+  const portal = buildStudentPortalSnapshot({
+    student: safeStudent,
+    departments: dbObj.departments,
+    classes: dbObj.classes,
+    sections: dbObj.sections,
+    subjects: dbObj.subjects,
+    teachers: dbObj.teachers,
+    rooms: dbObj.rooms,
+    timetable: dbObj.timetable,
+    attendanceRecords: dbObj.attendanceRecords || [],
+    examNotifications: dbObj.examNotifications || [],
+    notificationLogs: dbObj.notificationLogs,
+    notices: dbObj.notices || [],
+    academicTerm: dbObj.settings.academicTerm,
+  });
+  return { portal };
+}
+
+export async function updateStudentFeeStatusApi(
+  token: string,
+  studentId: string,
+  feeStatus: FeeStatus
+): Promise<{ student: StudentAccount; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const target = (dbObj.students || []).find((s) => s.id === studentId);
+  if (!target) {
+    throw new Error('Student account not found.');
+  }
+  if (!canAccessDepartment(admin, target.departmentId)) {
+    throw new Error('You can only update fee records within your authorized department(s).');
+  }
+
+  target.feeStatus = feeStatus;
+  target.feePaidAt = feeStatus === 'Paid' ? new Date().toISOString() : null;
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'UPDATE_FEE_STATUS',
+    'fees',
+    `Marked student ${target.rollNumber} (${target.name}) fee status as ${feeStatus}.`,
+    target.id,
+    target.departmentId
+  );
+  saveLocalDb(dbObj, 'state');
+
+  const { passwordHash: _ignored, ...safeStudent } = target;
+  return { student: safeStudent, ...buildPublicAppState(dbObj) };
+}
+
+export async function sendUnpaidFeeAlertsApi(
+  token: string
+): Promise<{ sentCount: number }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const unpaid = (dbObj.students || []).filter(
+    (s) =>
+      s.feeStatus === 'Unpaid' &&
+      (admin.rbacRole === 'SUPER_ADMIN' ||
+        admin.isRegistrar ||
+        canAccessDepartment(admin, s.departmentId))
+  );
+
+  const nowIso = new Date().toISOString();
+  const logs: NotificationLogEntry[] = unpaid.map((stu) => ({
+    id: `ntf-fee-${Date.now()}-${randomHex(2)}`,
+    recipientRole: 'STUDENT',
+    recipientId: stu.id,
+    recipientName: `${stu.name} (${stu.rollNumber})`,
+    recipientEmail: stu.email,
+    departmentId: stu.departmentId,
+    eventType: 'FEE_ALERT',
+    subject: `Fee Alert: Pending Tuition Challan ${stu.challanNumber}`,
+    message: `Dear ${stu.name}, your semester fee of PKR ${stu.feeAmount.toLocaleString()} (Challan #${stu.challanNumber}) is Unpaid (due ${stu.feeDueDate}). Exam Notifications & Roll Number Slip remain restricted until fee clearance.`,
+    deliveryStatus: 'queued_no_smtp',
+    deliveryMode: 'outbox',
+    errorMessage: null,
+    actorName: admin.fullName,
+    createdAt: nowIso,
+  }));
+
+  if (logs.length > 0) {
+    dbObj.notificationLogs = [...logs, ...dbObj.notificationLogs].slice(0, 600);
+    appendAuditLog(
+      dbObj,
+      admin,
+      'SEND_UNPAID_FEE_ALERTS',
+      'fees',
+      `Dispatched automatic Fee Alert reminders to ${logs.length} Unpaid students.`
+    );
+    saveLocalDb(dbObj, 'notifications');
+  }
+
+  return { sentCount: logs.length };
+}
+
+export async function fetchExamNotificationsAdminApi(
+  token: string,
+  departmentId?: string
+): Promise<{ examNotifications: ExamNotification[] }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const list = (dbObj.examNotifications || []).filter((ex) => {
+    if (departmentId && departmentId !== 'all' && ex.departmentId !== departmentId) return false;
+    return canAccessDepartment(admin, ex.departmentId);
+  });
+  return { examNotifications: list.sort((a, b) => a.examDate.localeCompare(b.examDate)) };
+}
+
+export async function createExamNotificationApi(
+  token: string,
+  input: {
+    title: string;
+    examType: 'Midterm' | 'Final' | 'Practical';
+    departmentId: string;
+    semester: number;
+    subjectCode: string;
+    subjectName: string;
+    examDate: string;
+    examTime: string;
+    roomOrHall: string;
+    instructions?: string;
+  }
+): Promise<{
+  exam: ExamNotification;
+  notifiedPaidCount: number;
+  skippedUnpaidCount: number;
+}> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  if (!canAccessDepartment(admin, input.departmentId)) {
+    throw new Error('You can only publish exam notifications for your authorized department(s).');
+  }
+
+  const nowIso = new Date().toISOString();
+  const exam: ExamNotification = {
+    id: `exm-${Date.now()}-${randomHex(2)}`,
+    title: input.title.trim(),
+    examType: input.examType || 'Midterm',
+    departmentId: input.departmentId,
+    semester: Math.max(1, Math.min(12, Number(input.semester) || 1)),
+    subjectCode: input.subjectCode.trim().toUpperCase(),
+    subjectName: input.subjectName.trim(),
+    examDate: input.examDate,
+    examTime: input.examTime.trim(),
+    roomOrHall: input.roomOrHall.trim(),
+    instructions: input.instructions?.trim() || undefined,
+    createdBy: admin.fullName,
+    createdAt: nowIso,
+  };
+
+  dbObj.examNotifications = [exam, ...(dbObj.examNotifications || [])];
+
+  // STRICT BUSINESS RULE: Exam Notifications & Roll Slip sent ONLY to Paid students
+  const cohortStudents = (dbObj.students || []).filter(
+    (s) => s.departmentId === exam.departmentId && s.semester === exam.semester
+  );
+  const paidStudents = cohortStudents.filter((s) => s.feeStatus === 'Paid');
+  const skippedUnpaidCount = cohortStudents.length - paidStudents.length;
+
+  const logs: NotificationLogEntry[] = paidStudents.map((stu) => ({
+    id: `ntf-exm-${Date.now()}-${randomHex(2)}`,
+    recipientRole: 'STUDENT',
+    recipientId: stu.id,
+    recipientName: `${stu.name} (${stu.rollNumber})`,
+    recipientEmail: stu.email,
+    departmentId: stu.departmentId,
+    eventType: 'EXAM_NOTIFICATION',
+    subject: `Exam Notification: ${exam.subjectCode} (${exam.examType}) — ${exam.examDate}`,
+    message: `${exam.title}: ${exam.subjectCode} ${exam.subjectName} scheduled on ${exam.examDate} (${exam.examTime}) at ${exam.roomOrHall}. Roll Number Slip unlocked for fee-cleared student ${stu.rollNumber}.`,
+    deliveryStatus: 'queued_no_smtp',
+    deliveryMode: 'outbox',
+    errorMessage: null,
+    actorName: admin.fullName,
+    createdAt: nowIso,
+  }));
+
+  if (logs.length > 0) {
+    dbObj.notificationLogs = [...logs, ...dbObj.notificationLogs].slice(0, 600);
+  }
+
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'CREATE_EXAM_NOTIFICATION',
+    'exams',
+    `Published ${exam.subjectCode} exam (${exam.examDate}); dispatched to ${paidStudents.length} Paid students (${skippedUnpaidCount} Unpaid excluded).`,
+    exam.id,
+    exam.departmentId
+  );
+  saveLocalDb(dbObj, 'notifications');
+
+  return {
+    exam,
+    notifiedPaidCount: paidStudents.length,
+    skippedUnpaidCount,
+  };
+}
+
+export async function deleteExamNotificationApi(
+  token: string,
+  examId: string
+): Promise<{ ok: boolean }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const target = (dbObj.examNotifications || []).find((e) => e.id === examId);
+  if (!target) {
+    throw new Error('Exam notification not found.');
+  }
+  if (!canAccessDepartment(admin, target.departmentId)) {
+    throw new Error('Unauthorized department access.');
+  }
+  dbObj.examNotifications = (dbObj.examNotifications || []).filter((e) => e.id !== examId);
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, 'state');
+  return { ok: true };
+}
+
+export async function saveAttendanceRecordApi(
+  payload: {
+    date: string;
+    departmentId: string;
+    classId: string;
+    sectionId: string;
+    semester: number;
+    section: string;
+    subjectId: string;
+    teacherId: string;
+    slotIndex: number;
+    entries: AttendanceEntryItem[];
+  },
+  authTokenOrActorName: string
+): Promise<{ record: AttendanceRecord; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const sessionAdmin = resolveSessionContext(dbObj, authTokenOrActorName);
+  const teacher = dbObj.teachers.find((t) => t.id === payload.teacherId);
+  if (!sessionAdmin && !teacher) {
+    throw new Error('Admin or Teacher session is required to mark attendance.');
+  }
+  const actorName = sessionAdmin?.fullName || teacher?.name || authTokenOrActorName || 'Faculty';
+  const sub = dbObj.subjects.find((s) => s.id === payload.subjectId);
+
+  const existingIdx = (dbObj.attendanceRecords || []).findIndex(
+    (r) =>
+      r.date === payload.date &&
+      r.sectionId === payload.sectionId &&
+      r.subjectId === payload.subjectId &&
+      r.slotIndex === payload.slotIndex
+  );
+
+  const record: AttendanceRecord = {
+    id:
+      existingIdx >= 0
+        ? dbObj.attendanceRecords![existingIdx].id
+        : `att-${Date.now()}-${randomHex(2)}`,
+    date: payload.date,
+    departmentId: payload.departmentId || teacher?.departmentId || '',
+    classId: payload.classId,
+    sectionId: payload.sectionId,
+    semester: Number(payload.semester) || 1,
+    section: payload.section || 'A',
+    subjectId: payload.subjectId,
+    subjectCode: sub?.code,
+    subjectName: sub?.name,
+    teacherId: payload.teacherId,
+    slotIndex: Number(payload.slotIndex) || 0,
+    entries: payload.entries,
+    markedBy: actorName,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (existingIdx >= 0) {
+    dbObj.attendanceRecords![existingIdx] = record;
+  } else {
+    dbObj.attendanceRecords = [record, ...(dbObj.attendanceRecords || [])];
+  }
+
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, 'state');
+  return { record, ...buildPublicAppState(dbObj) };
+}
+
+export async function createNoticeApi(
+  token: string,
+  input: {
+    title: string;
+    body: string;
+    category: NoticeCategory;
+    audience: NoticeAudience;
+    departmentId?: string | null;
+    isPinned?: boolean;
+  }
+): Promise<{ notice: NoticeItem; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  if (input.departmentId && !canAccessDepartment(admin, input.departmentId)) {
+    throw new Error('You can only post notices in your authorized department(s).');
+  }
+
+  const notice: NoticeItem = {
+    id: `not-${Date.now()}-${randomHex(2)}`,
+    title: input.title.trim(),
+    body: input.body.trim(),
+    category: input.category || 'General',
+    audience: input.audience || 'All',
+    departmentId: input.departmentId || null,
+    isPinned: Boolean(input.isPinned),
+    postedBy: admin.fullName,
+    createdAt: new Date().toISOString(),
+  };
+
+  dbObj.notices = [notice, ...(dbObj.notices || [])];
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'CREATE_NOTICE',
+    'notices',
+    `Posted notice "${notice.title}" (${notice.category} · ${notice.audience}).`,
+    notice.id,
+    notice.departmentId || null
+  );
+  saveLocalDb(dbObj, 'state');
+  return { notice, ...buildPublicAppState(dbObj) };
+}
+
+export async function deleteNoticeApi(
+  token: string,
+  noticeId: string
+): Promise<{ ok: boolean; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const existing = (dbObj.notices || []).find((n) => n.id === noticeId);
+  if (!existing) {
+    throw new Error('Notice not found.');
+  }
+  if (existing.departmentId && !canAccessDepartment(admin, existing.departmentId)) {
+    throw new Error('You can only delete notices belonging to your authorized department(s).');
+  }
+  dbObj.notices = (dbObj.notices || []).filter((n) => n.id !== noticeId);
+  bumpVersion(dbObj);
+  appendAuditLog(dbObj, admin, 'DELETE_NOTICE', 'notices', `Deleted notice "${existing.title}".`, noticeId);
+  saveLocalDb(dbObj, 'state');
+  return { ok: true, ...buildPublicAppState(dbObj) };
+}
+
+export async function importUniversityDatasetApi(
+  token: string,
+  rawInput: unknown,
+  options: {
+    category?: DatasetEntityCategory;
+    mode?: 'replace' | 'merge';
+    autoGenerateTimetable?: boolean;
+    autoRunMerit?: boolean;
+  } = {}
+): Promise<{
+  counts: {
+    departments: number;
+    classes: number;
+    sections: number;
+    teachers: number;
+    rooms: number;
+    subjects: number;
+    admissions: number;
+    students: number;
+    exams: number;
+    notices: number;
+    scheduledSessions: number;
+    unscheduledCount: number;
+  };
+  version: number;
+  state: AppState;
+}> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const { bundle } = normalizeDatasetInput(rawInput, options.category || 'auto');
+
+  const applied = applyDatasetBundleToState({
+    current: {
+      universityName: dbObj.settings.universityName,
+      academicTerm: dbObj.settings.academicTerm,
+      semestersCount: dbObj.settings.semestersCount,
+      shiftConfig: dbObj.settings.shiftConfig,
+      feedbackWindow: dbObj.feedbackWindow,
+      departments: dbObj.departments.map((d) => ({
+        id: d.id,
+        code: d.code,
+        name: d.name,
+        faculty: d.faculty,
+      })),
+      classes: dbObj.classes,
+      sections: dbObj.sections,
+      teachers: dbObj.teachers,
+      rooms: dbObj.rooms,
+      subjects: dbObj.subjects,
+      timetable: dbObj.timetable,
+      admissions: dbObj.admissions || [],
+      students: dbObj.students || [],
+      examNotifications: dbObj.examNotifications || [],
+      notices: dbObj.notices || [],
+    },
+    bundle,
+    mode: options.mode || 'merge',
+    autoGenerateTimetable: options.autoGenerateTimetable !== false,
+    autoRunMerit: options.autoRunMerit !== false,
+    actorName: admin.fullName,
+    hashPassword: hashPasswordLocal,
+  });
+
+  const nowIso = new Date().toISOString();
+  const existingDeptHashMap = new Map(dbObj.departments.map((d) => [d.id, d.passwordHash]));
+  const existingDeptCreatedMap = new Map(dbObj.departments.map((d) => [d.id, d.createdAt]));
+
+  dbObj.departments = applied.next.departments.map((d) => ({
+    ...d,
+    passwordHash:
+      existingDeptHashMap.get(d.id) ||
+      hashPasswordLocal(DEFAULT_PASSWORDS[d.id] || `${d.code.toLowerCase()}@1234`),
+    createdAt: existingDeptCreatedMap.get(d.id) || nowIso,
+  }));
+
+  dbObj.settings.universityName = applied.next.universityName;
+  dbObj.settings.academicTerm = applied.next.academicTerm;
+  dbObj.settings.shiftConfig = applied.next.shiftConfig;
+  dbObj.settings.isWorkspaceEmptyCleared = false;
+  dbObj.classes = applied.next.classes;
+  dbObj.sections = applied.next.sections;
+  dbObj.teachers = applied.next.teachers;
+  dbObj.rooms = applied.next.rooms;
+  dbObj.subjects = applied.next.subjects;
+  dbObj.timetable = applied.next.timetable;
+  dbObj.unscheduledSubjects = applied.next.unscheduledSubjects;
+  dbObj.admissions = applied.next.admissions;
+  dbObj.students = applied.next.students as StoredStudentRecord[];
+  dbObj.examNotifications = applied.next.examNotifications;
+  dbObj.notices = applied.next.notices;
+  if (applied.next.feedbackWindow) {
+    dbObj.feedbackWindow = applied.next.feedbackWindow;
+  }
+  if (options.mode === 'replace') {
+    dbObj.absentRecords = [];
+    dbObj.attendanceRecords = [];
+    dbObj.teacherFeedback = [];
+    dbObj.studentSessions = [];
+  }
+
+  syncAdminAndCohortMigrations(dbObj);
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'IMPORT_UNIVERSITY_DATASET',
+    'dataset',
+    `Imported dataset (${options.mode || 'merge'}): ${applied.counts.departments} depts, ${applied.counts.teachers} teachers, ${applied.counts.subjects} subjects, ${applied.counts.students} students, ${applied.counts.scheduledSessions} scheduled slots.`,
+    null,
+    null
+  );
+  saveLocalDb(dbObj, 'state');
+
+  return {
+    counts: applied.counts,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function clearUniversityWorkspaceApi(
+  token: string
+): Promise<{ ok: boolean; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireSuperAdminCtx(dbObj, token);
+
+  dbObj.settings.isWorkspaceEmptyCleared = true;
+  dbObj.departments = [];
+  dbObj.classes = [];
+  dbObj.sections = [];
+  dbObj.teachers = [];
+  dbObj.rooms = [];
+  dbObj.subjects = [];
+  dbObj.timetable = [];
+  dbObj.unscheduledSubjects = [];
+  dbObj.absentRecords = [];
+  dbObj.admissions = [];
+  dbObj.students = [];
+  dbObj.studentSessions = [];
+  dbObj.examNotifications = [];
+  dbObj.attendanceRecords = [];
+  dbObj.notices = [];
+  dbObj.teacherFeedback = [];
+
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'CLEAR_UNIVERSITY_WORKSPACE',
+    'system',
+    'Cleared all sample data to empty workspace for official dataset import.',
+    null,
+    null
+  );
+  saveLocalDb(dbObj, 'state');
+  return { ok: true, ...buildPublicAppState(dbObj) };
+}
+
+export async function createStudentApi(
+  token: string,
+  payload: {
+    rollNumber: string;
+    name: string;
+    email?: string;
+    departmentId: string;
+    semester: number;
+    section?: string;
+    shift?: ShiftType;
+    feeStatus?: FeeStatus;
+    feeAmount?: number;
+    password?: string;
+  }
+): Promise<{ student: StudentAccount; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+
+  const name = payload.name?.trim();
+  const rollNumber = payload.rollNumber?.trim().toUpperCase();
+  if (!name || !rollNumber) {
+    throw new Error('Student Name and Roll Number are required.');
+  }
+  const deptId = payload.departmentId?.trim();
+  if (!deptId || !dbObj.departments.some((d) => d.id === deptId)) {
+    throw new Error('Valid department is required.');
+  }
+  if (!canAccessDepartment(admin, deptId)) {
+    throw new Error('You can only enroll students in your authorized department(s).');
+  }
+
+  const existing = (dbObj.students || []).some(
+    (s) => s.rollNumber.toLowerCase() === rollNumber.toLowerCase()
+  );
+  if (existing) {
+    throw new Error(`Student with roll number "${rollNumber}" already exists.`);
+  }
+
+  const sem = Math.max(1, Math.min(12, Number(payload.semester) || 1));
+  const shift: ShiftType = payload.shift === 'Evening' ? 'Evening' : 'Morning';
+  const secName = normalizeSectionName(payload.section || 'A');
+  const link = resolveSubjectClassSectionLink(dbObj, {
+    departmentId: deptId,
+    semester: sem,
+    shift,
+    section: secName,
+    enrolledStudents: 1,
+  });
+
+  const nowIso = new Date().toISOString();
+  const feeStatus: FeeStatus = payload.feeStatus === 'Paid' ? 'Paid' : 'Unpaid';
+  const newStudent: StoredStudentRecord = {
+    id: `stu-${Date.now()}-${randomHex(2)}`,
+    rollNumber,
+    name,
+    email: (payload.email?.trim() || `${rollNumber.toLowerCase()}@student.campusgrid.edu`).toLowerCase(),
+    departmentId: deptId,
+    classId: link.classId,
+    sectionId: link.sectionId,
+    semester: sem,
+    section: secName,
+    shift,
+    feeStatus,
+    feeAmount: Math.max(0, Number(payload.feeAmount) || 78500),
+    feeDueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+    feePaidAt: feeStatus === 'Paid' ? nowIso : null,
+    challanNumber: `CH-2026-${3100 + (dbObj.students?.length || 0) + 1}`,
+    status: 'Active',
+    createdAt: nowIso,
+    passwordHash: hashPasswordLocal(payload.password?.trim() || DEFAULT_STUDENT_PASSWORD_HINT),
+  };
+
+  dbObj.students = [newStudent, ...(dbObj.students || [])];
+  const secIdx = dbObj.sections.findIndex((s) => s.id === link.sectionId);
+  if (secIdx >= 0) {
+    const existingList = dbObj.sections[secIdx].students || [];
+    dbObj.sections[secIdx] = {
+      ...dbObj.sections[secIdx],
+      enrolledStudents: Math.max(dbObj.sections[secIdx].enrolledStudents, existingList.length + 1),
+      students: [
+        ...existingList,
+        { id: newStudent.id, rollNumber: newStudent.rollNumber, name: newStudent.name },
+      ],
+    };
+  }
+  dbObj.settings.isWorkspaceEmptyCleared = false;
+
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'CREATE_STUDENT',
+    'students',
+    `Enrolled student ${newStudent.name} (${newStudent.rollNumber}) into Sem ${sem} Sec ${secName} (${feeStatus}).`,
+    newStudent.id,
+    deptId
+  );
+  saveLocalDb(dbObj, 'state');
+
+  const { passwordHash: _ignored, ...publicStudent } = newStudent;
+  return { student: publicStudent, ...buildPublicAppState(dbObj) };
+}
+
+

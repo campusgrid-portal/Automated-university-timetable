@@ -11,7 +11,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { DAYS, TIME_SLOTS } from '../types/timetable';
+import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
 import type {
   AcademicClass,
   AppState,
@@ -98,6 +98,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
   onGenerateScopedTimetable,
 }) => {
   const { departments, semestersCount, teachers, rooms, subjects, timetable } = state;
+  const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
   const classes = state.classes ?? [];
   const sections = state.sections ?? [];
 
@@ -482,10 +483,10 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
   const displayedSlots = useMemo(() => {
     if (effectiveMode === 'student') {
       const targetShift = activeClass?.shift ?? selectedShift;
-      return TIME_SLOTS.filter((s) => s.shift === targetShift);
+      return effectiveSlots.filter((s) => s.shift === targetShift);
     }
     if (effectiveMode === 'room') {
-      return TIME_SLOTS;
+      return effectiveSlots;
     }
 
     const hasMorningEntry = visibleEntries.some((e) => e.shift === 'Morning');
@@ -495,10 +496,10 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     const showEvening =
       activeTeacher?.shift === 'Evening' || activeTeacher?.shift === 'Both' || hasEveningEntry;
 
-    if (showMorning && !showEvening) return TIME_SLOTS.filter((s) => s.shift === 'Morning');
-    if (showEvening && !showMorning) return TIME_SLOTS.filter((s) => s.shift === 'Evening');
-    return TIME_SLOTS;
-  }, [effectiveMode, activeClass, selectedShift, activeTeacher, visibleEntries]);
+    if (showMorning && !showEvening) return effectiveSlots.filter((s) => s.shift === 'Morning');
+    if (showEvening && !showMorning) return effectiveSlots.filter((s) => s.shift === 'Evening');
+    return effectiveSlots;
+  }, [effectiveMode, activeClass, selectedShift, activeTeacher, visibleEntries, effectiveSlots]);
 
   const morningSlotCount = visibleEntries.filter((e) => e.shift === 'Morning').length;
   const eveningSlotCount = visibleEntries.filter((e) => e.shift === 'Evening').length;
@@ -548,9 +549,10 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
       teachers,
       rooms,
       subjects,
+      timeSlots: effectiveSlots,
       limit: 6,
     });
-  }, [rescheduleEntry, timetable, teachers, rooms, subjects]);
+  }, [rescheduleEntry, timetable, teachers, rooms, subjects, effectiveSlots]);
 
   const manualMoveWarnings = useMemo(() => {
     if (!rescheduleEntry) return [];
@@ -594,7 +596,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     );
     if (rBusy) warnings.push(`Room Double Booking: ${room?.code || 'Room'} is occupied.`);
 
-    if (teacher && !isTeacherAvailableAt(teacher, targetDay, targetSlotIndex, rescheduleEntry.shift)) {
+    if (teacher && !isTeacherAvailableAt(teacher, targetDay, targetSlotIndex, rescheduleEntry.shift, effectiveSlots)) {
       warnings.push(`Teacher Availability: ${teacher.name} is unavailable on this day/slot/shift.`);
     }
 
@@ -1640,7 +1642,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                     onChange={(e) => setTargetSlotIndex(Number(e.target.value))}
                     className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                   >
-                    {TIME_SLOTS.filter((s) => s.shift === rescheduleEntry.shift).map((s) => (
+                    {effectiveSlots.filter((s) => s.shift === rescheduleEntry.shift).map((s) => (
                       <option key={s.index} value={s.index}>
                         {s.label}
                       </option>

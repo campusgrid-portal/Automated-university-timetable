@@ -1,38 +1,52 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Eye, EyeOff, KeyRound, X } from 'lucide-react';
 import { AdminManagementTab } from './components/AdminManagementTab';
+import { AdmissionApplicationForm, AdmissionsPortalTab } from './components/AdmissionsPortalTab';
+import { AttendanceTab } from './components/AttendanceTab';
 import { AuditLogsTab } from './components/AuditLogsTab';
 import { BackupRecoveryTab } from './components/BackupRecoveryTab';
 import { DashboardTab } from './components/DashboardTab';
 import { DesktopShell } from './components/DesktopShell';
+import { FeesAndExamsTab } from './components/FeesAndExamsTab';
 import { LandingPage, PortalFocusTarget } from './components/LandingPage';
 import { ManageDataTab } from './components/ManageDataTab';
 import { MobileAdminBlockedScreen, MobileAppShell } from './components/MobileAppShell';
+import { NoticeBoardTab } from './components/NoticeBoardTab';
 import { NotificationsTab } from './components/NotificationsTab';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { RoleAccessScreen } from './components/RoleAccessScreen';
+import { StudentPortalDashboard } from './components/StudentPortalDashboard';
 import { SubstituteFinderTab } from './components/SubstituteFinderTab';
 import { SuperAdminDashboard } from './components/SuperAdminDashboard';
 import { TeacherFeedbackTab } from './components/TeacherFeedbackTab';
 import { TeacherIntakeForm } from './components/TeacherIntakeForm';
 import { TimetableJumpRequest, TimetableTab } from './components/TimetableTab';
+import { UniversityDataImportModal } from './components/UniversityDataImportModal';
 import { useIsMobileExperience } from './utils/device';
 import type {
   ActiveTab,
   AdminAccountSummary,
   AppState,
+  AttendanceEntryItem,
   AuditLogEntry,
   AuthSession,
   BackupSnapshotMeta,
   DayOfWeek,
   DepartmentAdminPermissions,
+  ExamNotification,
+  FeeStatus,
+  FeedbackWindowConfig,
+  NoticeAudience,
+  NoticeCategory,
   NotificationDirectoryRecipient,
   NotificationLogEntry,
   NotificationRecipientRole,
   Room,
   SectionStudent,
+  ShiftConfig,
   ShiftType,
   SmtpStatusSummary,
+  StudentPortalData,
   Subject,
   SubjectCategory,
   Teacher,
@@ -50,11 +64,17 @@ import {
   bulkImportSubjectsApi,
   bulkImportTeachersApi,
   changeAdminPasswordApi,
+  clearUniversityWorkspaceApi,
   createAdminUserApi,
   createBackupApi,
+  createExamNotificationApi,
+  createNoticeApi,
+  createStudentApi,
   deleteBackupApi,
   deleteClassApi,
   deleteDepartmentApi,
+  deleteExamNotificationApi,
+  deleteNoticeApi,
   deleteRoomApi,
   deleteSectionApi,
   deleteSubjectApi,
@@ -65,10 +85,13 @@ import {
   fetchAuditLogsApi,
   fetchBackupsApi,
   fetchDepartmentLogsApi,
+  fetchExamNotificationsAdminApi,
   fetchNotificationsApi,
   fetchServerState,
+  fetchStudentPortalDataApi,
   fetchTeacherFeedbackApi,
   generateTimetableApi,
+  importUniversityDatasetApi,
   linkCrossDepartmentSubjectApi,
   LOCAL_DB_STORAGE_KEY,
   LOCAL_DB_UPDATED_EVENT,
@@ -84,21 +107,29 @@ import {
   resolveBearerToken,
   restoreBackupSnapshotApi,
   restoreBackupUploadApi,
+  runMeritSelectionApi,
+  saveAttendanceRecordApi,
   saveAuthSession,
   saveCachedState,
   sendEmailNotificationApi,
+  sendUnpaidFeeAlertsApi,
+  submitAdmissionApplicationApi,
   submitTeacherFeedbackApi,
   syncCloudStateApi,
   updateAdminUserApi,
   updateClassApi,
   updateDepartmentApi,
+  updateFeedbackWindowApi,
   updateRoomApi,
   updateSectionApi,
+  updateShiftSettingsApi,
+  updateStudentFeeStatusApi,
   updateSubjectApi,
   updateTeacherApi,
   updateUniversitySettingsApi,
   verifyAdminSession,
 } from './utils/api';
+import type { DatasetEntityCategory } from './utils/datasetImporter';
 import { createInitialDemoState } from './utils/storage';
 
 type AppScreen = 'landing' | 'portals' | 'app';
@@ -153,6 +184,16 @@ export default function App() {
   const [feedbackList, setFeedbackList] = useState<TeacherFeedbackEntry[]>([]);
   const [ratingSummaries, setRatingSummaries] = useState<TeacherRatingSummary[]>([]);
   const [feedbackLoading, setFeedbackLoading] = useState(false);
+
+  // University ERP State (Student Portal, Paid-Only Exam List, Public Admission Modal)
+  const [studentPortalData, setStudentPortalData] = useState<StudentPortalData | null>(null);
+  const [studentPortalLoading, setStudentPortalLoading] = useState(false);
+  const [adminExamNotifications, setAdminExamNotifications] = useState<ExamNotification[]>([]);
+  const [showDataImportModal, setShowDataImportModal] = useState(false);
+  const [showPublicAdmissionModal, setShowPublicAdmissionModal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('admission-form') === '1';
+  });
 
   const [timetableJump, setTimetableJump] = useState<TimetableJumpRequest | null>(null);
   const [manageJump, setManageJump] = useState<{
@@ -267,6 +308,29 @@ export default function App() {
     }
   }, []);
 
+  const loadStudentPortalData = useCallback(async (activeSession: AuthSession | null) => {
+    if (
+      !activeSession ||
+      activeSession.role !== 'student' ||
+      (!activeSession.studentId && !activeSession.rollNumber)
+    ) {
+      setStudentPortalData(null);
+      return;
+    }
+    setStudentPortalLoading(true);
+    try {
+      const res = await fetchStudentPortalDataApi({
+        studentId: activeSession.studentId,
+        rollNumber: activeSession.rollNumber,
+      });
+      setStudentPortalData(res.portal);
+    } catch {
+      setStudentPortalData(null);
+    } finally {
+      setStudentPortalLoading(false);
+    }
+  }, []);
+
   const loadAdminSecurityData = useCallback(
     async (activeSession: AuthSession | null) => {
       if (!activeSession || activeSession.role !== 'admin') {
@@ -276,6 +340,7 @@ export default function App() {
         setNotificationLogs([]);
         setNotificationRecipients([]);
         setBackups([]);
+        setAdminExamNotifications([]);
         return;
       }
       const token = await resolveBearerToken(activeSession);
@@ -303,6 +368,12 @@ export default function App() {
           // Ignore offline/transient fetch failure
         }
       }
+      try {
+        const examRes = await fetchExamNotificationsAdminApi(token);
+        setAdminExamNotifications(examRes.examNotifications);
+      } catch {
+        // Ignore transient exam fetch error
+      }
       void loadNotificationsData(activeSession);
     },
     [loadBackupsData, loadNotificationsData]
@@ -325,7 +396,9 @@ export default function App() {
     void loadFeedbackData();
 
     const saved = loadSavedSession();
-    if (saved?.role === 'admin' && saved.token) {
+    if (saved?.role === 'student' && (saved.studentId || saved.rollNumber)) {
+      void loadStudentPortalData(saved);
+    } else if (saved?.role === 'admin' && saved.token) {
       verifyAdminSession(saved.token)
         .then((res) => {
           if (!active) return;
@@ -358,7 +431,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [loadAdminSecurityData, loadFeedbackData]);
+  }, [loadAdminSecurityData, loadFeedbackData, loadStudentPortalData]);
 
   // Subscribe to localStorage & in-app DB update events so tabs and components stay synced
   useEffect(() => {
@@ -378,6 +451,8 @@ export default function App() {
       if (!kind || kind === 'state' || kind === 'notifications') {
         if (sessionRef.current?.role === 'admin') {
           void loadNotificationsData(sessionRef.current);
+        } else if (sessionRef.current?.role === 'student') {
+          void loadStudentPortalData(sessionRef.current);
         }
       }
     };
@@ -401,7 +476,7 @@ export default function App() {
       window.removeEventListener(LOCAL_DB_UPDATED_EVENT, handleCustomDbEvent);
       window.removeEventListener('storage', handleStorageEvent);
     };
-  }, [loadFeedbackData, loadNotificationsData]);
+  }, [loadFeedbackData, loadNotificationsData, loadStudentPortalData]);
 
   // Automatic Cross-Device Cloud Sync: poll every 5 seconds + on window focus/online
   useEffect(() => {
@@ -421,6 +496,8 @@ export default function App() {
         void loadFeedbackData();
         if (sessionRef.current?.role === 'admin') {
           void loadAdminSecurityData(sessionRef.current);
+        } else if (sessionRef.current?.role === 'student') {
+          void loadStudentPortalData(sessionRef.current);
         }
       } catch {
         // Offline or transient cloud failure: ignore silently
@@ -458,7 +535,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnline);
     };
-  }, [loadAdminSecurityData, loadFeedbackData]);
+  }, [loadAdminSecurityData, loadFeedbackData, loadStudentPortalData]);
 
   const pushHistoryView = (
     cgView: AppScreen | 'teacher-form',
@@ -542,6 +619,8 @@ export default function App() {
           setActiveTab(
             currentSession.role === 'teacher' &&
               historyState.tab !== 'timetable' &&
+              historyState.tab !== 'attendance' &&
+              historyState.tab !== 'notices' &&
               historyState.tab !== 'feedback'
               ? 'timetable'
               : historyState.tab
@@ -576,6 +655,8 @@ export default function App() {
       void loadBackupsData(sessionRef.current);
     } else if (nextTab === 'feedback') {
       void loadFeedbackData();
+    } else if (nextTab === 'dashboard' && sessionRef.current?.role === 'student') {
+      void loadStudentPortalData(sessionRef.current);
     }
   };
 
@@ -589,6 +670,7 @@ export default function App() {
     pushHistoryView('app', { tab: nextTab });
     window.scrollTo({ top: 0, behavior: 'smooth' });
     void loadAdminSecurityData(nextSession);
+    void loadStudentPortalData(nextSession);
     void loadFeedbackData();
   };
 
@@ -598,11 +680,13 @@ export default function App() {
     }
     saveAuthSession(null);
     setSession(null);
+    setStudentPortalData(null);
     setAdminUsers([]);
     setAuditLogs([]);
     setDeptLogs([]);
     setNotificationLogs([]);
     setNotificationRecipients([]);
+    setAdminExamNotifications([]);
     setBackups([]);
     setActiveScreen('portals');
     setActionError(null);
@@ -818,18 +902,338 @@ export default function App() {
     comment: string;
     studentName?: string;
     studentRollNumber?: string;
+    submittedByStudentId?: string;
+    academicTerm?: string;
     isAnonymous?: boolean;
     semester?: number;
     section?: string;
   }) => {
     try {
-      await submitTeacherFeedbackApi(payload);
+      await submitTeacherFeedbackApi({
+        ...payload,
+        submittedByStudentId: payload.submittedByStudentId || session?.studentId,
+        studentRollNumber: payload.studentRollNumber || session?.rollNumber,
+        academicTerm:
+          payload.academicTerm || state.feedbackWindow?.academicTerm || state.academicTerm,
+      });
       await loadFeedbackData();
       return { ok: true };
     } catch (err) {
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Could not submit teacher feedback.',
+      };
+    }
+  };
+
+  // University ERP Module Handlers
+  const handleUpdateShiftSettings = async (
+    config: Partial<ShiftConfig>,
+    regenerate: boolean
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Super Admin sign-in is required.' };
+    try {
+      const res = await updateShiftSettingsApi(token, config, regenerate);
+      setState(res.state);
+      saveCachedState(res.state);
+      if (regenerate) setNeedsRegeneration(false);
+      void loadAdminSecurityData(sessionRef.current);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to save shift settings.',
+      };
+    }
+  };
+
+  const handleUpdateFeedbackWindow = async (
+    input: Partial<FeedbackWindowConfig>
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await updateFeedbackWindowApi(token, input);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to update feedback timer window.',
+      };
+    }
+  };
+
+  const handleSubmitAdmissionApplication = async (payload: {
+    fullName: string;
+    email: string;
+    phone: string;
+    cnicOrId: string;
+    departmentId: string;
+    preferredShift: ShiftType;
+    marksObtained: number;
+    totalMarks: number;
+    documentsSubmitted: { transcript: boolean; idCard: boolean; photo: boolean };
+  }) => {
+    try {
+      const res = await submitAdmissionApplicationApi(payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true, application: res.application };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to submit admission application.',
+      };
+    }
+  };
+
+  const handleRunMeritSelection = async (options?: {
+    minRequiredPercentage?: number;
+    defaultFeeAmount?: number;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await runMeritSelectionApi(token, options);
+      setState(res.state);
+      saveCachedState(res.state);
+      void loadAdminSecurityData(sessionRef.current);
+      return {
+        ok: true,
+        summary: res.summary,
+        createdStudents: res.createdStudents,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Merit selection run failed.',
+      };
+    }
+  };
+
+  const handleUpdateStudentFeeStatus = async (studentId: string, feeStatus: FeeStatus) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await updateStudentFeeStatusApi(token, studentId, feeStatus);
+      setState(res.state);
+      saveCachedState(res.state);
+      void loadAdminSecurityData(sessionRef.current);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to update fee status.',
+      };
+    }
+  };
+
+  const handleSendUnpaidFeeAlerts = async () => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await sendUnpaidFeeAlertsApi(token);
+      await loadNotificationsData(sessionRef.current);
+      return { ok: true, sentCount: res.sentCount };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to send fee alerts.',
+      };
+    }
+  };
+
+  const handleCreateStudent = async (payload: {
+    rollNumber: string;
+    name: string;
+    email?: string;
+    departmentId: string;
+    semester: number;
+    section?: string;
+    shift?: ShiftType;
+    feeStatus: FeeStatus;
+    feeAmount?: number;
+    password?: string;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await createStudentApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      void loadAdminSecurityData(sessionRef.current);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to enroll student.',
+      };
+    }
+  };
+
+  const handleImportUniversityDataset = async (
+    rawInput: unknown,
+    options: {
+      category: DatasetEntityCategory;
+      mode: 'replace' | 'merge';
+      autoGenerateTimetable: boolean;
+      autoRunMerit: boolean;
+    }
+  ) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await importUniversityDatasetApi(token, rawInput, options);
+      setState(res.state);
+      saveCachedState(res.state);
+      setNeedsRegeneration(false);
+      await Promise.all([
+        loadFeedbackData(),
+        loadAdminSecurityData(sessionRef.current),
+        loadNotificationsData(sessionRef.current),
+      ]);
+      return { ok: true, counts: res.counts };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to import dataset.',
+      };
+    }
+  };
+
+  const handleClearUniversityWorkspace = async () => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Super Admin sign-in is required.' };
+    try {
+      const res = await clearUniversityWorkspaceApi(token);
+      setState(res.state);
+      saveCachedState(res.state);
+      setNeedsRegeneration(false);
+      setFeedbackList([]);
+      setRatingSummaries([]);
+      setAdminExamNotifications([]);
+      void loadAdminSecurityData(sessionRef.current);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to clear workspace.',
+      };
+    }
+  };
+
+  const handleCreateExamNotification = async (input: {
+    title: string;
+    examType: 'Midterm' | 'Final' | 'Practical';
+    departmentId: string;
+    semester: number;
+    subjectCode: string;
+    subjectName: string;
+    examDate: string;
+    examTime: string;
+    roomOrHall: string;
+    instructions?: string;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await createExamNotificationApi(token, input);
+      await loadAdminSecurityData(sessionRef.current);
+      return {
+        ok: true,
+        notifiedPaidCount: res.notifiedPaidCount,
+        skippedUnpaidCount: res.skippedUnpaidCount,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to publish exam notification.',
+      };
+    }
+  };
+
+  const handleDeleteExamNotification = async (examId: string) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      await deleteExamNotificationApi(token, examId);
+      await loadAdminSecurityData(sessionRef.current);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to delete exam notification.',
+      };
+    }
+  };
+
+  const handleSaveAttendance = async (payload: {
+    date: string;
+    departmentId: string;
+    classId: string;
+    sectionId: string;
+    semester: number;
+    section: string;
+    subjectId: string;
+    teacherId: string;
+    slotIndex: number;
+    entries: AttendanceEntryItem[];
+  }) => {
+    const actorToken =
+      session?.role === 'admin'
+        ? (await getFreshAdminToken(true)) || session.fullName || 'Admin'
+        : session?.teacherName || 'Faculty';
+    try {
+      const res = await saveAttendanceRecordApi(payload, actorToken);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to save attendance.',
+      };
+    }
+  };
+
+  const handleCreateNotice = async (input: {
+    title: string;
+    body: string;
+    category: NoticeCategory;
+    audience: NoticeAudience;
+    departmentId?: string | null;
+    isPinned?: boolean;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await createNoticeApi(token, input);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to post notice.',
+      };
+    }
+  };
+
+  const handleDeleteNotice = async (noticeId: string) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await deleteNoticeApi(token, noticeId);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to delete notice.',
       };
     }
   };
@@ -1564,6 +1968,40 @@ export default function App() {
     );
   }
 
+  const publicAdmissionModal = showPublicAdmissionModal ? (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-4">
+          <div>
+            <h2 className="font-display text-lg font-extrabold text-[#0F294A]">
+              Online Admission &amp; Merit Portal
+            </h2>
+            <p className="text-xs text-slate-600">
+              Submit your academic details and required eligibility documents for automated merit evaluation.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowPublicAdmissionModal(false)}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-[#0F294A] cursor-pointer"
+            aria-label="Close admission form"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <AdmissionApplicationForm
+          state={state}
+          onSubmitApplication={handleSubmitAdmissionApplication}
+          onClose={() => setShowPublicAdmissionModal(false)}
+        />
+      </div>
+    </div>
+  ) : null;
+
   if (activeScreen === 'landing') {
     return (
       <>
@@ -1588,7 +2026,9 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           onOpenTeacherForm={() => openTeacherIntakeForm('all')}
+          onOpenAdmissionForm={() => setShowPublicAdmissionModal(true)}
         />
+        {publicAdmissionModal}
         <OfflineIndicator />
       </>
     );
@@ -1602,6 +2042,7 @@ export default function App() {
           highlightedPortal={highlightedPortal}
           onAuthenticated={handleAuthenticated}
           onOpenTeacherForm={() => openTeacherIntakeForm('all')}
+          onOpenAdmissionForm={() => setShowPublicAdmissionModal(true)}
           onBackToHome={() => {
             setHighlightedPortal(null);
             setActiveScreen('landing');
@@ -1609,6 +2050,7 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         />
+        {publicAdmissionModal}
         <OfflineIndicator />
       </>
     );
@@ -1639,6 +2081,7 @@ export default function App() {
         <MobileAppShell
           state={state}
           session={session}
+          portalData={studentPortalData}
           onSwitchRole={handleSwitchRole}
           onOpenFrontPage={handleOpenFrontPage}
           feedbackList={feedbackList}
@@ -1747,55 +2190,115 @@ export default function App() {
         )}
 
         <main className="space-y-6 pb-8">
-          {activeTab === 'dashboard' && session.role !== 'teacher' && (
-            isSuperAdmin ? (
-              <SuperAdminDashboard
-                state={state}
-                adminUsers={adminUsers}
-                auditLogs={auditLogs}
-                isGenerating={isGenerating}
-                needsRegeneration={needsRegeneration}
-                onGenerateTimetable={handleGenerateTimetable}
-                onMoveEntry={handleMoveTimetableEntry}
-                onNavigateTab={navigateToAppTab}
-                onNavigateManage={(subTab) => {
-                  setManageJump({ tab: subTab, key: Date.now() });
-                  navigateToAppTab('manage');
-                }}
-                onOpenUniversitySettings={() => {
-                  setManageJump({ tab: 'teachers', key: Date.now() });
-                  setSettingsTrigger((n) => n + 1);
-                  navigateToAppTab('manage');
-                }}
-                onOpenAddDepartment={() => {
-                  setManageJump({ tab: 'departments', key: Date.now() });
-                  setAddDeptTrigger((n) => n + 1);
-                  navigateToAppTab('manage');
-                }}
-                onOpenChangePassword={openChangePasswordModal}
-              />
-            ) : (
-              <DashboardTab
-                state={state}
-                session={session}
-                departmentLogs={deptLogs}
-                lowRatedCount={deptLowRatedCount}
-                isGenerating={isGenerating}
-                needsRegeneration={needsRegeneration}
-                onGenerateTimetable={handleGenerateTimetable}
-                onMoveEntry={handleMoveTimetableEntry}
-                onNavigateTab={navigateToAppTab}
-                onNavigateManage={(subTab) => {
-                  if (session.role === 'admin') {
+          {activeTab === 'dashboard' && session.role === 'student' && (session.studentId || session.rollNumber) && (
+            <StudentPortalDashboard
+              state={state}
+              portalData={studentPortalData}
+              isLoading={studentPortalLoading}
+              onNavigateTab={navigateToAppTab}
+            />
+          )}
+
+          {activeTab === 'dashboard' &&
+            session.role !== 'teacher' &&
+            !(session.role === 'student' && (session.studentId || session.rollNumber)) && (
+              isSuperAdmin ? (
+                <SuperAdminDashboard
+                  state={state}
+                  adminUsers={adminUsers}
+                  auditLogs={auditLogs}
+                  isGenerating={isGenerating}
+                  needsRegeneration={needsRegeneration}
+                  onGenerateTimetable={handleGenerateTimetable}
+                  onMoveEntry={handleMoveTimetableEntry}
+                  onNavigateTab={navigateToAppTab}
+                  onNavigateManage={(subTab) => {
                     setManageJump({ tab: subTab, key: Date.now() });
                     navigateToAppTab('manage');
+                  }}
+                  onOpenUniversitySettings={() => {
+                    setManageJump({ tab: 'teachers', key: Date.now() });
+                    setSettingsTrigger((n) => n + 1);
+                    navigateToAppTab('manage');
+                  }}
+                  onOpenAddDepartment={() => {
+                    setManageJump({ tab: 'departments', key: Date.now() });
+                    setAddDeptTrigger((n) => n + 1);
+                    navigateToAppTab('manage');
+                  }}
+                  onOpenChangePassword={openChangePasswordModal}
+                  onOpenImportDataset={() => setShowDataImportModal(true)}
+                />
+              ) : (
+                <DashboardTab
+                  state={state}
+                  session={session}
+                  departmentLogs={deptLogs}
+                  lowRatedCount={deptLowRatedCount}
+                  isGenerating={isGenerating}
+                  needsRegeneration={needsRegeneration}
+                  onGenerateTimetable={handleGenerateTimetable}
+                  onMoveEntry={handleMoveTimetableEntry}
+                  onNavigateTab={navigateToAppTab}
+                  onNavigateManage={(subTab) => {
+                    if (session.role === 'admin') {
+                      setManageJump({ tab: subTab, key: Date.now() });
+                      navigateToAppTab('manage');
+                    }
+                  }}
+                  onOpenChangePassword={
+                    session.role === 'admin' ? openChangePasswordModal : undefined
                   }
-                }}
-                onOpenChangePassword={
-                  session.role === 'admin' ? openChangePasswordModal : undefined
-                }
-              />
-            )
+                  onOpenImportDataset={
+                    session.role === 'admin' ? () => setShowDataImportModal(true) : undefined
+                  }
+                />
+              )
+            )}
+
+          {activeTab === 'admissions' && session.role === 'admin' && (
+            <AdmissionsPortalTab
+              state={state}
+              allowedDepartmentIds={allowedDepartmentIds}
+              isSuperAdmin={isSuperAdmin}
+              onSubmitApplication={handleSubmitAdmissionApplication}
+              onRunMeritSelection={handleRunMeritSelection}
+            />
+          )}
+
+          {activeTab === 'fees' && session.role === 'admin' && (
+            <FeesAndExamsTab
+              state={state}
+              examNotifications={adminExamNotifications}
+              allowedDepartmentIds={allowedDepartmentIds}
+              isSuperAdmin={isSuperAdmin}
+              onUpdateStudentFeeStatus={handleUpdateStudentFeeStatus}
+              onSendUnpaidFeeAlerts={handleSendUnpaidFeeAlerts}
+              onCreateExamNotification={handleCreateExamNotification}
+              onDeleteExamNotification={handleDeleteExamNotification}
+              onCreateStudent={handleCreateStudent}
+            />
+          )}
+
+          {activeTab === 'attendance' && (
+            <AttendanceTab
+              state={state}
+              session={session}
+              onSaveAttendance={
+                session.role === 'admin' || session.role === 'teacher'
+                  ? handleSaveAttendance
+                  : undefined
+              }
+            />
+          )}
+
+          {activeTab === 'notices' && (
+            <NoticeBoardTab
+              state={state}
+              session={session}
+              onCreateNotice={session.role === 'admin' ? handleCreateNotice : undefined}
+              onDeleteNotice={session.role === 'admin' ? handleDeleteNotice : undefined}
+            />
           )}
 
           {activeTab === 'admins' && isSuperAdmin && (
@@ -1856,7 +2359,10 @@ export default function App() {
           )}
 
           {(activeTab === 'timetable' ||
-            (session.role === 'teacher' && activeTab !== 'feedback')) && (
+            (session.role === 'teacher' &&
+              activeTab !== 'feedback' &&
+              activeTab !== 'attendance' &&
+              activeTab !== 'notices')) && (
             <TimetableTab
               state={state}
               session={session}
@@ -1891,6 +2397,7 @@ export default function App() {
               openAddDepartmentTrigger={addDeptTrigger}
               initialSubTab={manageJump}
               onUpdateUniversitySettings={handleUpdateUniversitySettings}
+              onUpdateShiftSettings={isSuperAdmin ? handleUpdateShiftSettings : undefined}
               onBulkImportTeachers={handleBulkImportTeachers}
               onBulkImportSubjects={handleBulkImportSubjects}
               onAddDepartment={handleAddDepartment}
@@ -1931,6 +2438,7 @@ export default function App() {
               }}
               onResetDemoData={handleResetDemoData}
               onOpenTeacherForm={(deptId) => openTeacherIntakeForm(deptId || 'all')}
+              onOpenImportDataset={() => setShowDataImportModal(true)}
             />
           )}
 
@@ -1961,6 +2469,9 @@ export default function App() {
               onSubmitFeedback={handleSubmitTeacherFeedback}
               onDeleteFeedback={
                 session.role === 'admin' ? handleDeleteTeacherFeedback : undefined
+              }
+              onUpdateFeedbackWindow={
+                session.role === 'admin' ? handleUpdateFeedbackWindow : undefined
               }
               onReassignClassTeacher={
                 session.role === 'admin' ? handleReassignClassTeacher : undefined
@@ -2132,6 +2643,14 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <UniversityDataImportModal
+        isOpen={showDataImportModal && session.role === 'admin'}
+        isSuperAdmin={isSuperAdmin}
+        onClose={() => setShowDataImportModal(false)}
+        onImportDataset={handleImportUniversityDataset}
+        onClearWorkspace={handleClearUniversityWorkspace}
+      />
 
       <OfflineIndicator />
     </>

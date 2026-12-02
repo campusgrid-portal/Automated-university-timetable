@@ -10,6 +10,7 @@ import {
   type ShiftType,
   type Subject,
   type Teacher,
+  type TimeSlot,
   type TimetableEntry,
   type UnscheduledSubjectWarning,
   type VerificationReport,
@@ -105,8 +106,8 @@ function getCohortKey(item: {
 
 const SHIFTS: ShiftType[] = ['Morning', 'Evening'];
 
-function getShiftSlotIndices(shift: ShiftType): number[] {
-  return TIME_SLOTS.filter((s) => s.shift === shift).map((s) => s.index);
+function getShiftSlotIndices(shift: ShiftType, timeSlots: TimeSlot[] = TIME_SLOTS): number[] {
+  return timeSlots.filter((s) => s.shift === shift).map((s) => s.index);
 }
 
 export function isTeacherEligibleForShift(
@@ -121,10 +122,14 @@ export function isTeacherAvailableAt(
   teacher: Teacher | undefined,
   day: DayOfWeek,
   slotIndex: number,
-  shift: ShiftType
+  shift: ShiftType,
+  timeSlots?: TimeSlot[]
 ): boolean {
   if (!teacher) return false;
   if (!isTeacherEligibleForShift(teacher, shift)) return false;
+  if (timeSlots && timeSlots.length > 0 && !timeSlots.some((s) => s.index === slotIndex && s.shift === shift)) {
+    return false;
+  }
   if (teacher.unavailableDays?.includes(day)) return false;
   if (teacher.unavailableSlots?.includes(slotIndex)) return false;
   return true;
@@ -259,14 +264,15 @@ function buildCohortDayPlans(
   semestersCount: number,
   subjects: Subject[],
   teacherMap: Map<string, Teacher>,
-  seed: number
+  seed: number,
+  timeSlots: TimeSlot[] = TIME_SLOTS
 ): CohortDayPlan[] {
   const plans: CohortDayPlan[] = [];
   const teacherDayPlanned = new Map<string, number>();
 
   for (const dept of departments) {
     for (const shift of SHIFTS) {
-      const shiftSlotCount = getShiftSlotIndices(shift).length;
+      const shiftSlotCount = getShiftSlotIndices(shift, timeSlots).length;
       for (let sem = 1; sem <= semestersCount; sem++) {
         // HEC Curriculum Rule: include ALL subjects mapped to this target department & semester,
         // regardless of parentDepartmentId, subjectCategory, or course code prefix.
@@ -517,9 +523,10 @@ export function findAlternativeSlotsForEntry(params: {
   teachers: Teacher[];
   rooms: Room[];
   subjects: Subject[];
+  timeSlots?: TimeSlot[];
   limit?: number;
 }): AlternativeSlotSuggestion[] {
-  const { entry, timetable, teachers, rooms, subjects, limit = 5 } = params;
+  const { entry, timetable, teachers, rooms, subjects, timeSlots = TIME_SLOTS, limit = 5 } = params;
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
 
@@ -533,7 +540,7 @@ export function findAlternativeSlotsForEntry(params: {
   const effectiveSessionType: SessionType = isEntryLabSession(entry, subject) ? 'Lab' : 'Theory';
 
   const targetCohortKey = getCohortKey(entry);
-  const shiftSlots = TIME_SLOTS.filter((s) => s.shift === entry.shift);
+  const shiftSlots = timeSlots.filter((s) => s.shift === entry.shift);
 
   const suggestions: AlternativeSlotSuggestion[] = [];
 
@@ -624,17 +631,26 @@ export function generateTimetable(params: {
   rooms: Room[];
   subjects: Subject[];
   lockedEntries?: TimetableEntry[];
+  timeSlots?: TimeSlot[];
   seed?: number;
 }): { timetable: TimetableEntry[]; verification: VerificationReport } {
-  const { departments, semestersCount, teachers, rooms, subjects, lockedEntries = [] } = params;
+  const {
+    departments,
+    semestersCount,
+    teachers,
+    rooms,
+    subjects,
+    lockedEntries = [],
+    timeSlots = TIME_SLOTS,
+  } = params;
   const baseSeed = params.seed ?? Math.floor(Date.now() % 100000);
 
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
   const teacherLimitsMap = new Map(
     teachers.map((t) => [t.id, getEffectiveTeacherLimits(t, subjects, lockedEntries)])
   );
-  const morningSlots = getShiftSlotIndices('Morning');
-  const eveningSlots = getShiftSlotIndices('Evening');
+  const morningSlots = getShiftSlotIndices('Morning', timeSlots);
+  const eveningSlots = getShiftSlotIndices('Evening', timeSlots);
 
   let bestEntries: TimetableEntry[] = [];
   let bestReport: VerificationReport | null = null;
@@ -646,7 +662,8 @@ export function generateTimetable(params: {
       semestersCount,
       subjects,
       teacherMap,
-      attemptSeed
+      attemptSeed,
+      timeSlots
     );
 
     const orderedPlans = shuffleWithSeed(dayPlans, attemptSeed).sort((a, b) => {
@@ -663,7 +680,7 @@ export function generateTimetable(params: {
     const teacherWeeklyCount = new Map<string, number>();
 
     for (const day of DAYS) {
-      for (const slot of TIME_SLOTS) {
+      for (const slot of timeSlots) {
         const key = `${day}|${slot.index}`;
         teacherBusy.set(key, new Set());
         roomBusy.set(key, new Set());
@@ -1258,6 +1275,7 @@ export function generateTimetable(params: {
       teachers,
       rooms,
       subjects,
+      timeSlots,
       unscheduledSessions: unscheduled,
       unscheduledSubjects,
     });
@@ -1297,6 +1315,7 @@ export function verifyTimetable(params: {
   teachers: Teacher[];
   rooms: Room[];
   subjects: Subject[];
+  timeSlots?: TimeSlot[];
   unscheduledSessions?: number;
   unscheduledSubjects?: UnscheduledSubjectWarning[];
 }): VerificationReport {
@@ -1305,13 +1324,14 @@ export function verifyTimetable(params: {
     teachers,
     rooms,
     subjects,
+    timeSlots = TIME_SLOTS,
     unscheduledSessions = 0,
     unscheduledSubjects = [],
   } = params;
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
   const roomMap = new Map(rooms.map((r) => [r.id, r]));
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
-  const slotMap = new Map(TIME_SLOTS.map((s) => [s.index, s]));
+  const slotMap = new Map(timeSlots.map((s) => [s.index, s]));
 
   const teacherSlotEntries = new Map<string, TimetableEntry[]>();
   const studentSlotEntries = new Map<string, TimetableEntry[]>();
@@ -1589,6 +1609,7 @@ export function verifyTimetable(params: {
           teachers,
           rooms,
           subjects,
+          timeSlots,
           limit: 3,
         });
       }

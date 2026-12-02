@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { CalendarOff, Check, Plus, Trash2, UserCheck, X } from 'lucide-react';
-import { DAYS, TIME_SLOTS } from '../types/timetable';
+import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
 import type {
   AppState,
   DayOfWeek,
@@ -57,6 +57,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
   onAssignSubstitute,
 }) => {
   const { departments, teachers, subjects, rooms, timetable, absentRecords } = state;
+  const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
 
   const scopedDeptIds = useMemo(() => {
     if (allowedDepartmentIds && allowedDepartmentIds.length > 0 && !allowedDepartmentIds.includes('*')) {
@@ -121,7 +122,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
   const allTimeSlots = useMemo(() => {
     const list: Array<{ key: string; day: DayOfWeek; slotIndex: number; label: string }> = [];
     for (const day of DAYS) {
-      for (const slot of TIME_SLOTS) {
+      for (const slot of effectiveSlots) {
         list.push({
           key: `${day}|${slot.index}`,
           day,
@@ -131,7 +132,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
       }
     }
     return list;
-  }, []);
+  }, [effectiveSlots]);
 
   const [selectedSlotKey, setSelectedSlotKey] = useState<string>(() => {
     const firstTeacherId = teachers[0]?.id;
@@ -180,7 +181,7 @@ export const SubstituteFinderTab: React.FC<SubstituteFinderTabProps> = ({
 
   const [selectedDay, selectedSlotIdxStr] = selectedSlotKey.split('|');
   const selectedSlotIdx = Number(selectedSlotIdxStr);
-  const slotShift = TIME_SLOTS.find((s) => s.index === selectedSlotIdx)?.shift || 'Morning';
+  const slotShift = effectiveSlots.find((s) => s.index === selectedSlotIdx)?.shift || 'Morning';
 
   const absentTeachersForFinderDay = useMemo(() => {
     const set = new Set<string>();

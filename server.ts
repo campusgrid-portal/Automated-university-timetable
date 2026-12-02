@@ -8,12 +8,16 @@ import {
   bulkCreateSubjectsInDb,
   bulkCreateTeachersInDb,
   changeDepartmentPasswordInDb,
+  clearUniversityWorkspaceInDb,
   createBackupInDb,
   createClassInDb,
   createDepartmentAdminUserInDb,
   createDepartmentInDb,
+  createExamNotificationInDb,
+  createNoticeInDb,
   createRoomInDb,
   createSectionInDb,
+  createStudentInDb,
   createSubjectInDb,
   createTeacherFeedbackInDb,
   createTeacherInDb,
@@ -21,20 +25,30 @@ import {
   deleteBackupInDb,
   deleteClassInDb,
   deleteDepartmentInDb,
+  deleteExamNotificationInDb,
+  deleteNoticeInDb,
   deleteRoomInDb,
   deleteSectionInDb,
   deleteSubjectInDb,
   deleteTeacherFeedbackInDb,
   deleteTeacherInDb,
   getBackupFileInDb,
+  getStudentPortalDataInDb,
   getSuperAdminStatusInDb,
+  importUniversityDatasetInDb,
   listAdminUsersInDb,
+  listAdmissionsInDb,
+  listAttendanceRecordsInDb,
   listBackupsInDb,
+  listExamNotificationsAdminInDb,
   listNotificationLogsInDb,
   listNotificationRecipientDirectoryInDb,
+  listNoticesInDb,
+  listStudentsFeesInDb,
   listTeacherFeedbackInDb,
   loadFullState,
   loginAdminInDb,
+  loginStudentInDb,
   logoutSessionInDb,
   moveTimetableEntryInDb,
   normalizeSubjectShift,
@@ -46,13 +60,21 @@ import {
   regenerateTimetableInDb,
   resetAdminUserPasswordInDb,
   resetSeedInDb,
+  resolveStudentSessionInDb,
   restoreBackupPayloadInDb,
   restoreBackupSnapshotInDb,
+  runMeritSelectionInDb,
+  saveAttendanceRecordInDb,
+  sendUnpaidFeeAlertsInDb,
+  submitAdmissionApplicationInDb,
   updateClassInDb,
   updateDepartmentAdminUserInDb,
   updateDepartmentInDb,
+  updateFeedbackWindowInDb,
   updateRoomInDb,
   updateSectionInDb,
+  updateShiftSettingsInDb,
+  updateStudentFeeStatusInDb,
   updateSubjectInDb,
   updateTeacherInDb,
   updateUniversitySettingsInDb,
@@ -74,17 +96,26 @@ import {
 import {
   type AbsentRecord,
   type AppState,
+  type AttendanceEntryItem,
   type DayOfWeek,
   type DepartmentAdminPermissions,
+  type FeeStatus,
+  type FeedbackWindowConfig,
+  type NoticeAudience,
+  type NoticeCategory,
   type NotificationDirectoryRecipient,
   type NotificationLogEntry,
   type NotificationRecipientRole,
   type Room,
   type SectionStudent,
+  type ShiftConfig,
+  type ShiftType,
+  type StudentAccount,
   type Subject,
   type SubjectCategory,
   type Teacher,
 } from './src/types/timetable.ts';
+import type { DatasetEntityCategory } from './src/utils/datasetImporter.ts';
 
 function normalizeSubjectCategory(value: unknown): SubjectCategory {
   if (typeof value !== 'string') return 'Core';
@@ -1014,6 +1045,11 @@ async function startServer() {
 
   app.post('/api/feedback', async (req, res) => {
     try {
+      const authHeader = req.headers.authorization;
+      const bearerToken =
+        authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const studentCtx = bearerToken ? await resolveStudentSessionInDb(bearerToken) : null;
+
       const body = req.body as {
         teacherId?: string;
         subjectId?: string;
@@ -1026,6 +1062,7 @@ async function startServer() {
         isAnonymous?: boolean;
         semester?: number;
         section?: string;
+        academicTerm?: string;
       };
 
       const teacherId = body.teacherId?.trim() || '';
@@ -1052,11 +1089,13 @@ async function startServer() {
         clarityRating: body.clarityRating ? Number(body.clarityRating) : undefined,
         punctualityRating: body.punctualityRating ? Number(body.punctualityRating) : undefined,
         comment,
-        studentName: body.studentName?.trim().slice(0, 80),
-        studentRollNumber: body.studentRollNumber?.trim().slice(0, 40),
+        studentName: studentCtx?.name || body.studentName?.trim().slice(0, 80),
+        studentRollNumber: studentCtx?.rollNumber || body.studentRollNumber?.trim().slice(0, 40),
+        submittedByStudentId: studentCtx?.id || undefined,
         isAnonymous: body.isAnonymous,
-        semester: body.semester ? Number(body.semester) : undefined,
-        section: body.section?.trim().slice(0, 20),
+        semester: studentCtx?.semester || (body.semester ? Number(body.semester) : undefined),
+        section: studentCtx?.section || body.section?.trim().slice(0, 20),
+        academicTerm: body.academicTerm?.trim() || undefined,
       });
 
       if (!result.ok) {
@@ -3181,6 +3220,587 @@ async function startServer() {
       res.json(full);
     } catch (err) {
       handleRouteError(res, err, 'Could not reset demo data.');
+    }
+  });
+
+  // ============================================================================
+  // FEATURE 4: UNIVERSITY ERP MODULES
+  // ============================================================================
+
+  // Dynamic Shifts & Lecture Duration Settings (Admin / Super Admin)
+  app.put('/api/settings/shifts', requireSuperAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = (req.body || {}) as Partial<ShiftConfig> & { regenerate?: boolean };
+      const full = await updateShiftSettingsInDb(body, Boolean(body.regenerate));
+      await logAdminAction(
+        admin,
+        'UPDATE_SHIFT_SETTINGS',
+        'settings',
+        `Updated shift schedule (${full.state.shiftConfig?.lectureDurationMinutes || 50} min/lecture)${body.regenerate ? ' & regenerated timetable' : ''}.`
+      );
+      broadcastState(full.version, full.state);
+      res.json(full);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not update shift settings.');
+    }
+  });
+
+  // Time-Bound Teacher Feedback Window Configuration (Admin)
+  app.put('/api/feedback/window', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = (req.body || {}) as Partial<FeedbackWindowConfig>;
+      const result = await updateFeedbackWindowInDb(body, admin.fullName);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(
+        admin,
+        'UPDATE_FEEDBACK_WINDOW',
+        'feedback',
+        `Updated teacher feedback window (${result.feedbackWindow.isOpen ? 'OPEN' : 'CLOSED'} until ${result.feedbackWindow.endsAt}).`
+      );
+      const full = await loadFullState();
+      broadcastState(full.version, full.state);
+      res.json({ feedbackWindow: result.feedbackWindow, ...full });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not update feedback window.');
+    }
+  });
+
+  // Automated Admission & Merit Selection Portal
+  app.get('/api/admissions', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const all = await listAdmissionsInDb();
+      const allowed = getAuthorizedDepartmentIds(admin);
+      const filtered = allowed ? all.filter((a) => allowed.includes(a.departmentId)) : all;
+      res.json({ admissions: filtered });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not fetch admissions.');
+    }
+  });
+
+  app.post('/api/public/admissions', async (req, res) => {
+    try {
+      const body = req.body as {
+        fullName?: string;
+        email?: string;
+        phone?: string;
+        cnicOrId?: string;
+        departmentId?: string;
+        preferredShift?: ShiftType;
+        marksObtained?: number;
+        totalMarks?: number;
+        documentsSubmitted?: { transcript?: boolean; idCard?: boolean; photo?: boolean };
+      };
+      if (!body.fullName?.trim() || !body.email?.trim() || !body.departmentId?.trim()) {
+        res.status(400).json({ error: 'Full name, email, and target department are required.' });
+        return;
+      }
+      const result = await submitAdmissionApplicationInDb({
+        fullName: body.fullName,
+        email: body.email,
+        phone: body.phone || '',
+        cnicOrId: body.cnicOrId || '',
+        departmentId: body.departmentId,
+        preferredShift: body.preferredShift === 'Evening' ? 'Evening' : 'Morning',
+        marksObtained: Number(body.marksObtained) || 0,
+        totalMarks: Number(body.totalMarks) || 1100,
+        documentsSubmitted: {
+          transcript: Boolean(body.documentsSubmitted?.transcript),
+          idCard: Boolean(body.documentsSubmitted?.idCard),
+          photo: Boolean(body.documentsSubmitted?.photo),
+        },
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      const full = await loadFullState();
+      broadcastState(full.version, full.state);
+      res.json({ application: result.application, ...full });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not submit admission application.');
+    }
+  });
+
+  app.post('/api/admissions/run-merit', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = (req.body || {}) as { minRequiredPercentage?: number; defaultFeeAmount?: number };
+      const result = await runMeritSelectionInDb({
+        minRequiredPercentage: body.minRequiredPercentage,
+        defaultFeeAmount: body.defaultFeeAmount,
+      });
+      await logAdminAction(
+        admin,
+        'RUN_MERIT_SELECTION',
+        'admissions',
+        `Automated merit run: ${result.summary.selectedCount} selected, ${result.summary.waitlistedCount} waitlisted, ${result.summary.rejectedCount} rejected.`
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not run automated merit selection.');
+    }
+  });
+
+  // Student Authentication & Portal Snapshot (STRICT: Paid-only Exam Access)
+  app.post('/api/auth/student/login', async (req, res) => {
+    try {
+      const { identifier, rollNumber, email, password } = req.body as {
+        identifier?: string;
+        rollNumber?: string;
+        email?: string;
+        password?: string;
+      };
+      const idVal = (identifier || rollNumber || email || '').trim();
+      if (!idVal || !password) {
+        res.status(400).json({ error: 'Roll Number (or Email) and password are required.' });
+        return;
+      }
+      const result = await loginStudentInDb({ identifier: idVal, password });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json({
+        token: result.token,
+        student: result.student,
+        departmentName: result.departmentName,
+      });
+    } catch (err) {
+      handleRouteError(res, err, 'Student login failed.');
+    }
+  });
+
+  app.get('/api/student/portal', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      const token =
+        authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const studentCtx = token ? await resolveStudentSessionInDb(token) : null;
+      if (!studentCtx) {
+        res.status(401).json({ error: 'Student sign-in is required to view student portal data.' });
+        return;
+      }
+      const portal = await getStudentPortalDataInDb(studentCtx.id);
+      if (!portal) {
+        res.status(404).json({ error: 'Student profile not found.' });
+        return;
+      }
+      res.json({ portal });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not load student portal data.');
+    }
+  });
+
+  // Fee Management & Conditional Paid-Only Exam Notifications (Admin)
+  app.get('/api/fees/students', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const requestedDept =
+        typeof req.query.departmentId === 'string' && req.query.departmentId !== 'all'
+          ? req.query.departmentId
+          : undefined;
+      const students = await listStudentsFeesInDb({ departmentId: requestedDept });
+      const allowed = getAuthorizedDepartmentIds(admin);
+      const scoped = allowed ? students.filter((s) => allowed.includes(s.departmentId)) : students;
+      res.json({ students: scoped });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not load student fee records.');
+    }
+  });
+
+  app.put('/api/fees/students/:id', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const { feeStatus } = req.body as { feeStatus?: FeeStatus };
+      if (feeStatus !== 'Paid' && feeStatus !== 'Unpaid') {
+        res.status(400).json({ error: 'Fee status must be Paid or Unpaid.' });
+        return;
+      }
+      const existing = (await listStudentsFeesInDb()).find((s) => s.id === req.params.id);
+      if (!existing) {
+        res.status(404).json({ error: 'Student account not found.' });
+        return;
+      }
+      if (!canAccessDepartment(admin, existing.departmentId)) {
+        res.status(403).json({ error: 'Unauthorized department access for fee update.' });
+        return;
+      }
+      const result = await updateStudentFeeStatusInDb(req.params.id, feeStatus);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(
+        admin,
+        'UPDATE_FEE_STATUS',
+        'fees',
+        `Updated fee status for ${result.student.rollNumber} (${result.student.name}) to ${feeStatus}.`,
+        result.student.id,
+        result.student.departmentId
+      );
+      const full = await loadFullState();
+      broadcastState(full.version, full.state);
+      res.json({ student: result.student, ...full });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not update student fee status.');
+    }
+  });
+
+  app.post('/api/fees/send-alerts', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const result = await sendUnpaidFeeAlertsInDb(admin.fullName);
+      await logAdminAction(
+        admin,
+        'SEND_UNPAID_FEE_ALERTS',
+        'fees',
+        `Dispatched automated Fee Alert notifications to ${result.sentCount} unpaid students.`
+      );
+      broadcastSseEvent({ type: 'notifications_updated' });
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not send fee alerts.');
+    }
+  });
+
+  app.get('/api/exam-notifications', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const requestedDept =
+        typeof req.query.departmentId === 'string' && req.query.departmentId !== 'all'
+          ? req.query.departmentId
+          : undefined;
+      const list = await listExamNotificationsAdminInDb({ departmentId: requestedDept });
+      const allowed = getAuthorizedDepartmentIds(admin);
+      const scoped = allowed ? list.filter((e) => allowed.includes(e.departmentId)) : list;
+      res.json({ examNotifications: scoped });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not load exam notifications.');
+    }
+  });
+
+  app.post('/api/exam-notifications', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as {
+        title?: string;
+        examType?: 'Midterm' | 'Final' | 'Practical';
+        departmentId?: string;
+        semester?: number;
+        subjectCode?: string;
+        subjectName?: string;
+        examDate?: string;
+        examTime?: string;
+        roomOrHall?: string;
+        instructions?: string;
+      };
+      if (!body.title?.trim() || !body.departmentId || !body.subjectCode?.trim() || !body.examDate) {
+        res.status(400).json({ error: 'Title, department, subject code, and exam date are required.' });
+        return;
+      }
+      if (!canAccessDepartment(admin, body.departmentId)) {
+        res.status(403).json({ error: 'Unauthorized department for exam scheduling.' });
+        return;
+      }
+      const result = await createExamNotificationInDb(
+        {
+          title: body.title,
+          examType: body.examType || 'Midterm',
+          departmentId: body.departmentId,
+          semester: Number(body.semester) || 1,
+          subjectCode: body.subjectCode,
+          subjectName: body.subjectName || body.subjectCode,
+          examDate: body.examDate,
+          examTime: body.examTime || '09:00 - 11:00',
+          roomOrHall: body.roomOrHall || 'Main Exam Hall',
+          instructions: body.instructions,
+        },
+        admin.fullName
+      );
+      await logAdminAction(
+        admin,
+        'CREATE_EXAM_NOTIFICATION',
+        'exams',
+        `Published exam notification ${result.exam.subjectCode} (${result.exam.examDate}); notified ${result.notifiedPaidCount} Paid students (${result.skippedUnpaidCount} Unpaid excluded).`,
+        result.exam.id,
+        result.exam.departmentId
+      );
+      broadcastSseEvent({ type: 'notifications_updated' });
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not publish exam notification.');
+    }
+  });
+
+  app.delete('/api/exam-notifications/:id', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const ok = await deleteExamNotificationInDb(req.params.id);
+      if (!ok) {
+        res.status(404).json({ error: 'Exam notification not found.' });
+        return;
+      }
+      await logAdminAction(admin, 'DELETE_EXAM_NOTIFICATION', 'exams', `Deleted exam notification #${req.params.id}.`);
+      res.json({ ok: true });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not delete exam notification.');
+    }
+  });
+
+  // Attendance Tracking (Admin & Teacher)
+  app.get('/api/attendance', async (req, res) => {
+    try {
+      const departmentId =
+        typeof req.query.departmentId === 'string' && req.query.departmentId !== 'all'
+          ? req.query.departmentId
+          : undefined;
+      const sectionId = typeof req.query.sectionId === 'string' ? req.query.sectionId : undefined;
+      const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined;
+      const records = await listAttendanceRecordsInDb({ departmentId, sectionId, subjectId });
+      res.json({ attendanceRecords: records });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not load attendance records.');
+    }
+  });
+
+  app.post('/api/attendance', async (req, res) => {
+    try {
+      const adminCtx = await resolveAdminContext(req);
+      const body = req.body as {
+        date?: string;
+        departmentId?: string;
+        classId?: string;
+        sectionId?: string;
+        semester?: number;
+        section?: string;
+        subjectId?: string;
+        teacherId?: string;
+        slotIndex?: number;
+        entries?: AttendanceEntryItem[];
+        actorName?: string;
+      };
+      if (!body.date || !body.sectionId || !body.subjectId || !Array.isArray(body.entries)) {
+        res.status(400).json({ error: 'Date, section, subject, and attendance entries are required.' });
+        return;
+      }
+      const current = await loadFullState();
+      const teacher = body.teacherId
+        ? current.state.teachers.find((t) => t.id === body.teacherId)
+        : undefined;
+      if (!adminCtx && !teacher) {
+        res.status(401).json({ error: 'Admin or valid Teacher identity is required to mark attendance.' });
+        return;
+      }
+      const actorName = adminCtx?.fullName || teacher?.name || body.actorName || 'Faculty';
+      const record = await saveAttendanceRecordInDb(
+        {
+          date: body.date,
+          departmentId: body.departmentId || teacher?.departmentId || '',
+          classId: body.classId || '',
+          sectionId: body.sectionId,
+          semester: Number(body.semester) || 1,
+          section: body.section || 'A',
+          subjectId: body.subjectId,
+          teacherId: body.teacherId || '',
+          slotIndex: Number(body.slotIndex) || 0,
+          entries: body.entries,
+        },
+        actorName
+      );
+      const full = await loadFullState();
+      broadcastState(full.version, full.state);
+      res.json({ record, ...full });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not save attendance record.');
+    }
+  });
+
+  // Notice Board
+  app.get('/api/notices', async (req, res) => {
+    try {
+      const departmentId =
+        typeof req.query.departmentId === 'string' && req.query.departmentId !== 'all'
+          ? req.query.departmentId
+          : undefined;
+      const notices = await listNoticesInDb({ departmentId });
+      res.json({ notices });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not load notices.');
+    }
+  });
+
+  app.post('/api/notices', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as {
+        title?: string;
+        body?: string;
+        category?: NoticeCategory;
+        audience?: NoticeAudience;
+        departmentId?: string | null;
+        isPinned?: boolean;
+      };
+      if (!body.title?.trim() || !body.body?.trim()) {
+        res.status(400).json({ error: 'Notice title and content are required.' });
+        return;
+      }
+      if (body.departmentId && !canAccessDepartment(admin, body.departmentId)) {
+        res.status(403).json({ error: 'You can only post notices in your authorized department(s).' });
+        return;
+      }
+      const notice = await createNoticeInDb(
+        {
+          title: body.title,
+          body: body.body,
+          category: body.category || 'General',
+          audience: body.audience || 'All',
+          departmentId: body.departmentId || null,
+          isPinned: body.isPinned,
+        },
+        admin.fullName
+      );
+      await logAdminAction(
+        admin,
+        'CREATE_NOTICE',
+        'notices',
+        `Posted notice "${notice.title}" (${notice.category} · ${notice.audience}).`,
+        notice.id,
+        notice.departmentId || null
+      );
+      const full = await loadFullState();
+      broadcastState(full.version, full.state);
+      res.json({ notice, ...full });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not create notice.');
+    }
+  });
+
+  app.delete('/api/notices/:id', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const ok = await deleteNoticeInDb(req.params.id);
+      if (!ok) {
+        res.status(404).json({ error: 'Notice not found.' });
+        return;
+      }
+      await logAdminAction(admin, 'DELETE_NOTICE', 'notices', `Removed notice #${req.params.id}.`);
+      const full = await loadFullState();
+      broadcastState(full.version, full.state);
+      res.json({ ok: true, ...full });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not delete notice.');
+    }
+  });
+
+  // Official University Dataset Importer (JSON / CSV) & Clear Workspace
+  app.post('/api/admin/import-dataset', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as {
+        rawInput?: unknown;
+        category?: DatasetEntityCategory;
+        mode?: 'replace' | 'merge';
+        autoGenerateTimetable?: boolean;
+        autoRunMerit?: boolean;
+      };
+      if (body?.rawInput === undefined || body?.rawInput === null || body?.rawInput === '') {
+        res.status(400).json({ error: 'Provide JSON or CSV dataset content to import.' });
+        return;
+      }
+      const result = await importUniversityDatasetInDb(
+        body.rawInput,
+        {
+          category: body.category || 'auto',
+          mode: body.mode || 'merge',
+          autoGenerateTimetable: body.autoGenerateTimetable !== false,
+          autoRunMerit: body.autoRunMerit !== false,
+        },
+        admin.fullName
+      );
+      await logAdminAction(
+        admin,
+        'IMPORT_UNIVERSITY_DATASET',
+        'dataset',
+        `Imported official dataset (${body.mode || 'merge'}): ${result.counts.subjects} subjects, ${result.counts.teachers} teachers, ${result.counts.students} students, ${result.counts.scheduledSessions} timetable slots.`
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not import university dataset.');
+    }
+  });
+
+  app.post('/api/admin/clear-workspace', requireSuperAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const result = await clearUniversityWorkspaceInDb();
+      await logAdminAction(
+        admin,
+        'CLEAR_UNIVERSITY_WORKSPACE',
+        'system',
+        'Cleared sample data to empty workspace for official dataset import.'
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not clear university workspace.');
+    }
+  });
+
+  app.post('/api/students', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as {
+        rollNumber?: string;
+        name?: string;
+        email?: string;
+        departmentId?: string;
+        semester?: number;
+        section?: string;
+        shift?: ShiftType;
+        feeStatus?: FeeStatus;
+        feeAmount?: number;
+        password?: string;
+      };
+      if (!body.departmentId || !canAccessDepartment(admin, body.departmentId)) {
+        res.status(403).json({ error: 'You can only enroll students in your authorized department(s).' });
+        return;
+      }
+      const result = await createStudentInDb({
+        rollNumber: body.rollNumber || '',
+        name: body.name || '',
+        email: body.email,
+        departmentId: body.departmentId,
+        semester: Number(body.semester) || 1,
+        section: body.section,
+        shift: body.shift,
+        feeStatus: body.feeStatus,
+        feeAmount: body.feeAmount,
+        password: body.password,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(
+        admin,
+        'CREATE_STUDENT',
+        'students',
+        `Enrolled student ${result.student.name} (${result.student.rollNumber}) · Fee: ${result.student.feeStatus}.`,
+        result.student.id,
+        result.student.departmentId
+      );
+      broadcastState(result.version, result.state);
+      res.json({ student: result.student, version: result.version, state: result.state });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not enroll student.');
     }
   });
 

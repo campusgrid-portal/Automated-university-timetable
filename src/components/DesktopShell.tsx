@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  Award,
   Building2,
   CalendarDays,
   CheckCircle2,
+  ClipboardCheck,
+  CreditCard,
   Database,
   HardDrive,
   Home,
@@ -11,6 +14,7 @@ import {
   LayoutGrid,
   LogOut,
   Mail,
+  Megaphone,
   Menu,
   MessageSquare,
   Search,
@@ -74,14 +78,18 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       if (isSuperAdmin) {
         return [
           { id: 'dashboard' as ActiveTab, label: 'Super Dashboard', icon: LayoutGrid },
-          { id: 'admins' as ActiveTab, label: 'Department Admins', icon: UserCog },
-          { id: 'notifications' as ActiveTab, label: 'Email Alerts', icon: Mail },
-          { id: 'backup' as ActiveTab, label: 'Backup & Recovery', icon: HardDrive },
-          { id: 'audit' as ActiveTab, label: 'Audit Logs', icon: Activity },
+          { id: 'admissions' as ActiveTab, label: 'Admissions & Merit', icon: Award },
+          { id: 'fees' as ActiveTab, label: 'Fees & Exams', icon: CreditCard },
+          { id: 'attendance' as ActiveTab, label: 'Attendance', icon: ClipboardCheck },
+          { id: 'notices' as ActiveTab, label: 'Notice Board', icon: Megaphone },
           { id: 'timetable' as ActiveTab, label: 'View Timetables', icon: CalendarDays },
           { id: 'manage' as ActiveTab, label: 'Classes, Sections & Data', icon: Database },
           { id: 'substitute' as ActiveTab, label: 'Substitute Finder', icon: UserCheck },
           { id: 'feedback' as ActiveTab, label: 'Student Feedback', icon: MessageSquare },
+          { id: 'admins' as ActiveTab, label: 'Department Admins', icon: UserCog },
+          { id: 'notifications' as ActiveTab, label: 'Email Alerts', icon: Mail },
+          { id: 'backup' as ActiveTab, label: 'Backup & Recovery', icon: HardDrive },
+          { id: 'audit' as ActiveTab, label: 'Audit Logs', icon: Activity },
         ];
       }
 
@@ -91,6 +99,10 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       const canManageSubs = !perms || perms.manageSubstitutes;
       const items: Array<{ id: ActiveTab; label: string; icon: typeof LayoutGrid }> = [
         { id: 'dashboard', label: 'Dept Dashboard', icon: LayoutGrid },
+        { id: 'admissions', label: 'Admissions & Merit', icon: Award },
+        { id: 'fees', label: 'Fees & Exams', icon: CreditCard },
+        { id: 'attendance', label: 'Attendance', icon: ClipboardCheck },
+        { id: 'notices', label: 'Notice Board', icon: Megaphone },
         { id: 'timetable', label: 'Dept Timetable', icon: CalendarDays },
       ];
       if (canManageAny) {
@@ -106,13 +118,17 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
 
     if (session.role === 'student') {
       return [
-        { id: 'dashboard' as ActiveTab, label: 'Overview', icon: LayoutGrid },
-        { id: 'timetable' as ActiveTab, label: 'Full Timetable', icon: CalendarDays },
+        { id: 'dashboard' as ActiveTab, label: 'Student Portal', icon: LayoutGrid },
+        { id: 'timetable' as ActiveTab, label: 'Class Timetable', icon: CalendarDays },
+        { id: 'attendance' as ActiveTab, label: 'Attendance', icon: ClipboardCheck },
+        { id: 'notices' as ActiveTab, label: 'Notice Board', icon: Megaphone },
         { id: 'feedback' as ActiveTab, label: 'Teacher Feedback', icon: MessageSquare },
       ];
     }
     return [
       { id: 'timetable' as ActiveTab, label: 'My Timetable', icon: CalendarDays },
+      { id: 'attendance' as ActiveTab, label: 'Mark Attendance', icon: ClipboardCheck },
+      { id: 'notices' as ActiveTab, label: 'Notice Board', icon: Megaphone },
       { id: 'feedback' as ActiveTab, label: 'My Feedback', icon: MessageSquare },
     ];
   }, [session.role, isSuperAdmin, session.permissions]);
@@ -217,7 +233,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
         : session.fullName || `${session.departmentName} Admin`
       : session.role === 'teacher'
       ? session.teacherName || 'Faculty Portal'
-      : 'Student Portal';
+      : session.studentName || 'Student Portal';
 
   const portalMeta =
     session.role === 'admin'
@@ -230,6 +246,8 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             ? 'Morning & Evening'
             : `${currentTeacher?.shift ?? 'Morning'} Shift`
         }`
+      : session.rollNumber
+      ? `${session.rollNumber} · Sem ${session.semester ?? 1} Sec ${session.section ?? 'A'} (${session.shift ?? 'Morning'})`
       : `${state.departments.length} Departments · ${state.semestersCount} Semesters`;
 
   const SidebarContent = () => (

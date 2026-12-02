@@ -5,6 +5,7 @@ import {
   Building2,
   CalendarDays,
   Check,
+  Clock,
   Code2,
   Copy,
   Download,
@@ -28,7 +29,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { DAYS, HEC_OFFERING_UNITS, TIME_SLOTS } from '../types/timetable';
+import {
+  DAYS,
+  DEFAULT_SHIFT_CONFIG,
+  HEC_OFFERING_UNITS,
+  computeDynamicTimeSlots,
+  getEffectiveTimeSlots,
+} from '../types/timetable';
 import type {
   AcademicClass,
   AppState,
@@ -39,6 +46,7 @@ import type {
   Room,
   RoomType,
   SectionStudent,
+  ShiftConfig,
   ShiftType,
   Subject,
   SubjectCategory,
@@ -82,6 +90,10 @@ interface ManageDataTabProps {
     academicTerm: string;
     semestersCount: number;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateShiftSettings?: (
+    config: Partial<ShiftConfig>,
+    regenerate: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
   onBulkImportTeachers: (
     rows: Array<{
       employeeCode?: string;
@@ -179,6 +191,7 @@ interface ManageDataTabProps {
   onViewSectionTimetable?: (cls: AcademicClass, sec: ClassSection) => void;
   onResetDemoData: () => void;
   onOpenTeacherForm?: (deptId?: string) => void;
+  onOpenImportDataset?: () => void;
 }
 
 type EntityTab = 'classes' | 'teachers' | 'subjects' | 'rooms' | 'departments';
@@ -268,8 +281,11 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   onViewSectionTimetable,
   onResetDemoData,
   onOpenTeacherForm,
+  onUpdateShiftSettings,
+  onOpenImportDataset,
 }) => {
   const { departments, semestersCount, teachers, subjects, rooms, timetable } = state;
+  const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
   const classes = state.classes ?? [];
   const sections = state.sections ?? [];
 
@@ -422,6 +438,19 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [uSaving, setUSaving] = useState(false);
   const [uError, setUError] = useState<string | null>(null);
   const [settingsSavedBanner, setSettingsSavedBanner] = useState<string | null>(null);
+
+  // Shift & Lecture Duration Configurator modal state (default 50 min/lecture)
+  const currentShiftCfg = state.shiftConfig || DEFAULT_SHIFT_CONFIG;
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
+  const [sMorningStart, setSMorningStart] = useState(currentShiftCfg.morningStart);
+  const [sMorningEnd, setSMorningEnd] = useState(currentShiftCfg.morningEnd);
+  const [sEveningStart, setSEveningStart] = useState(currentShiftCfg.eveningStart);
+  const [sEveningEnd, setSEveningEnd] = useState(currentShiftCfg.eveningEnd);
+  const [sLectureDur, setSLectureDur] = useState(currentShiftCfg.lectureDurationMinutes || 50);
+  const [sBreakMin, setSBreakMin] = useState(currentShiftCfg.breakMinutes || 0);
+  const [sRegenerateOnSave, setSRegenerateOnSave] = useState(true);
+  const [sSavingShifts, setSSavingShifts] = useState(false);
+  const [sShiftError, setSShiftError] = useState<string | null>(null);
 
   // Bulk CSV Import modal state
   const [bulkModal, setBulkModal] = useState<'teachers' | 'subjects' | null>(null);
@@ -717,7 +746,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   }, [sectionsForSelectedClass, selectedSectionId]);
 
   const roomMap = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms]);
-  const slotMap = useMemo(() => new Map(TIME_SLOTS.map((s) => [s.index, s])), [ ]);
+  const slotMap = useMemo(() => new Map(effectiveSlots.map((s) => [s.index, s])), [effectiveSlots]);
 
   const filteredTeachers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1125,7 +1154,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const handleSaveTeacher = (e: React.FormEvent) => {
     e.preventDefault();
     if (!tName.trim() || !tCode.trim()) return;
-    const validShiftSlots = TIME_SLOTS.filter(
+    const validShiftSlots = effectiveSlots.filter(
       (slot) => tShift === 'Both' || slot.shift === tShift
     ).map((slot) => slot.index);
     const pendingCustomSubject = tCustomSubjectInput.trim();
@@ -1504,6 +1533,66 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     window.setTimeout(() => setSettingsSavedBanner(null), 5000);
   };
 
+  const openShiftModal = () => {
+    const cfg = state.shiftConfig || DEFAULT_SHIFT_CONFIG;
+    setSMorningStart(cfg.morningStart);
+    setSMorningEnd(cfg.morningEnd);
+    setSEveningStart(cfg.eveningStart);
+    setSEveningEnd(cfg.eveningEnd);
+    setSLectureDur(cfg.lectureDurationMinutes || 50);
+    setSBreakMin(cfg.breakMinutes || 0);
+    setSRegenerateOnSave(true);
+    setSShiftError(null);
+    setShiftModalOpen(true);
+  };
+
+  const previewShiftSlots = useMemo(
+    () =>
+      computeDynamicTimeSlots({
+        morningStart: sMorningStart,
+        morningEnd: sMorningEnd,
+        eveningStart: sEveningStart,
+        eveningEnd: sEveningEnd,
+        lectureDurationMinutes: sLectureDur,
+        breakMinutes: sBreakMin,
+      }),
+    [sMorningStart, sMorningEnd, sEveningStart, sEveningEnd, sLectureDur, sBreakMin]
+  );
+
+  const handleSaveShiftSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateShiftSettings) return;
+    if (previewShiftSlots.length < 2) {
+      setSShiftError('Configured shift windows must fit at least 2 lectures.');
+      return;
+    }
+    setSShiftError(null);
+    setSSavingShifts(true);
+    const res = await onUpdateShiftSettings(
+      {
+        morningStart: sMorningStart,
+        morningEnd: sMorningEnd,
+        eveningStart: sEveningStart,
+        eveningEnd: sEveningEnd,
+        lectureDurationMinutes: Math.max(20, Math.min(180, Number(sLectureDur) || 50)),
+        breakMinutes: Math.max(0, Math.min(30, Number(sBreakMin) || 0)),
+      },
+      sRegenerateOnSave
+    );
+    setSSavingShifts(false);
+    if (!res.ok) {
+      setSShiftError(res.error || 'Could not update university shift schedule.');
+      return;
+    }
+    setSettingsSavedBanner(
+      `Shift timings updated (${sLectureDur} min/lecture · ${previewShiftSlots.length} daily slots)${
+        sRegenerateOnSave ? ' and conflict-free timetable regenerated' : ''
+      }.`
+    );
+    setShiftModalOpen(false);
+    window.setTimeout(() => setSettingsSavedBanner(null), 5000);
+  };
+
   const openBulkCsvModal = (kind: 'teachers' | 'subjects') => {
     setCsvError(null);
     setCsvText('');
@@ -1690,6 +1779,27 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
 
         {isSuperAdmin && (
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {onOpenImportDataset && (
+              <button
+                type="button"
+                onClick={onOpenImportDataset}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#1D4ED8] px-3.5 py-2 text-xs font-extrabold text-white shadow-xs transition-colors hover:bg-[#0F294A] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                Import Data (JSON/CSV)
+              </button>
+            )}
+            {onUpdateShiftSettings && (
+              <button
+                type="button"
+                onClick={openShiftModal}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/80 px-3.5 py-2 text-xs font-extrabold text-[#0F294A] shadow-xs transition-colors hover:bg-blue-100 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Clock className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                Shifts &amp; Timing ({currentShiftCfg.lectureDurationMinutes || 50}m)
+              </button>
+            )}
+
             <button
               type="button"
               onClick={openSettingsModal}
@@ -3609,7 +3719,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     Preferred Time Slots
                   </label>
                   <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
-                    {TIME_SLOTS.filter(
+                    {effectiveSlots.filter(
                       (slot) => tShift === 'Both' || slot.shift === tShift
                     ).map((slot) => {
                       const isPreferred = tPreferredSlots.includes(slot.index);
@@ -3691,7 +3801,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   Unavailable Time Slots (Click to mark time unavailable)
                 </label>
                 <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
-                  {TIME_SLOTS.filter(
+                  {effectiveSlots.filter(
                     (slot) => tShift === 'Both' || slot.shift === tShift
                   ).map((slot) => {
                     const isBlocked = tUnavailableSlots.includes(slot.index);
@@ -4908,6 +5018,173 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   className="rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-extrabold text-white shadow-xs transition-colors hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
                 >
                   {uSaving ? 'Saving...' : 'Save University Branding'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Dynamic Shift & Lecture Duration Configurator Modal */}
+      {shiftModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+                <h2 className="font-display text-lg font-extrabold text-[#0F294A]">
+                  University Shift Timings &amp; Lecture Duration
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShiftModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-[#0F294A] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-slate-600">
+              Configure Morning &amp; Evening campus windows and custom lecture length (default: 50 minutes). All schedules, rooms, and portals update dynamically.
+            </p>
+
+            <form onSubmit={handleSaveShiftSettings} className="mt-5 space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2.5">
+                  <p className="text-xs font-extrabold text-[#0F294A]">Morning Shift Window</p>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Start Time</label>
+                      <input
+                        type="time"
+                        required
+                        value={sMorningStart}
+                        onChange={(e) => setSMorningStart(e.target.value)}
+                        className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0F172A] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">End Time</label>
+                      <input
+                        type="time"
+                        required
+                        value={sMorningEnd}
+                        onChange={(e) => setSMorningEnd(e.target.value)}
+                        className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0F172A] tabular-nums"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2.5">
+                  <p className="text-xs font-extrabold text-[#0F294A]">Evening Shift Window</p>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Start Time</label>
+                      <input
+                        type="time"
+                        required
+                        value={sEveningStart}
+                        onChange={(e) => setSEveningStart(e.target.value)}
+                        className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0F172A] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">End Time</label>
+                      <input
+                        type="time"
+                        required
+                        value={sEveningEnd}
+                        onChange={(e) => setSEveningEnd(e.target.value)}
+                        className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0F172A] tabular-nums"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Lecture Duration (Minutes · Default 50)
+                  </label>
+                  <input
+                    type="number"
+                    min={20}
+                    max={180}
+                    required
+                    value={sLectureDur}
+                    onChange={(e) => setSLectureDur(Number(e.target.value))}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-extrabold text-[#0F294A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Break Between Lectures (Minutes)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={30}
+                    value={sBreakMin}
+                    onChange={(e) => setSBreakMin(Number(e.target.value))}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-[#0F172A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5">
+                <p className="text-xs font-extrabold text-[#0F294A] mb-2">
+                  Live Dynamic Slot Preview ({previewShiftSlots.length} Daily Slots)
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {previewShiftSlots.map((slot) => (
+                    <div
+                      key={slot.index}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px]"
+                    >
+                      <p className="font-bold text-[#1D4ED8]">{slot.shift} #{slot.index + 1}</p>
+                      <p className="font-mono font-bold text-[#0F294A] tabular-nums mt-0.5">{slot.label}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-bold text-[#0F294A] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sRegenerateOnSave}
+                  onChange={(e) => setSRegenerateOnSave(e.target.checked)}
+                  className="h-4 w-4 rounded accent-[#0F294A]"
+                />
+                Automatically regenerate conflict-free university timetable using new shift timings
+              </label>
+
+              {sShiftError && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                  {sShiftError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={sSavingShifts}
+                  onClick={() => setShiftModalOpen(false)}
+                  className="rounded-xl border border-slate-300 bg-[#F8FAFC] px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={sSavingShifts}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-extrabold text-white shadow-xs transition-colors hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  {sSavingShifts ? 'Applying Shifts...' : 'Save Shift Schedule'}
                 </button>
               </div>
             </form>

@@ -1,21 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowRightLeft,
   CheckCircle2,
+  Clock,
+  Lock,
   MessageSquare,
   RefreshCw,
   Search,
   Send,
+  Settings,
   Star,
   Trash2,
   X,
 } from 'lucide-react';
-import { TIME_SLOTS } from '../types/timetable';
+import { getEffectiveTimeSlots } from '../types/timetable';
 import type {
   AppState,
   AuthSession,
+  FeedbackWindowConfig,
   TeacherFeedbackEntry,
   TeacherRatingSummary,
 } from '../types/timetable';
@@ -37,11 +41,16 @@ interface TeacherFeedbackTabProps {
     comment: string;
     studentName?: string;
     studentRollNumber?: string;
+    submittedByStudentId?: string;
+    academicTerm?: string;
     isAnonymous?: boolean;
     semester?: number;
     section?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   onDeleteFeedback?: (feedbackId: string) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateFeedbackWindow?: (
+    input: Partial<FeedbackWindowConfig>
+  ) => Promise<{ ok: boolean; error?: string }>;
   onReassignClassTeacher?: (
     subjectId: string,
     newTeacherId: string,
@@ -64,9 +73,11 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
   onRefresh,
   onSubmitFeedback,
   onDeleteFeedback,
+  onUpdateFeedbackWindow,
   onReassignClassTeacher,
 }) => {
   const { departments, teachers, subjects, timetable } = state;
+  const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
   const classes = state.classes ?? [];
   const isStudent = session.role === 'student';
   const isTeacher = session.role === 'teacher';
@@ -87,11 +98,54 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
 
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
   const classMap = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
-  const slotMap = useMemo(() => new Map(TIME_SLOTS.map((s) => [s.index, s])), [TIME_SLOTS]);
+  const slotMap = useMemo(() => new Map(effectiveSlots.map((s) => [s.index, s])), [effectiveSlots]);
   const summaryMap = useMemo(
     () => new Map(summaries.map((s) => [s.teacherId, s])),
     [summaries]
   );
+
+  const feedbackWindow: FeedbackWindowConfig = useMemo(
+    () =>
+      state.feedbackWindow || {
+        isOpen: true,
+        title: 'Faculty Teaching Evaluation',
+        academicTerm: state.academicTerm || 'Fall 2026',
+        startsAt: new Date(Date.now() - 86400000).toISOString(),
+        endsAt: new Date(Date.now() + 7 * 86400000).toISOString(),
+      },
+    [state.feedbackWindow, state.academicTerm]
+  );
+
+  // Live 1-second ticking countdown timer
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const windowStartMs = Date.parse(feedbackWindow.startsAt);
+  const windowEndMs = Date.parse(feedbackWindow.endsAt);
+  const isWithinTimeRange =
+    !Number.isNaN(windowStartMs) &&
+    !Number.isNaN(windowEndMs) &&
+    nowMs >= windowStartMs &&
+    nowMs <= windowEndMs;
+  const isWindowActive = Boolean(feedbackWindow.isOpen) && isWithinTimeRange;
+  const remainingMs = Math.max(0, (Number.isNaN(windowEndMs) ? nowMs : windowEndMs) - nowMs);
+  const remDays = Math.floor(remainingMs / 86400000);
+  const remHours = Math.floor((remainingMs % 86400000) / 3600000);
+  const remMins = Math.floor((remainingMs % 3600000) / 60000);
+  const remSecs = Math.floor((remainingMs % 60000) / 1000);
+
+  // Admin Feedback Window Settings state
+  const [showWindowConfig, setShowWindowConfig] = useState(false);
+  const [winOpen, setWinOpen] = useState(feedbackWindow.isOpen);
+  const [winTitle, setWinTitle] = useState(feedbackWindow.title);
+  const [winTerm, setWinTerm] = useState(feedbackWindow.academicTerm);
+  const [winStartsAt, setWinStartsAt] = useState(feedbackWindow.startsAt.slice(0, 16));
+  const [winEndsAt, setWinEndsAt] = useState(feedbackWindow.endsAt.slice(0, 16));
+  const [savingWindow, setSavingWindow] = useState(false);
+  const [windowStatusMsg, setWindowStatusMsg] = useState<string | null>(null);
 
   const [filterDeptId, setFilterDeptId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -105,11 +159,11 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
   const [rating, setRating] = useState<number>(5);
   const [clarityRating, setClarityRating] = useState<number>(5);
   const [punctualityRating, setPunctualityRating] = useState<number>(5);
-  const [semester, setSemester] = useState<string>('1');
-  const [section, setSection] = useState<string>('A');
+  const [semester, setSemester] = useState<string>(String(session.semester || 1));
+  const [section, setSection] = useState<string>(session.section || 'A');
   const [isAnonymous, setIsAnonymous] = useState<boolean>(true);
-  const [studentName, setStudentName] = useState<string>('');
-  const [studentRollNumber, setStudentRollNumber] = useState<string>('');
+  const [studentName, setStudentName] = useState<string>(session.studentName || '');
+  const [studentRollNumber, setStudentRollNumber] = useState<string>(session.rollNumber || '');
   const [comment, setComment] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitStatus, setSubmitStatus] = useState<{
@@ -240,7 +294,8 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
             t,
             entry.day,
             entry.slotIndex,
-            entry.shift
+            entry.shift,
+            effectiveSlots
           );
           if (slotClash || !available) conflictCount++;
         }
@@ -325,9 +380,67 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
     setReassignTeacher(null);
   };
 
+  const resolvedStudentIdentity = (
+    session.studentId ||
+    session.rollNumber ||
+    studentRollNumber
+  )
+    .trim()
+    .toUpperCase();
+
+  const alreadyReviewedSelection = useMemo(() => {
+    if (!resolvedStudentIdentity || !activeFormTeacherId) return false;
+    const termVal = (feedbackWindow.academicTerm || state.academicTerm || 'Fall 2026')
+      .trim()
+      .toLowerCase();
+    return feedbackList.some((fb) => {
+      const fbId = (fb.submittedByStudentId || fb.studentRollNumber || '').trim().toUpperCase();
+      if (!fbId || fbId !== resolvedStudentIdentity) return false;
+      if (fb.teacherId !== activeFormTeacherId) return false;
+      const fbTerm = (fb.academicTerm || state.academicTerm || 'Fall 2026').trim().toLowerCase();
+      return fbTerm === termVal;
+    });
+  }, [
+    feedbackList,
+    resolvedStudentIdentity,
+    activeFormTeacherId,
+    feedbackWindow.academicTerm,
+    state.academicTerm,
+  ]);
+
+  const handleSaveWindowConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateFeedbackWindow) return;
+    setSavingWindow(true);
+    setWindowStatusMsg(null);
+    const res = await onUpdateFeedbackWindow({
+      isOpen: winOpen,
+      title: winTitle.trim() || 'Faculty Evaluation',
+      academicTerm: winTerm.trim() || state.academicTerm || 'Fall 2026',
+      startsAt: new Date(winStartsAt).toISOString(),
+      endsAt: new Date(winEndsAt).toISOString(),
+    });
+    setSavingWindow(false);
+    if (!res.ok) {
+      setWindowStatusMsg(res.error || 'Could not update feedback window.');
+      return;
+    }
+    setWindowStatusMsg('Feedback timer window saved.');
+    setShowWindowConfig(false);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeFormTeacherId) return;
+    if (!activeFormTeacherId || !isWindowActive || alreadyReviewedSelection) return;
+    const rollToSend = (session.rollNumber || studentRollNumber).trim();
+    const idToSend = (session.studentId || rollToSend).trim();
+    if (!idToSend) {
+      setSubmitStatus({
+        type: 'err',
+        text: 'Please enter your Student Roll Number to verify your single-submission eligibility.',
+      });
+      return;
+    }
     setSubmitStatus(null);
     setSubmitting(true);
     const res = await onSubmitFeedback({
@@ -337,11 +450,13 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
       clarityRating,
       punctualityRating,
       comment: comment.trim(),
-      studentName: isAnonymous ? undefined : studentName.trim() || undefined,
-      studentRollNumber: isAnonymous ? undefined : studentRollNumber.trim() || undefined,
+      studentName: isAnonymous ? undefined : (session.studentName || studentName).trim() || undefined,
+      studentRollNumber: rollToSend || undefined,
+      submittedByStudentId: idToSend,
+      academicTerm: feedbackWindow.academicTerm,
       isAnonymous,
-      semester: Number(semester) || undefined,
-      section: section.trim() || undefined,
+      semester: Number(semester) || session.semester || undefined,
+      section: (session.section || section).trim() || undefined,
     });
     setSubmitting(false);
 
@@ -353,7 +468,7 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
     setComment('');
     setSubmitStatus({
       type: 'ok',
-      text: 'Your teacher feedback has been submitted and live faculty ratings are updated.',
+      text: 'Your teacher feedback has been recorded (1 review per teacher/course/semester enforced).',
     });
   };
 
@@ -387,16 +502,136 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={isLoading}
-            className="inline-flex min-h-[42px] items-center gap-2 self-start rounded-xl border border-slate-300 bg-[#F8FAFC] px-4 py-2 text-xs font-extrabold text-[#0F294A] hover:bg-slate-100 disabled:opacity-60 cursor-pointer shrink-0"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            Refresh Reviews
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start shrink-0">
+            {isAdmin && onUpdateFeedbackWindow && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWinOpen(feedbackWindow.isOpen);
+                  setWinTitle(feedbackWindow.title);
+                  setWinTerm(feedbackWindow.academicTerm);
+                  setWinStartsAt(feedbackWindow.startsAt.slice(0, 16));
+                  setWinEndsAt(feedbackWindow.endsAt.slice(0, 16));
+                  setShowWindowConfig((v) => !v);
+                }}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-extrabold text-[#0F294A] hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+              >
+                <Settings className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                Feedback Timer Settings
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isLoading}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-[#F8FAFC] px-4 py-2 text-xs font-extrabold text-[#0F294A] hover:bg-slate-100 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Refresh Reviews
+            </button>
+          </div>
         </div>
+
+        {/* Live Time-Bound Feedback Window Countdown Bar */}
+        <div
+          className={`mt-4 flex flex-col gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center sm:justify-between ${
+            isWindowActive
+              ? 'border-emerald-200 bg-emerald-50/70'
+              : 'border-rose-200 bg-rose-50/70'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {isWindowActive ? (
+              <Clock className="h-4 w-4 shrink-0 text-emerald-700 mt-0.5" aria-hidden="true" />
+            ) : (
+              <Lock className="h-4 w-4 shrink-0 text-rose-700 mt-0.5" aria-hidden="true" />
+            )}
+            <div className="text-xs">
+              <p className={`font-extrabold ${isWindowActive ? 'text-emerald-900' : 'text-rose-900'}`}>
+                {feedbackWindow.title} ({feedbackWindow.academicTerm}) ·{' '}
+                {isWindowActive ? 'Feedback Window Open' : 'Feedback Window Closed / Expired'}
+              </p>
+              <p className="mt-0.5 text-slate-600">
+                Strict database rule: 1 review per student per teacher per semester/course while timer is active.
+              </p>
+            </div>
+          </div>
+
+          <div className="font-mono text-xs font-extrabold tabular-nums text-[#0F294A] bg-white border border-slate-200 rounded-lg px-3 py-1.5 self-start sm:self-auto whitespace-nowrap">
+            {isWindowActive
+              ? `Closes in ${remDays}d ${String(remHours).padStart(2, '0')}h ${String(remMins).padStart(2, '0')}m ${String(remSecs).padStart(2, '0')}s`
+              : '00d 00h 00m 00s · Locked'}
+          </div>
+        </div>
+
+        {showWindowConfig && isAdmin && onUpdateFeedbackWindow && (
+          <form
+            onSubmit={handleSaveWindowConfig}
+            className="mt-4 rounded-xl border border-slate-200 bg-[#F8FAFC] p-4 space-y-3"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Title</label>
+                <input
+                  type="text"
+                  value={winTitle}
+                  onChange={(e) => setWinTitle(e.target.value)}
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Academic Term</label>
+                <input
+                  type="text"
+                  value={winTerm}
+                  onChange={(e) => setWinTerm(e.target.value)}
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Starts At</label>
+                <input
+                  type="datetime-local"
+                  value={winStartsAt}
+                  onChange={(e) => setWinStartsAt(e.target.value)}
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-[#0F172A] tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Ends At (Deadline)</label>
+                <input
+                  type="datetime-local"
+                  value={winEndsAt}
+                  onChange={(e) => setWinEndsAt(e.target.value)}
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-[#0F172A] tabular-nums"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs font-bold text-[#0F294A] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={winOpen}
+                  onChange={(e) => setWinOpen(e.target.checked)}
+                  className="h-4 w-4 rounded accent-[#0F294A]"
+                />
+                Evaluation Window Active
+              </label>
+              <div className="flex items-center gap-2">
+                {windowStatusMsg && (
+                  <span className="text-xs font-bold text-[#1D4ED8]">{windowStatusMsg}</span>
+                )}
+                <button
+                  type="submit"
+                  disabled={savingWindow}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
+                >
+                  {savingWindow ? 'Saving...' : 'Save Feedback Window'}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
 
         {/* Teacher Personal Summary Row */}
         {isTeacher && myTeacherSummary && (
@@ -691,6 +926,22 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
                 />
               </div>
 
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs font-semibold text-[#0F294A] flex items-center justify-between gap-2">
+                <span>Student Verification Roll #</span>
+                {session.rollNumber ? (
+                  <span className="font-mono font-extrabold text-[#1D4ED8]">{session.rollNumber}</span>
+                ) : (
+                  <input
+                    type="text"
+                    required
+                    value={studentRollNumber}
+                    onChange={(e) => setStudentRollNumber(e.target.value.toUpperCase())}
+                    placeholder="e.g. BSCS-F26-001"
+                    className="w-40 rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-xs font-bold text-[#0F172A]"
+                  />
+                )}
+              </div>
+
               <label className="flex items-center gap-2 text-xs font-bold text-[#0F294A] cursor-pointer">
                 <input
                   type="checkbox"
@@ -698,25 +949,32 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
                   onChange={(e) => setIsAnonymous(e.target.checked)}
                   className="h-4 w-4 rounded accent-[#0F294A]"
                 />
-                Submit anonymously (keep student identity private)
+                Hide my name on the public reviews feed
               </label>
 
-              {!isAnonymous && (
-                <div className="grid grid-cols-2 gap-3">
-                  <input
-                    type="text"
-                    value={studentName}
-                    onChange={(e) => setStudentName(e.target.value)}
-                    placeholder="Student Name"
-                    className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-[#0F172A]"
-                  />
-                  <input
-                    type="text"
-                    value={studentRollNumber}
-                    onChange={(e) => setStudentRollNumber(e.target.value)}
-                    placeholder="Roll Number"
-                    className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-[#0F172A]"
-                  />
+              {!isAnonymous && !session.studentName && (
+                <input
+                  type="text"
+                  value={studentName}
+                  onChange={(e) => setStudentName(e.target.value)}
+                  placeholder="Student Display Name"
+                  className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-[#0F172A]"
+                />
+              )}
+
+              {!isWindowActive && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800">
+                  <Lock className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" aria-hidden="true" />
+                  <span>Submissions are locked because the feedback window has closed or expired.</span>
+                </div>
+              )}
+
+              {alreadyReviewedSelection && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900">
+                  <Lock className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" aria-hidden="true" />
+                  <span>
+                    Already Submitted: One student can submit feedback for a specific teacher only once during {feedbackWindow.academicTerm || state.academicTerm || 'this term'}.
+                  </span>
                 </div>
               )}
 
@@ -740,11 +998,17 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
 
               <button
                 type="submit"
-                disabled={submitting || !activeFormTeacherId}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2.5 text-sm font-extrabold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] disabled:opacity-55 cursor-pointer"
+                disabled={submitting || !activeFormTeacherId || !isWindowActive || alreadyReviewedSelection}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2.5 text-sm font-extrabold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
               >
                 <Send className="h-4 w-4" aria-hidden="true" />
-                {submitting ? 'Submitting...' : 'Submit Feedback'}
+                {!isWindowActive
+                  ? 'Feedback Window Closed'
+                  : alreadyReviewedSelection
+                  ? 'Already Reviewed This Teacher'
+                  : submitting
+                  ? 'Submitting...'
+                  : 'Submit Feedback'}
               </button>
             </form>
           </section>
