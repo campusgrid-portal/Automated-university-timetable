@@ -823,7 +823,7 @@ export function generateTimetable(params: {
             const hasTeacher = Boolean(teacher && sub.teacherId && sub.teacherId !== '__TBA__');
 
             if (hasTeacher) {
-              if (!isTeacherAvailableAt(teacher, plan.day, slotIndex, plan.shift)) continue;
+              if (!isTeacherAvailableAt(teacher, plan.day, slotIndex, plan.shift, timeSlots)) continue;
               const tLimits = teacherLimitsMap.get(sub.teacherId);
               const maxDay = tLimits?.maxDay ?? teacher?.maxLecturesPerDay ?? 3;
               const maxWeek =
@@ -941,7 +941,7 @@ export function generateTimetable(params: {
             const rBusy = roomBusy.get(busyKey)!;
 
             if (hasTeacher) {
-              if (!isTeacherAvailableAt(teacher, plan.day, slotIndex, plan.shift)) continue;
+              if (!isTeacherAvailableAt(teacher, plan.day, slotIndex, plan.shift, timeSlots)) continue;
               const tLimits = teacherLimitsMap.get(sub.teacherId);
               const maxDay = tLimits?.maxDay ?? teacher?.maxLecturesPerDay ?? 3;
               const maxWeek =
@@ -1077,7 +1077,7 @@ export function generateTimetable(params: {
             const rBusy = roomBusy.get(busyKey)!;
 
             if (hasTeacher) {
-              if (!isTeacherAvailableAt(teacher, cand.day, cand.slotIndex, plan.shift)) continue;
+              if (!isTeacherAvailableAt(teacher, cand.day, cand.slotIndex, plan.shift, timeSlots)) continue;
               const tLimits = teacherLimitsMap.get(sub.teacherId);
               const baseDay = tLimits?.maxDay ?? teacher?.maxLecturesPerDay ?? 3;
               const baseWeek =
@@ -1654,5 +1654,71 @@ export function verifyTimetable(params: {
     unscheduledSubjects,
     conflicts,
     generatedAt: new Date().toISOString(),
+  };
+}
+
+export interface IdleRoomsSnapshot {
+  day: DayOfWeek;
+  slotIndex: number;
+  shift: ShiftType;
+  totalOperationalRooms: number;
+  occupiedRooms: Room[];
+  idleRooms: Room[];
+  estimatedAcUnitsSaved: number;
+  energyUtilizationPercent: number;
+}
+
+export function computeIdleRoomsSnapshot(params: {
+  rooms: Room[];
+  timetable: TimetableEntry[];
+  day: DayOfWeek;
+  slotIndex: number;
+  shift: ShiftType;
+  campusId?: string;
+}): IdleRoomsSnapshot {
+  const { rooms, timetable, day, slotIndex, shift, campusId } = params;
+  const scopedRooms = rooms.filter((r) => {
+    if (r.isOperational === false) return false;
+    if (campusId && campusId !== 'all' && r.campusId && r.campusId !== campusId) return false;
+    return true;
+  });
+
+  const busyRoomIds = new Set(
+    timetable
+      .filter((e) => e.day === day && e.slotIndex === slotIndex)
+      .map((e) => e.roomId)
+  );
+
+  const occupiedRooms: Room[] = [];
+  const idleRooms: Room[] = [];
+  for (const room of scopedRooms) {
+    if (busyRoomIds.has(room.id)) {
+      occupiedRooms.push(room);
+    } else {
+      idleRooms.push(room);
+    }
+  }
+
+  idleRooms.sort((a, b) => a.building.localeCompare(b.building) || a.code.localeCompare(b.code));
+
+  const totalOperationalRooms = scopedRooms.length;
+  const estimatedAcUnitsSaved = idleRooms.reduce(
+    (sum, r) => sum + (r.capacity >= 60 ? 2 : 1),
+    0
+  );
+  const energyUtilizationPercent =
+    totalOperationalRooms > 0
+      ? Math.round((occupiedRooms.length / totalOperationalRooms) * 100)
+      : 0;
+
+  return {
+    day,
+    slotIndex,
+    shift,
+    totalOperationalRooms,
+    occupiedRooms,
+    idleRooms,
+    estimatedAcUnitsSaved,
+    energyUtilizationPercent,
   };
 }

@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   BookOpen,
   CalendarDays,
   CheckCircle2,
@@ -8,16 +9,35 @@ import {
   FileText,
   GraduationCap,
   Lock,
+  MapPin,
   Printer,
+  QrCode,
+  ShieldCheck,
   X,
 } from 'lucide-react';
-import { getEffectiveTimeSlots, type ActiveTab, type AppState, type StudentPortalData } from '../types/timetable';
+import {
+  getEffectiveTimeSlots,
+  type ActiveTab,
+  type AppState,
+  type CourseRegistrationTag,
+  type StudentPortalData,
+} from '../types/timetable';
 
 interface StudentPortalDashboardProps {
   state: AppState;
   portalData: StudentPortalData | null;
   isLoading: boolean;
   onNavigateTab: (tab: ActiveTab) => void;
+  onSaveCourseRegistration?: (payload: {
+    studentId: string;
+    selectedCourses: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
+    maxCreditHours?: number;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onScanQrToken?: (payload: {
+    token: string;
+    studentId?: string;
+    rollNumber?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
@@ -25,6 +45,8 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
   portalData,
   isLoading,
   onNavigateTab,
+  onSaveCourseRegistration,
+  onScanQrToken,
 }) => {
   const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
   const slotMap = useMemo(() => new Map(effectiveSlots.map((s) => [s.index, s])), [effectiveSlots]);
@@ -32,6 +54,31 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
   const subjectMap = useMemo(() => new Map(state.subjects.map((s) => [s.id, s])), [state.subjects]);
   const roomMap = useMemo(() => new Map(state.rooms.map((r) => [r.id, r])), [state.rooms]);
   const [showRollSlipModal, setShowRollSlipModal] = useState(false);
+  const [showAllBacklogSubjects, setShowAllBacklogSubjects] = useState(false);
+  const [courseSelectionMap, setCourseSelectionMap] = useState<
+    Record<string, { selected: boolean; tag: CourseRegistrationTag }>
+  >({});
+  const [regSaving, setRegSaving] = useState(false);
+  const [regMessage, setRegMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [qrTokenInput, setQrTokenInput] = useState('');
+  const [qrBusy, setQrBusy] = useState(false);
+  const [qrStatus, setQrStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!portalData) return;
+    const next: Record<string, { selected: boolean; tag: CourseRegistrationTag }> = {};
+    const existing = portalData.courseRegistration;
+    if (existing && existing.courses.length > 0) {
+      for (const c of existing.courses) {
+        next[c.subjectId] = { selected: true, tag: c.tag };
+      }
+    } else {
+      for (const s of portalData.subjects) {
+        next[s.id] = { selected: true, tag: 'Regular' };
+      }
+    }
+    setCourseSelectionMap(next);
+  }, [portalData]);
 
   if (isLoading && !portalData) {
     return (
@@ -63,6 +110,10 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
     rollNumberSlip,
     examAccessBlocked,
     notices,
+    courseRegistration,
+    examSeatingPlan = [],
+    mobileAlerts = [],
+    semesterPackage,
   } = portalData;
   const isPaid = student.feeStatus === 'Paid' && !examAccessBlocked;
   const totalAttendanceSessions = attendanceSummary.reduce((sum, item) => sum + item.totalClasses, 0);
@@ -72,6 +123,78 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
   );
   const overallAttendancePct =
     totalAttendanceSessions > 0 ? Math.round((attendedSessions / totalAttendanceSessions) * 100) : 100;
+
+  const maxCreditHours = courseRegistration?.maxCreditHours ?? 21;
+  const registrationCatalog = showAllBacklogSubjects
+    ? state.subjects.filter((s) => s.departmentId === student.departmentId || subjects.some((e) => e.id === s.id))
+    : Array.from(
+        new Map(
+          [
+            ...subjects,
+            ...(courseRegistration?.courses
+              .map((c) => subjectMap.get(c.subjectId))
+              .filter((x): x is NonNullable<typeof x> => Boolean(x)) || []),
+          ].map((s) => [s.id, s])
+        ).values()
+      );
+  const selectedCredits = registrationCatalog.reduce((sum, sub) => {
+    const sel = courseSelectionMap[sub.id];
+    if (!sel?.selected) return sum;
+    return sum + Math.max(1, sub.lecturesPerWeek || 3);
+  }, 0);
+
+  const handleSaveCourseReg = async () => {
+    if (!onSaveCourseRegistration) return;
+    const selectedCourses = Object.entries(courseSelectionMap)
+      .filter(([, cfg]) => cfg.selected)
+      .map(([subjectId, cfg]) => ({ subjectId, tag: cfg.tag }));
+    if (selectedCourses.length === 0) {
+      setRegMessage({ type: 'err', text: 'Select at least one course to register.' });
+      return;
+    }
+    if (selectedCredits > maxCreditHours) {
+      setRegMessage({
+        type: 'err',
+        text: `Selected ${selectedCredits} CH exceeds semester limit of ${maxCreditHours} credit hours.`,
+      });
+      return;
+    }
+    setRegSaving(true);
+    setRegMessage(null);
+    const res = await onSaveCourseRegistration({
+      studentId: student.id,
+      selectedCourses,
+      maxCreditHours,
+    });
+    setRegSaving(false);
+    if (!res.ok) {
+      setRegMessage({ type: 'err', text: res.error || 'Could not save course registration.' });
+      return;
+    }
+    setRegMessage({
+      type: 'ok',
+      text: `Registered ${selectedCourses.length} course(s) (${selectedCredits}/${maxCreditHours} credit hours).`,
+    });
+  };
+
+  const handleQrSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onScanQrToken || !qrTokenInput.trim()) return;
+    setQrBusy(true);
+    setQrStatus(null);
+    const res = await onScanQrToken({
+      token: qrTokenInput.trim(),
+      studentId: student.id,
+      rollNumber: student.rollNumber,
+    });
+    setQrBusy(false);
+    if (!res.ok) {
+      setQrStatus({ type: 'err', text: res.error || 'Could not verify QR token.' });
+      return;
+    }
+    setQrTokenInput('');
+    setQrStatus({ type: 'ok', text: 'Present attendance recorded via live rotating QR session.' });
+  };
 
   return (
     <div className="space-y-6">
@@ -145,7 +268,100 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
             </p>
           </div>
         </div>
+
+        {semesterPackage && (
+          <div className="mt-4 rounded-xl border border-blue-200 bg-[#EFF6FF]/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="font-bold text-[#0F294A]">
+              Allotted Semester Package ({semesterPackage.academicTerm}):{' '}
+              <span className="font-mono text-[#1D4ED8]">
+                {semesterPackage.startDate} → {semesterPackage.endDate}
+              </span>
+            </div>
+            <div className="font-semibold text-slate-600 tabular-nums">
+              {semesterPackage.subjectsCount} Courses · {semesterPackage.timetableSessions} Weekly Slots ·{' '}
+              {semesterPackage.examCount} Exams
+            </div>
+          </div>
+        )}
       </section>
+
+      {/* Quick QR Check-In & Live Schedule Alerts */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {onScanQrToken && (
+          <section className="lg:col-span-5 rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#0F294A]">
+                <QrCode className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+                <span>Anti-Proxy QR Check-In</span>
+              </div>
+              <span className="text-[11px] font-bold text-[#1D4ED8]">Live Classroom Token</span>
+            </div>
+            <form onSubmit={handleQrSubmit} className="flex gap-2">
+              <input
+                type="text"
+                required
+                value={qrTokenInput}
+                onChange={(e) => setQrTokenInput(e.target.value.toUpperCase())}
+                placeholder="Enter Live QR Code (CG-...)"
+                className="flex-1 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs font-bold text-[#0F172A]"
+              />
+              <button
+                type="submit"
+                disabled={qrBusy || !qrTokenInput.trim()}
+                className="min-h-[40px] rounded-xl bg-[#0F294A] px-3.5 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {qrBusy ? 'Checking...' : 'Check In'}
+              </button>
+            </form>
+            {qrStatus && (
+              <div
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold ${
+                  qrStatus.type === 'ok'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-rose-200 bg-rose-50 text-rose-800'
+                }`}
+              >
+                {qrStatus.type === 'ok' ? (
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Lock className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                )}
+                <span>{qrStatus.text}</span>
+              </div>
+            )}
+          </section>
+        )}
+
+        <section
+          className={`${
+            onScanQrToken ? 'lg:col-span-7' : 'lg:col-span-12'
+          } rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-3`}
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-[#0F294A]">
+              <Bell className="h-4 w-4 text-[#D97706]" aria-hidden="true" />
+              <span>Instant Schedule &amp; Mobile Alerts ({mobileAlerts.length})</span>
+            </div>
+          </div>
+          {mobileAlerts.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              No urgent class cancellations, room changes, or onboarding alerts at this time.
+            </p>
+          ) : (
+            <div className="space-y-2 max-h-36 overflow-y-auto pr-1">
+              {mobileAlerts.slice(0, 4).map((al) => (
+                <div
+                  key={al.id}
+                  className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs"
+                >
+                  <p className="font-extrabold text-[#0F294A]">{al.title}</p>
+                  <p className="text-slate-700">{al.message}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
 
       {/* Automated Fee Alert OR Paid Clearance + Strict Paid-Only Exam Gate */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -234,22 +450,49 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
-              {examNotifications.map((ex) => (
-                <div key={ex.id} className="p-4 flex flex-wrap items-center justify-between gap-2 hover:bg-[#F8FAFC]">
-                  <div>
-                    <p className="text-xs font-extrabold text-[#0F294A]">
-                      {ex.subjectCode} — {ex.subjectName}
-                    </p>
-                    <p className="text-[11px] text-slate-600">
-                      {ex.title} ({ex.examType}) · {ex.roomOrHall}
-                    </p>
+              {examNotifications.map((ex) => {
+                const seat = examSeatingPlan.find((sp) => sp.examId === ex.id);
+                return (
+                  <div key={ex.id} className="p-4 flex flex-wrap items-center justify-between gap-2 hover:bg-[#F8FAFC]">
+                    <div>
+                      <p className="text-xs font-extrabold text-[#0F294A]">
+                        {ex.subjectCode} — {ex.subjectName}
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        {ex.title} ({ex.examType}) · {seat ? `Hall ${seat.roomCode} · Seat #${seat.seatNumber}` : ex.roomOrHall}
+                      </p>
+                    </div>
+                    <div className="text-right font-mono text-xs font-bold text-[#1D4ED8] tabular-nums">
+                      <p>{ex.examDate}</p>
+                      <p className="text-[11px] text-slate-600">{ex.examTime}</p>
+                    </div>
                   </div>
-                  <div className="text-right font-mono text-xs font-bold text-[#1D4ED8] tabular-nums">
-                    <p>{ex.examDate}</p>
-                    <p className="text-[11px] text-slate-600">{ex.examTime}</p>
+                );
+              })}
+
+              {examSeatingPlan.length > 0 && (
+                <div className="bg-[#F8FAFC] px-4 py-3 space-y-1.5">
+                  <p className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#0F294A]">
+                    <MapPin className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                    Assigned Room Seating Plan ({examSeatingPlan.length} paper(s))
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {examSeatingPlan.map((sp) => (
+                      <div
+                        key={sp.id}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] flex items-center justify-between"
+                      >
+                        <span className="font-bold text-[#0F294A]">
+                          {sp.subjectCode} ({sp.examDate})
+                        </span>
+                        <span className="font-mono font-extrabold text-[#1D4ED8]">
+                          {sp.roomCode} · Seat #{sp.seatNumber}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              ))}
+              )}
             </div>
           )}
         </section>
@@ -324,6 +567,117 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
         </section>
       </div>
 
+      {/* Course & Credit Hour Registration (Regular / Repeater / Improver) */}
+      {onSaveCourseRegistration && (
+        <section className="rounded-2xl border border-[#CBD5E1] bg-white p-5 sm:p-6 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-extrabold text-[#0F294A]">
+                Semester Course &amp; Credit Hour Registration
+              </h3>
+              <p className="text-xs text-slate-600">
+                Register courses within the {maxCreditHours}-credit-hour limit and tag Regular, Repeater, or Improver attempts.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-extrabold tabular-nums ${
+                  selectedCredits > maxCreditHours
+                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                    : 'border-blue-200 bg-blue-50 text-[#0F294A]'
+                }`}
+              >
+                {selectedCredits} / {maxCreditHours} CH
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAllBacklogSubjects((v) => !v)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0F294A] hover:bg-slate-50 cursor-pointer"
+              >
+                {showAllBacklogSubjects ? 'Enrolled Class Only' : 'Include Backlog / All Dept Courses'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveCourseReg}
+                disabled={regSaving || selectedCredits > maxCreditHours}
+                className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
+              >
+                {regSaving ? 'Saving...' : 'Save Course Registration'}
+              </button>
+            </div>
+          </div>
+
+          {regMessage && (
+            <div
+              className={`rounded-xl border px-3.5 py-2 text-xs font-bold ${
+                regMessage.type === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-rose-200 bg-rose-50 text-rose-800'
+              }`}
+            >
+              {regMessage.text}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {registrationCatalog.map((sub) => {
+              const cfg = courseSelectionMap[sub.id] || { selected: false, tag: 'Regular' as CourseRegistrationTag };
+              const ch = Math.max(1, sub.lecturesPerWeek || 3);
+              return (
+                <div
+                  key={sub.id}
+                  className={`flex items-center justify-between gap-3 rounded-xl border p-3 text-xs ${
+                    cfg.selected ? 'border-blue-300 bg-[#EFF6FF]/60' : 'border-slate-200 bg-[#F8FAFC]'
+                  }`}
+                >
+                  <label className="flex items-start gap-2.5 cursor-pointer min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={cfg.selected}
+                      onChange={(e) =>
+                        setCourseSelectionMap((prev) => ({
+                          ...prev,
+                          [sub.id]: { selected: e.target.checked, tag: prev[sub.id]?.tag || 'Regular' },
+                        }))
+                      }
+                      className="mt-0.5 h-4 w-4 rounded accent-[#0F294A]"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-[#0F294A] truncate">
+                        {sub.code} — {sub.name}
+                      </p>
+                      <p className="text-[11px] text-slate-600 tabular-nums">
+                        Sem {sub.semester} · {ch} Credit Hours
+                      </p>
+                    </div>
+                  </label>
+
+                  <select
+                    aria-label={`Registration tag for ${sub.code}`}
+                    value={cfg.tag}
+                    disabled={!cfg.selected}
+                    onChange={(e) =>
+                      setCourseSelectionMap((prev) => ({
+                        ...prev,
+                        [sub.id]: {
+                          selected: true,
+                          tag: e.target.value as CourseRegistrationTag,
+                        },
+                      }))
+                    }
+                    className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-[#0F294A] disabled:opacity-50"
+                  >
+                    <option value="Regular">Regular</option>
+                    <option value="Repeater">Repeater</option>
+                    <option value="Improver">Improver</option>
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Official Roll Number Slip Modal (Paid Students Only) */}
       {isPaid && showRollSlipModal && rollNumberSlip && (
         <div
@@ -381,16 +735,21 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {rollNumberSlip.exams.map((ex) => (
-                  <tr key={ex.id}>
-                    <td className="px-3 py-2 font-mono font-bold text-[#0F294A]">{ex.subjectCode}</td>
-                    <td className="px-3 py-2 font-semibold">{ex.subjectName}</td>
-                    <td className="px-3 py-2 font-mono tabular-nums">
-                      {ex.examDate} · {ex.examTime}
-                    </td>
-                    <td className="px-3 py-2 font-bold text-[#1D4ED8]">{ex.roomOrHall}</td>
-                  </tr>
-                ))}
+                {rollNumberSlip.exams.map((ex) => {
+                  const seat = examSeatingPlan.find((sp) => sp.examId === ex.id);
+                  return (
+                    <tr key={ex.id}>
+                      <td className="px-3 py-2 font-mono font-bold text-[#0F294A]">{ex.subjectCode}</td>
+                      <td className="px-3 py-2 font-semibold">{ex.subjectName}</td>
+                      <td className="px-3 py-2 font-mono tabular-nums">
+                        {ex.examDate} · {ex.examTime}
+                      </td>
+                      <td className="px-3 py-2 font-bold text-[#1D4ED8]">
+                        {seat ? `${seat.roomCode} · Seat #${seat.seatNumber}` : ex.roomOrHall}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
 

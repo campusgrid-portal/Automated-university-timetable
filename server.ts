@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import {
   assignSubstituteInDb,
+  autoGenerateExamDatesheetInDb,
   bootstrapSuperAdminInDb,
   bulkCreateSubjectsInDb,
   bulkCreateTeachersInDb,
@@ -15,6 +16,7 @@ import {
   createDepartmentInDb,
   createExamNotificationInDb,
   createNoticeInDb,
+  createQrSessionInDb,
   createRoomInDb,
   createSectionInDb,
   createStudentInDb,
@@ -23,6 +25,7 @@ import {
   createTeacherInDb,
   deleteAbsentRecordInDb,
   deleteBackupInDb,
+  deleteCampusInDb,
   deleteClassInDb,
   deleteDepartmentInDb,
   deleteExamNotificationInDb,
@@ -35,6 +38,7 @@ import {
   getBackupFileInDb,
   getStudentPortalDataInDb,
   getSuperAdminStatusInDb,
+  importAdmissionsPayloadInDb,
   importUniversityDatasetInDb,
   listAdminUsersInDb,
   listAdmissionsInDb,
@@ -50,9 +54,11 @@ import {
   loginAdminInDb,
   loginStudentInDb,
   logoutSessionInDb,
+  markAdmissionPaidAndOnboardInDb,
   moveTimetableEntryInDb,
   normalizeSubjectShift,
   normalizeTeacherShift,
+  performEmergencyActionInDb,
   queryAuditLogsInDb,
   reassignSubjectTeacherInDb,
   recordAuditLogInDb,
@@ -65,6 +71,9 @@ import {
   restoreBackupSnapshotInDb,
   runMeritSelectionInDb,
   saveAttendanceRecordInDb,
+  saveCampusInDb,
+  saveStudentCourseRegistrationInDb,
+  scanQrAttendanceInDb,
   sendUnpaidFeeAlertsInDb,
   submitAdmissionApplicationInDb,
   updateClassInDb,
@@ -90,6 +99,7 @@ import {
   requirePermission,
   requireSuperAdmin,
   resolveAdminContext,
+  resolveAdminContextAllowMobile,
   type AdminContext,
   type AuthRequest,
 } from './src/middleware/auth.ts';
@@ -97,6 +107,7 @@ import {
   type AbsentRecord,
   type AppState,
   type AttendanceEntryItem,
+  type CourseRegistrationTag,
   type DayOfWeek,
   type DepartmentAdminPermissions,
   type FeeStatus,
@@ -107,6 +118,7 @@ import {
   type NotificationLogEntry,
   type NotificationRecipientRole,
   type Room,
+  type SaasPlanConfig,
   type SectionStudent,
   type ShiftConfig,
   type ShiftType,
@@ -1161,6 +1173,12 @@ async function startServer() {
         brandAccentColor?: string;
         academicTerm?: string;
         semestersCount?: number;
+        maxSectionCapacity?: number;
+        admissionsOpen?: boolean;
+        admissionPortalUrl?: string;
+        semesterStartDate?: string;
+        semesterEndDate?: string;
+        saasPlan?: SaasPlanConfig;
       };
       const universityName = body?.universityName?.trim() || '';
       const rawShort = (body?.universityShortName ?? '').trim();
@@ -1233,6 +1251,12 @@ async function startServer() {
         brandAccentColor,
         academicTerm,
         semestersCount,
+        maxSectionCapacity: body?.maxSectionCapacity,
+        admissionsOpen: body?.admissionsOpen,
+        admissionPortalUrl: body?.admissionPortalUrl,
+        semesterStartDate: body?.semesterStartDate,
+        semesterEndDate: body?.semesterEndDate,
+        saasPlan: body?.saasPlan,
       });
 
       await logAdminAction(
@@ -3801,6 +3825,361 @@ async function startServer() {
       res.json({ student: result.student, version: result.version, state: result.state });
     } catch (err) {
       handleRouteError(res, err, 'Could not enroll student.');
+    }
+  });
+
+  // Multi-Campus Management (Super Admin)
+  app.post('/api/campuses', requireSuperAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as {
+        id?: string;
+        code?: string;
+        name?: string;
+        city?: string;
+        address?: string;
+        isActive?: boolean;
+      };
+      if (!body.code?.trim() || !body.name?.trim()) {
+        res.status(400).json({ error: 'Campus code and name are required.' });
+        return;
+      }
+      const result = await saveCampusInDb({
+        id: body.id,
+        code: body.code,
+        name: body.name,
+        city: body.city || 'Main City',
+        address: body.address,
+        isActive: body.isActive,
+      });
+      await logAdminAction(
+        admin,
+        'SAVE_CAMPUS',
+        'campuses',
+        `Saved campus ${result.campus.name} (${result.campus.code}).`
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not save campus.');
+    }
+  });
+
+  app.delete('/api/campuses/:id', requireSuperAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const result = await deleteCampusInDb(req.params.id);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(admin, 'DELETE_CAMPUS', 'campuses', `Removed campus #${req.params.id}.`);
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not delete campus.');
+    }
+  });
+
+  // Admission Portal Open/Close, Portal URL Fetch & Paid Onboarding
+  app.put('/api/admissions/portal-settings', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as { admissionsOpen?: boolean; admissionPortalUrl?: string };
+      const current = await loadFullState();
+      const s = current.state;
+      const full = await updateUniversitySettingsInDb({
+        universityName: s.universityName || 'CampusGrid University',
+        universityShortName: s.universityShortName || 'CG',
+        universityTagline: s.universityTagline || 'University Academic Scheduling ERP',
+        logoDataUrl: s.logoDataUrl || '',
+        brandPrimaryColor: s.brandPrimaryColor || '#0F294A',
+        brandAccentColor: s.brandAccentColor || '#D97706',
+        academicTerm: s.academicTerm || 'Fall 2026',
+        semestersCount: s.semestersCount || 8,
+        admissionsOpen: body.admissionsOpen,
+        admissionPortalUrl: body.admissionPortalUrl,
+      });
+      await logAdminAction(
+        admin,
+        'UPDATE_ADMISSION_PORTAL',
+        'admissions',
+        `Admissions ${full.state.admissionsOpen ? 'OPENED' : 'CLOSED'} · Portal URL: ${full.state.admissionPortalUrl || 'Internal'}.`
+      );
+      broadcastState(full.version, full.state);
+      res.json(full);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not update admission portal settings.');
+    }
+  });
+
+  app.post('/api/admissions/fetch-url', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as { url?: string; rawPayload?: string; defaultDepartmentId?: string };
+      let rawTextOrJson: unknown = body.rawPayload?.trim() || '';
+      const rawUrl = body.url?.trim() || '';
+      if (!rawTextOrJson && rawUrl) {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(rawUrl);
+        } catch {
+          res.status(400).json({ error: 'Invalid Admission Portal URL.' });
+          return;
+        }
+        const host = parsedUrl.hostname.toLowerCase();
+        const isPrivateOrLoopback =
+          host === 'localhost' ||
+          host === '127.0.0.1' ||
+          host === '::1' ||
+          host === '0.0.0.0' ||
+          host.startsWith('10.') ||
+          host.startsWith('192.168.') ||
+          host.startsWith('169.254.') ||
+          /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+        if ((parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') || isPrivateOrLoopback) {
+          res.status(400).json({
+            error: 'Admission Portal URL must use a public http/https host (local/private addresses are blocked).',
+          });
+          return;
+        }
+        const resp = await fetch(parsedUrl.toString());
+        if (!resp.ok) {
+          res.status(400).json({ error: `Admission URL responded with HTTP ${resp.status}.` });
+          return;
+        }
+        rawTextOrJson = await resp.text();
+      }
+      const result = await importAdmissionsPayloadInDb({
+        rawTextOrJson,
+        url: rawUrl || undefined,
+        defaultDepartmentId: body.defaultDepartmentId,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(
+        admin,
+        'IMPORT_ADMISSIONS_PORTAL',
+        'admissions',
+        `Imported ${result.importedCount} admission applicants from ${rawUrl || 'payload'}.`
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not fetch or import admission portal applicants.');
+    }
+  });
+
+  app.post('/api/admissions/:id/mark-paid-onboard', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const result = await markAdmissionPaidAndOnboardInDb(req.params.id, admin.fullName);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(
+        admin,
+        'ONBOARD_PAID_ADMISSION',
+        'admissions',
+        `Marked Paid & onboarded ${result.student.name} (${result.student.rollNumber}, Sec ${result.student.section}).`,
+        result.application.id,
+        result.student.departmentId
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not complete paid student onboarding.');
+    }
+  });
+
+  // Student Course & Credit Hour Registration (Regular / Repeater / Improver)
+  app.put('/api/student/course-registration', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      const token =
+        authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const studentCtx = token ? await resolveStudentSessionInDb(token) : null;
+      const body = req.body as {
+        studentId?: string;
+        selectedCourses?: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
+        maxCreditHours?: number;
+      };
+      const targetStudentId = studentCtx?.id || body.studentId;
+      if (!targetStudentId || !Array.isArray(body.selectedCourses)) {
+        res.status(400).json({ error: 'Student identity and selected courses are required.' });
+        return;
+      }
+      const result = await saveStudentCourseRegistrationInDb({
+        studentId: targetStudentId,
+        selectedCourses: body.selectedCourses,
+        maxCreditHours: body.maxCreditHours,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not save course registration.');
+    }
+  });
+
+  // Dynamic Anti-Proxy QR Attendance Sessions & Check-In
+  app.post('/api/attendance/qr-session', async (req, res) => {
+    try {
+      const adminCtx = await resolveAdminContextAllowMobile(req);
+      const body = req.body as {
+        teacherId?: string;
+        subjectId?: string;
+        departmentId?: string;
+        classId?: string;
+        sectionId?: string;
+        semester?: number;
+        section?: string;
+        slotIndex?: number;
+        day?: DayOfWeek;
+        date?: string;
+        roomId?: string;
+        rotationSeconds?: number;
+      };
+      const current = await loadFullState();
+      const teacher = body.teacherId
+        ? current.state.teachers.find((t) => t.id === body.teacherId)
+        : undefined;
+      if (!adminCtx && !teacher) {
+        res.status(401).json({ error: 'Admin or Teacher identity required to issue QR attendance.' });
+        return;
+      }
+      const result = await createQrSessionInDb({
+        teacherId: body.teacherId || adminCtx?.adminUserId || '',
+        subjectId: body.subjectId || '',
+        departmentId: body.departmentId || teacher?.departmentId || '',
+        classId: body.classId || '',
+        sectionId: body.sectionId || '',
+        semester: Number(body.semester) || 1,
+        section: body.section || 'A',
+        slotIndex: Number(body.slotIndex) || 0,
+        day: body.day || 'Monday',
+        date: body.date,
+        roomId: body.roomId,
+        rotationSeconds: body.rotationSeconds,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not create QR attendance session.');
+    }
+  });
+
+  app.post('/api/attendance/qr-scan', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      const token =
+        authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const studentCtx = token ? await resolveStudentSessionInDb(token) : null;
+      const body = req.body as { token?: string; studentId?: string; rollNumber?: string };
+      if (!body.token?.trim()) {
+        res.status(400).json({ error: 'QR attendance token is required.' });
+        return;
+      }
+      const result = await scanQrAttendanceInDb({
+        token: body.token,
+        studentId: studentCtx?.id || body.studentId,
+        rollNumber: body.rollNumber || studentCtx?.rollNumber,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not verify QR attendance check-in.');
+    }
+  });
+
+  // Clash-Free Exam Datesheet & Room Seating Plan Auto-Generator
+  app.post('/api/exams/auto-generate', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = (req.body || {}) as {
+        examType?: 'Midterm' | 'Final' | 'Practical';
+        startDate?: string;
+        departmentId?: string;
+        replaceExisting?: boolean;
+      };
+      const result = await autoGenerateExamDatesheetInDb(
+        {
+          examType: body.examType || 'Final',
+          startDate: body.startDate || '2026-12-14',
+          departmentId: body.departmentId,
+          replaceExisting: body.replaceExisting,
+        },
+        admin.fullName
+      );
+      await logAdminAction(
+        admin,
+        'AUTO_GENERATE_EXAM_DATESHEET',
+        'exams',
+        `Auto-generated ${result.exams.length} clash-free exams & ${result.seatingPlan.length} Paid-student seating allocations.`
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not auto-generate exam datesheet & seating plan.');
+    }
+  });
+
+  // Emergency Mobile Admin Schedule Actions (Cancel, Change Room, Substitute, Extra Class + Alert)
+  app.post('/api/admin/emergency-action', async (req, res) => {
+    try {
+      const admin = await resolveAdminContextAllowMobile(req);
+      if (!admin) {
+        res.status(401).json({ error: 'Admin sign-in is required for emergency schedule actions.' });
+        return;
+      }
+      const body = req.body as
+        | { action: 'cancel_class'; entryId: string; reason?: string }
+        | { action: 'change_room'; entryId: string; newRoomId: string; reason?: string }
+        | { action: 'assign_substitute'; entryId: string; substituteTeacherId: string; reason?: string }
+        | {
+            action: 'extra_class';
+            departmentId: string;
+            subjectId: string;
+            teacherId: string;
+            roomId: string;
+            day: DayOfWeek;
+            slotIndex: number;
+            shift: ShiftType;
+            semester: number;
+            section: string;
+            reason?: string;
+          };
+      const result = await performEmergencyActionInDb(body, admin.fullName);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(
+        admin,
+        'EMERGENCY_SCHEDULE_ACTION',
+        'timetable',
+        result.mobileAlert.message,
+        null,
+        result.mobileAlert.departmentId
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not apply emergency schedule action.');
     }
   });
 

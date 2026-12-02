@@ -10,7 +10,7 @@ import { DesktopShell } from './components/DesktopShell';
 import { FeesAndExamsTab } from './components/FeesAndExamsTab';
 import { LandingPage, PortalFocusTarget } from './components/LandingPage';
 import { ManageDataTab } from './components/ManageDataTab';
-import { MobileAdminBlockedScreen, MobileAppShell } from './components/MobileAppShell';
+import { MobileAdminBlockedScreen, MobileAppShell, type EmergencyScheduleActionPayload } from './components/MobileAppShell';
 import { NoticeBoardTab } from './components/NoticeBoardTab';
 import { NotificationsTab } from './components/NotificationsTab';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -31,6 +31,7 @@ import type {
   AuditLogEntry,
   AuthSession,
   BackupSnapshotMeta,
+  CourseRegistrationTag,
   DayOfWeek,
   DepartmentAdminPermissions,
   ExamNotification,
@@ -42,6 +43,7 @@ import type {
   NotificationLogEntry,
   NotificationRecipientRole,
   Room,
+  SaasPlanConfig,
   SectionStudent,
   ShiftConfig,
   ShiftType,
@@ -61,6 +63,7 @@ import {
   addSubjectApi,
   addTeacherApi,
   assignSubstituteApi,
+  autoGenerateExamDatesheetApi,
   bulkImportSubjectsApi,
   bulkImportTeachersApi,
   changeAdminPasswordApi,
@@ -69,8 +72,10 @@ import {
   createBackupApi,
   createExamNotificationApi,
   createNoticeApi,
+  createQrAttendanceSessionApi,
   createStudentApi,
   deleteBackupApi,
+  deleteCampusApi,
   deleteClassApi,
   deleteDepartmentApi,
   deleteExamNotificationApi,
@@ -91,6 +96,7 @@ import {
   fetchStudentPortalDataApi,
   fetchTeacherFeedbackApi,
   generateTimetableApi,
+  importAdmissionsFromUrlOrTextApi,
   importUniversityDatasetApi,
   linkCrossDepartmentSubjectApi,
   LOCAL_DB_STORAGE_KEY,
@@ -99,7 +105,9 @@ import {
   loadSavedSession,
   logoutDepartmentAdmin,
   markAbsentApi,
+  markAdmissionFeePaidAndOnboardApi,
   moveTimetableEntryApi,
+  performEmergencyScheduleActionApi,
   reassignSubjectTeacherApi,
   removeAbsentApi,
   resetAdminUserPasswordApi,
@@ -111,11 +119,15 @@ import {
   saveAttendanceRecordApi,
   saveAuthSession,
   saveCachedState,
+  saveCampusApi,
+  saveStudentCourseRegistrationApi,
+  scanQrAttendanceTokenApi,
   sendEmailNotificationApi,
   sendUnpaidFeeAlertsApi,
   submitAdmissionApplicationApi,
   submitTeacherFeedbackApi,
   syncCloudStateApi,
+  toggleAdmissionsAndPortalUrlApi,
   updateAdminUserApi,
   updateClassApi,
   updateDepartmentApi,
@@ -1014,6 +1026,218 @@ export default function App() {
     }
   };
 
+  const handleSaveCampus = async (payload: {
+    id?: string;
+    code: string;
+    name: string;
+    city: string;
+    address?: string;
+    isActive?: boolean;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Super Admin sign-in is required.' };
+    try {
+      const res = await saveCampusApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to save campus.',
+      };
+    }
+  };
+
+  const handleDeleteCampus = async (campusId: string): Promise<{ ok: boolean; error?: string }> => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Super Admin sign-in is required.' };
+    try {
+      const res = await deleteCampusApi(token, campusId);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to delete campus.',
+      };
+    }
+  };
+
+  const handleToggleAdmissionsPortal = async (payload: {
+    admissionsOpen?: boolean;
+    admissionPortalUrl?: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await toggleAdmissionsAndPortalUrlApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to update admission portal settings.',
+      };
+    }
+  };
+
+  const handleImportAdmissionsUrl = async (payload: {
+    url?: string;
+    rawPayload?: string;
+    defaultDepartmentId?: string;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await importAdmissionsFromUrlOrTextApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true, importedCount: res.importedCount };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to import admission applicants.',
+      };
+    }
+  };
+
+  const handleMarkAdmissionPaidOnboard = async (applicationId: string) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await markAdmissionFeePaidAndOnboardApi(token, applicationId);
+      setState(res.state);
+      saveCachedState(res.state);
+      void loadAdminSecurityData(sessionRef.current);
+      return {
+        ok: true,
+        student: res.student,
+        semesterPackage: res.semesterPackage,
+        mobileAlert: res.mobileAlert,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to complete paid onboarding.',
+      };
+    }
+  };
+
+  const handleSaveCourseRegistration = async (payload: {
+    studentId: string;
+    selectedCourses: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
+    maxCreditHours?: number;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await saveStudentCourseRegistrationApi(payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      setStudentPortalData(res.portal);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not save course registration.',
+      };
+    }
+  };
+
+  const handleCreateQrSession = async (payload: {
+    teacherId: string;
+    subjectId: string;
+    departmentId: string;
+    classId: string;
+    sectionId: string;
+    semester: number;
+    section: string;
+    slotIndex: number;
+    day: DayOfWeek;
+    date?: string;
+    roomId?: string;
+    rotationSeconds?: number;
+  }) => {
+    try {
+      const res = await createQrAttendanceSessionApi(payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true, qrSession: res.qrSession };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to start QR attendance session.',
+      };
+    }
+  };
+
+  const handleScanQrToken = async (payload: {
+    token: string;
+    studentId?: string;
+    rollNumber?: string;
+  }) => {
+    try {
+      const res = await scanQrAttendanceTokenApi(payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      if (sessionRef.current?.role === 'student') {
+        void loadStudentPortalData(sessionRef.current);
+      }
+      return { ok: true, qrSession: res.qrSession };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'QR attendance verification failed.',
+      };
+    }
+  };
+
+  const handleAutoGenerateExamDatesheet = async (payload: {
+    examType: 'Midterm' | 'Final' | 'Practical';
+    startDate: string;
+    departmentId?: string;
+    replaceExisting?: boolean;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await autoGenerateExamDatesheetApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      await loadAdminSecurityData(sessionRef.current);
+      return {
+        ok: true,
+        exams: res.exams,
+        seatingPlan: res.seatingPlan,
+        notifiedPaidCount: res.notifiedPaidCount,
+        skippedUnpaidCount: res.skippedUnpaidCount,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not auto-generate exam datesheet.',
+      };
+    }
+  };
+
+  const handleEmergencyScheduleAction = async (payload: EmergencyScheduleActionPayload) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await performEmergencyScheduleActionApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      void loadAdminSecurityData(sessionRef.current);
+      return { ok: true, mobileAlert: res.mobileAlert };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Emergency schedule action failed.',
+      };
+    }
+  };
+
   const handleUpdateStudentFeeStatus = async (studentId: string, feeStatus: FeeStatus) => {
     const token = await getFreshAdminToken(true);
     if (!token) return { ok: false, error: 'Admin sign-in is required.' };
@@ -1402,6 +1626,10 @@ export default function App() {
     brandAccentColor?: string;
     academicTerm: string;
     semestersCount: number;
+    maxSectionCapacity?: number;
+    semesterStartDate?: string;
+    semesterEndDate?: string;
+    saasPlan?: SaasPlanConfig;
   }): Promise<{ ok: boolean; error?: string }> => {
     const token = await getFreshAdminToken(true);
     if (!token) return { ok: false, error: 'Admin sign-in is required.' };
@@ -2070,6 +2298,7 @@ export default function App() {
             state={state}
             onSwitchRole={handleSwitchRole}
             onOpenFrontPage={handleOpenFrontPage}
+            onEmergencyAction={handleEmergencyScheduleAction}
           />
           <OfflineIndicator />
         </>
@@ -2087,6 +2316,11 @@ export default function App() {
           feedbackList={feedbackList}
           ratingSummaries={ratingSummaries}
           onSubmitFeedback={handleSubmitTeacherFeedback}
+          onCreateQrSession={session.role === 'teacher' ? handleCreateQrSession : undefined}
+          onScanQrToken={session.role === 'student' ? handleScanQrToken : undefined}
+          onSaveCourseRegistration={
+            session.role === 'student' ? handleSaveCourseRegistration : undefined
+          }
         />
         <OfflineIndicator />
       </>
@@ -2196,6 +2430,8 @@ export default function App() {
               portalData={studentPortalData}
               isLoading={studentPortalLoading}
               onNavigateTab={navigateToAppTab}
+              onSaveCourseRegistration={handleSaveCourseRegistration}
+              onScanQrToken={handleScanQrToken}
             />
           )}
 
@@ -2263,6 +2499,9 @@ export default function App() {
               isSuperAdmin={isSuperAdmin}
               onSubmitApplication={handleSubmitAdmissionApplication}
               onRunMeritSelection={handleRunMeritSelection}
+              onToggleAdmissionsPortal={handleToggleAdmissionsPortal}
+              onImportAdmissionsUrl={handleImportAdmissionsUrl}
+              onMarkAdmissionPaidOnboard={handleMarkAdmissionPaidOnboard}
             />
           )}
 
@@ -2277,6 +2516,7 @@ export default function App() {
               onCreateExamNotification={handleCreateExamNotification}
               onDeleteExamNotification={handleDeleteExamNotification}
               onCreateStudent={handleCreateStudent}
+              onAutoGenerateExamDatesheet={handleAutoGenerateExamDatesheet}
             />
           )}
 
@@ -2289,6 +2529,12 @@ export default function App() {
                   ? handleSaveAttendance
                   : undefined
               }
+              onCreateQrSession={
+                session.role === 'admin' || session.role === 'teacher'
+                  ? handleCreateQrSession
+                  : undefined
+              }
+              onScanQrToken={session.role === 'student' ? handleScanQrToken : undefined}
             />
           )}
 
@@ -2397,6 +2643,8 @@ export default function App() {
               openAddDepartmentTrigger={addDeptTrigger}
               initialSubTab={manageJump}
               onUpdateUniversitySettings={handleUpdateUniversitySettings}
+              onSaveCampus={isSuperAdmin ? handleSaveCampus : undefined}
+              onDeleteCampus={isSuperAdmin ? handleDeleteCampus : undefined}
               onUpdateShiftSettings={isSuperAdmin ? handleUpdateShiftSettings : undefined}
               onBulkImportTeachers={handleBulkImportTeachers}
               onBulkImportSubjects={handleBulkImportSubjects}

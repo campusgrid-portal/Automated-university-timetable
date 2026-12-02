@@ -5,15 +5,22 @@ import {
   type AdmissionApplication,
   type AttendanceRecord,
   type ClassSection,
+  type CourseRegistrationTag,
   type Department,
   type ExamNotification,
+  type ExamSeatingEntry,
   type FeedbackWindowConfig,
+  type FeeVoucher,
+  type MobilePushAlert,
   type NoticeItem,
   type NotificationLogEntry,
+  type RegisteredCourseItem,
   type Room,
+  type SemesterPackageSummary,
   type ShiftConfig,
   type ShiftType,
   type StudentAccount,
+  type StudentCourseRegistration,
   type StudentPortalData,
   type Subject,
   type Teacher,
@@ -34,9 +41,13 @@ export function normalizeShiftConfig(input?: Partial<ShiftConfig> | null): {
     eveningEnd: (input?.eveningEnd || DEFAULT_SHIFT_CONFIG.eveningEnd).trim(),
     lectureDurationMinutes: Math.max(
       25,
-      Math.min(120, Math.round(Number(input?.lectureDurationMinutes) || 50))
+      Math.min(180, Math.round(Number(input?.lectureDurationMinutes) || 50))
     ),
     breakMinutes: Math.max(0, Math.min(30, Math.round(Number(input?.breakMinutes) || 0))),
+    maxSectionCapacity: Math.max(
+      15,
+      Math.min(150, Math.round(Number(input?.maxSectionCapacity) || 50))
+    ),
   };
   return {
     shiftConfig,
@@ -70,6 +81,39 @@ export interface MeritSelectionResult {
   };
 }
 
+function generateUniqueRollAndChallan(params: {
+  departmentCode: string;
+  departmentId: string;
+  existingStudents: StudentAccount[];
+  extraUsedRolls?: Set<string>;
+  extraOffset?: number;
+}): { rollNumber: string; challanNumber: string; seq: number } {
+  const existingRollNumbers = new Set<string>(
+    params.existingStudents.map((s) => s.rollNumber.toUpperCase())
+  );
+  if (params.extraUsedRolls) {
+    for (const r of params.extraUsedRolls) {
+      existingRollNumbers.add(r.toUpperCase());
+    }
+  }
+  let maxSeq = 0;
+  for (const stu of params.existingStudents) {
+    if (stu.departmentId !== params.departmentId) continue;
+    const m = /-(\d+)$/.exec(stu.rollNumber);
+    const num = m ? Number(m[1]) : 0;
+    if (num > maxSeq) maxSeq = num;
+  }
+  const prefix = params.departmentCode === 'BBA' ? 'BBA' : `BS${params.departmentCode}`;
+  let nextSeq = maxSeq + 1;
+  let rollNumber = `${prefix}-F26-${String(nextSeq).padStart(3, '0')}`;
+  while (existingRollNumbers.has(rollNumber.toUpperCase())) {
+    nextSeq++;
+    rollNumber = `${prefix}-F26-${String(nextSeq).padStart(3, '0')}`;
+  }
+  const challanNumber = `CH-2026-${String(2000 + nextSeq + (params.extraOffset || 0))}`;
+  return { rollNumber, challanNumber, seq: nextSeq };
+}
+
 export function runAutomatedMeritSelectionEngine(params: {
   admissions: AdmissionApplication[];
   departments: Department[];
@@ -78,6 +122,7 @@ export function runAutomatedMeritSelectionEngine(params: {
   existingStudents: StudentAccount[];
   minRequiredPercentage?: number;
   defaultFeeAmount?: number;
+  maxSectionCapacity?: number;
   nowIso?: string;
 }): MeritSelectionResult {
   const nowIso = params.nowIso || new Date().toISOString();
@@ -85,17 +130,20 @@ export function runAutomatedMeritSelectionEngine(params: {
     params.minRequiredPercentage !== undefined
       ? Math.max(35, Math.min(95, Number(params.minRequiredPercentage) || 60))
       : undefined;
+  const effectiveMaxCap = Math.max(
+    15,
+    Math.min(150, Math.round(Number(params.maxSectionCapacity) || 50))
+  );
 
   const deptMap = new Map(params.departments.map((d) => [d.id, d]));
   const nextSections: ClassSection[] = params.sections.map((s) => ({
     ...s,
-    maxCapacity: s.maxCapacity ?? 50,
+    maxCapacity: s.maxCapacity ?? effectiveMaxCap,
     students: Array.isArray(s.students) ? [...s.students] : [],
   }));
   const nextAdmissions: AdmissionApplication[] = params.admissions.map((a) => ({ ...a }));
   const createdStudents: StudentAccount[] = [];
 
-  // Track next roll sequence per department
   const deptSeqMap = new Map<string, number>();
   for (const stu of [...params.existingStudents]) {
     const m = /-(\d+)$/.exec(stu.rollNumber);
@@ -116,7 +164,7 @@ export function runAutomatedMeritSelectionEngine(params: {
 
   const eligiblePool: AdmissionApplication[] = [];
 
-  // Step 1: Automated document & eligibility verification on non-finalized applications
+  // Step 1: Automated document & eligibility verification
   for (const app of nextAdmissions) {
     if (app.status === 'Selected') continue;
     if (existingAdmissionIds.has(app.id)) continue;
@@ -166,12 +214,11 @@ export function runAutomatedMeritSelectionEngine(params: {
     eligiblePool.push(app);
   }
 
-  // Step 2: Rank strictly by merit (highest percentage first, earlier submission tie-break)
+  // Step 2: Rank strictly by merit
   eligiblePool.sort(
     (a, b) => b.percentage - a.percentage || a.createdAt.localeCompare(b.createdAt)
   );
 
-  // Track rank per department
   const deptRankCounter = new Map<string, number>();
 
   for (const app of eligiblePool) {
@@ -179,7 +226,6 @@ export function runAutomatedMeritSelectionEngine(params: {
     deptRankCounter.set(app.departmentId, rank);
     app.meritRank = rank;
 
-    // Find Sem 1 class in matching department & preferred shift (or fallback to Morning Sem 1)
     const targetClass =
       params.classes.find(
         (c) =>
@@ -194,12 +240,12 @@ export function runAutomatedMeritSelectionEngine(params: {
       ? nextSections.find(
           (sec) =>
             sec.classId === targetClass.id &&
-            sec.enrolledStudents < (sec.maxCapacity ?? 50)
+            sec.enrolledStudents < (sec.maxCapacity ?? effectiveMaxCap)
         )
       : nextSections.find(
           (sec) =>
             sec.departmentId === app.departmentId &&
-            sec.enrolledStudents < (sec.maxCapacity ?? 50)
+            sec.enrolledStudents < (sec.maxCapacity ?? effectiveMaxCap)
         );
 
     if (!targetClass || !candidateSection) {
@@ -210,7 +256,6 @@ export function runAutomatedMeritSelectionEngine(params: {
       continue;
     }
 
-    // Generate unique Roll Number
     const deptCode = deptMap.get(app.departmentId)?.code || 'GEN';
     const prefix = deptCode === 'BBA' ? 'BBA' : `BS${deptCode}`;
     let nextSeq = (deptSeqMap.get(app.departmentId) || 0) + 1;
@@ -225,8 +270,18 @@ export function runAutomatedMeritSelectionEngine(params: {
     const studentId = `stu-${app.departmentId.replace('dept-', '')}-${Date.now()}-${nextSeq}`;
     const challanNumber = `CH-2026-${String(2000 + nextSeq + createdStudents.length)}`;
     const feeAmount = params.defaultFeeAmount ?? (app.departmentId === 'dept-ds' ? 82000 : 78500);
+    const feeDueDate = '2026-12-30';
 
-    // Update section roster & enrolledStudents count
+    const feeVoucher: FeeVoucher = {
+      challanNumber,
+      amount: feeAmount,
+      dueDate: feeDueDate,
+      issuedAt: nowIso,
+      status: 'Unpaid',
+      paidAt: null,
+    };
+
+    // Reserve seat & keep voucher unpaid until Paid confirmation activates full onboarding
     candidateSection.enrolledStudents += 1;
     candidateSection.students = [
       ...(candidateSection.students || []),
@@ -237,6 +292,8 @@ export function runAutomatedMeritSelectionEngine(params: {
     app.assignedClassId = targetClass.id;
     app.assignedSectionId = candidateSection.id;
     app.assignedRollNumber = rollNumber;
+    app.feeVoucher = feeVoucher;
+    app.onboardedAt = null;
     app.rejectionReason = null;
     app.processedAt = nowIso;
 
@@ -246,6 +303,7 @@ export function runAutomatedMeritSelectionEngine(params: {
       name: app.fullName,
       email: app.email,
       departmentId: app.departmentId,
+      campusId: app.campusId ?? deptMap.get(app.departmentId)?.campusId ?? null,
       classId: targetClass.id,
       sectionId: candidateSection.id,
       semester: targetClass.semester,
@@ -254,9 +312,10 @@ export function runAutomatedMeritSelectionEngine(params: {
       admissionApplicationId: app.id,
       feeStatus: 'Unpaid',
       feeAmount,
-      feeDueDate: '2026-12-30',
+      feeDueDate,
       feePaidAt: null,
       challanNumber,
+      onboardedAt: null,
       status: 'Active',
       createdAt: nowIso,
     });
@@ -286,6 +345,575 @@ export function runAutomatedMeritSelectionEngine(params: {
   };
 }
 
+export function onboardPaidStudentFromApplication(params: {
+  application: AdmissionApplication;
+  departments: Department[];
+  classes: AcademicClass[];
+  sections: ClassSection[];
+  existingStudents: StudentAccount[];
+  subjects: Subject[];
+  timetable: TimetableEntry[];
+  examNotifications: ExamNotification[];
+  maxSectionCapacity?: number;
+  semesterStartDate?: string;
+  semesterEndDate?: string;
+  academicTerm?: string;
+  actorName?: string;
+  nowIso?: string;
+}): {
+  application: AdmissionApplication;
+  student: StudentAccount;
+  isNewStudent: boolean;
+  sections: ClassSection[];
+  classes: AcademicClass[];
+  semesterPackage: SemesterPackageSummary;
+  mobileAlert: MobilePushAlert;
+} {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const maxCap = Math.max(15, Math.min(150, Math.round(Number(params.maxSectionCapacity) || 50)));
+  const dept = params.departments.find((d) => d.id === params.application.departmentId);
+  const nextClasses = [...params.classes];
+  const nextSections = params.sections.map((s) => ({
+    ...s,
+    students: Array.isArray(s.students) ? [...s.students] : [],
+  }));
+
+  let targetClass =
+    nextClasses.find((c) => c.id === params.application.assignedClassId) ||
+    nextClasses.find(
+      (c) =>
+        c.departmentId === params.application.departmentId &&
+        c.semester === 1 &&
+        c.shift === params.application.preferredShift
+    ) ||
+    nextClasses.find(
+      (c) => c.departmentId === params.application.departmentId && c.semester === 1
+    );
+
+  if (!targetClass) {
+    targetClass = {
+      id: `cls-${params.application.departmentId}-sem1-${params.application.preferredShift.toLowerCase()}`,
+      departmentId: params.application.departmentId,
+      campusId: dept?.campusId || null,
+      name: `BS ${dept?.code || 'Program'} Sem 1`,
+      program: `BS ${dept?.code || 'Program'}`,
+      semester: 1,
+      shift: params.application.preferredShift || 'Morning',
+      createdAt: nowIso,
+    };
+    nextClasses.push(targetClass);
+  }
+
+  let existingStudent = params.existingStudents.find(
+    (s) =>
+      s.admissionApplicationId === params.application.id ||
+      (params.application.assignedRollNumber &&
+        s.rollNumber.toLowerCase() === params.application.assignedRollNumber.toLowerCase())
+  );
+
+  let targetSection = existingStudent
+    ? nextSections.find((s) => s.id === existingStudent!.sectionId)
+    : undefined;
+
+  if (!targetSection) {
+    // Find an existing section under targetClass with room below maxSectionCapacity
+    targetSection = nextSections.find(
+      (sec) => sec.classId === targetClass!.id && sec.enrolledStudents < maxCap
+    );
+  }
+
+  if (!targetSection) {
+    // Auto-create Section A / B / C / D respecting maxSectionCapacity
+    const existingClassSections = nextSections.filter((sec) => sec.classId === targetClass!.id);
+    const usedNames = new Set(existingClassSections.map((s) => s.name.toUpperCase()));
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    let nextName = 'A';
+    for (const ch of alphabet) {
+      if (!usedNames.has(ch)) {
+        nextName = ch;
+        break;
+      }
+    }
+    targetSection = {
+      id: `sec-${targetClass.id}-${nextName.toLowerCase()}-${Date.now().toString(36)}`,
+      classId: targetClass.id,
+      departmentId: targetClass.departmentId,
+      campusId: targetClass.campusId || dept?.campusId || null,
+      name: nextName,
+      enrolledStudents: 0,
+      maxCapacity: maxCap,
+      students: [],
+      createdAt: nowIso,
+    };
+    nextSections.push(targetSection);
+  }
+
+  const feeAmount =
+    params.application.feeVoucher?.amount ||
+    existingStudent?.feeAmount ||
+    (params.application.departmentId === 'dept-ds' ? 82000 : 78500);
+  const feeDueDate = params.application.feeVoucher?.dueDate || existingStudent?.feeDueDate || '2026-12-30';
+
+  let rollNumber = existingStudent?.rollNumber || params.application.assignedRollNumber || '';
+  let challanNumber =
+    existingStudent?.challanNumber || params.application.feeVoucher?.challanNumber || '';
+
+  if (!rollNumber || !challanNumber) {
+    const gen = generateUniqueRollAndChallan({
+      departmentCode: dept?.code || 'GEN',
+      departmentId: params.application.departmentId,
+      existingStudents: params.existingStudents,
+    });
+    if (!rollNumber) rollNumber = gen.rollNumber;
+    if (!challanNumber) challanNumber = gen.challanNumber;
+  }
+
+  const isNewStudent = !existingStudent;
+  const studentId =
+    existingStudent?.id ||
+    `stu-${params.application.departmentId.replace('dept-', '')}-${Date.now()}`;
+
+  const updatedStudent: StudentAccount = existingStudent
+    ? {
+        ...existingStudent,
+        classId: targetClass.id,
+        sectionId: targetSection.id,
+        semester: targetClass.semester,
+        section: targetSection.name,
+        shift: targetClass.shift,
+        feeStatus: 'Paid',
+        feeAmount,
+        feePaidAt: nowIso,
+        challanNumber,
+        onboardedAt: nowIso,
+        status: 'Active',
+      }
+    : {
+        id: studentId,
+        rollNumber,
+        name: params.application.fullName,
+        email: params.application.email,
+        departmentId: params.application.departmentId,
+        campusId: params.application.campusId ?? dept?.campusId ?? null,
+        classId: targetClass.id,
+        sectionId: targetSection.id,
+        semester: targetClass.semester,
+        section: targetSection.name,
+        shift: targetClass.shift,
+        admissionApplicationId: params.application.id,
+        feeStatus: 'Paid',
+        feeAmount,
+        feeDueDate,
+        feePaidAt: nowIso,
+        challanNumber,
+        onboardedAt: nowIso,
+        status: 'Active',
+        createdAt: nowIso,
+      };
+
+  const alreadyInRoster = (targetSection.students || []).some(
+    (st) => st.id === updatedStudent.id || st.rollNumber === updatedStudent.rollNumber
+  );
+  if (!alreadyInRoster) {
+    targetSection.enrolledStudents += 1;
+    targetSection.students = [
+      ...(targetSection.students || []),
+      {
+        id: updatedStudent.id,
+        rollNumber: updatedStudent.rollNumber,
+        name: updatedStudent.name,
+      },
+    ];
+  }
+
+  const updatedApp: AdmissionApplication = {
+    ...params.application,
+    status: 'Selected',
+    assignedClassId: targetClass.id,
+    assignedSectionId: targetSection.id,
+    assignedRollNumber: updatedStudent.rollNumber,
+    feeVoucher: {
+      challanNumber,
+      amount: feeAmount,
+      dueDate: feeDueDate,
+      issuedAt: params.application.feeVoucher?.issuedAt || nowIso,
+      status: 'Paid',
+      paidAt: nowIso,
+    },
+    onboardedAt: nowIso,
+    rejectionReason: null,
+    processedAt: params.application.processedAt || nowIso,
+  };
+
+  const cohortSubjects = params.subjects.filter(
+    (s) =>
+      s.departmentId === updatedStudent.departmentId &&
+      s.semester === updatedStudent.semester &&
+      ((s.section || 'A').trim() || 'A') === updatedStudent.section
+  );
+  const cohortTimetable = params.timetable.filter(
+    (t) =>
+      t.departmentId === updatedStudent.departmentId &&
+      t.semester === updatedStudent.semester &&
+      ((t.section || 'A').trim() || 'A') === updatedStudent.section
+  );
+  const cohortExams = params.examNotifications.filter(
+    (e) => e.departmentId === updatedStudent.departmentId && e.semester === updatedStudent.semester
+  );
+
+  const semesterStartDate = params.semesterStartDate || '2026-09-07';
+  const semesterEndDate = params.semesterEndDate || '2027-01-15';
+  const term = params.academicTerm || 'Fall 2026';
+
+  const semesterPackage: SemesterPackageSummary = {
+    academicTerm: term,
+    startDate: semesterStartDate,
+    endDate: semesterEndDate,
+    subjectsCount: cohortSubjects.length,
+    timetableSessions: cohortTimetable.length,
+    examCount: cohortExams.length,
+    assignedRollNumber: updatedStudent.rollNumber,
+    sectionName: `${targetClass.name} · Sec ${targetSection.name}`,
+    shift: targetClass.shift,
+  };
+
+  const alertText =
+    `Welcome ${updatedStudent.name}! Fee Paid (${challanNumber}). ` +
+    `Roll No: ${updatedStudent.rollNumber} | Login Password: ${DEFAULT_STUDENT_PASSWORD_HINT} | ` +
+    `Section: ${targetClass.name} Sec ${targetSection.name} (${targetClass.shift}) | ` +
+    `Semester: ${semesterStartDate} to ${semesterEndDate} (${cohortSubjects.length} subjects, ${cohortTimetable.length} weekly slots).`;
+
+  const mobileAlert: MobilePushAlert = {
+    id: `mba-onb-${Date.now()}`,
+    title: `Onboarding Activated: ${updatedStudent.rollNumber}`,
+    message: alertText,
+    category: 'onboarding',
+    departmentId: updatedStudent.departmentId,
+    section: updatedStudent.section,
+    semester: updatedStudent.semester,
+    targetRole: 'Students',
+    whatsappText: alertText,
+    createdBy: params.actorName || 'Admissions Office',
+    createdAt: nowIso,
+  };
+
+  return {
+    application: updatedApp,
+    student: updatedStudent,
+    isNewStudent,
+    sections: nextSections,
+    classes: nextClasses,
+    semesterPackage,
+    mobileAlert,
+  };
+}
+
+export function parseAdmissionsFromPayload(
+  rawTextOrJson: string | unknown,
+  defaultDeptId: string,
+  departments: Department[]
+): Array<{
+  fullName: string;
+  email: string;
+  phone: string;
+  cnicOrId: string;
+  departmentId: string;
+  preferredShift: ShiftType;
+  marksObtained: number;
+  totalMarks: number;
+  documentsSubmitted: { transcript: boolean; idCard: boolean; photo: boolean };
+  minRequiredPercentage?: number;
+}> {
+  const deptByCode = new Map(departments.map((d) => [d.code.toLowerCase(), d.id]));
+  const deptByName = new Map(departments.map((d) => [d.name.toLowerCase(), d.id]));
+  const validDeptIds = new Set(departments.map((d) => d.id));
+
+  const resolveDept = (raw: unknown): string => {
+    const str = String(raw || '').trim();
+    if (validDeptIds.has(str)) return str;
+    if (deptByCode.has(str.toLowerCase())) return deptByCode.get(str.toLowerCase())!;
+    if (deptByName.has(str.toLowerCase())) return deptByName.get(str.toLowerCase())!;
+    return defaultDeptId;
+  };
+
+  let rows: Array<Record<string, unknown>> = [];
+  if (typeof rawTextOrJson === 'string') {
+    const trimmed = rawTextOrJson.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) rows = parsed as Array<Record<string, unknown>>;
+      else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        const arr = obj.admissions || obj.applicants || obj.students || obj.data;
+        if (Array.isArray(arr)) rows = arr as Array<Record<string, unknown>>;
+      }
+    } else {
+      // CSV parse (header row + comma values)
+      const lines = trimmed
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length >= 2) {
+        const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
+        for (let i = 1; i < lines.length; i++) {
+          const vals = lines[i].split(',').map((v) => v.trim());
+          const rec: Record<string, unknown> = {};
+          headers.forEach((h, idx) => {
+            rec[h] = vals[idx] ?? '';
+          });
+          rows.push(rec);
+        }
+      }
+    }
+  } else if (Array.isArray(rawTextOrJson)) {
+    rows = rawTextOrJson as Array<Record<string, unknown>>;
+  } else if (rawTextOrJson && typeof rawTextOrJson === 'object') {
+    const obj = rawTextOrJson as Record<string, unknown>;
+    const arr = obj.admissions || obj.applicants || obj.students || obj.data;
+    if (Array.isArray(arr)) rows = arr as Array<Record<string, unknown>>;
+  }
+
+  return rows
+    .map((r, idx) => {
+      const fullName = String(
+        r.fullName || r.fullname || r.name || r['full name'] || `Applicant ${idx + 1}`
+      ).trim();
+      const email = String(
+        r.email || `${fullName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@applicant.edu`
+      )
+        .trim()
+        .toLowerCase();
+      const marksObtained = Number(r.marksObtained ?? r.marks ?? r.score ?? 850) || 850;
+      const totalMarks = Number(r.totalMarks ?? r.total ?? 1100) || 1100;
+      const rawShift = String(r.preferredShift || r.shift || 'Morning').trim();
+      const docsRaw = (r.documentsSubmitted as Record<string, unknown> | undefined) || {};
+      const toBool = (v: unknown, fb = true) =>
+        v === undefined || v === '' ? fb : v === true || String(v).toLowerCase() === 'true' || v === '1' || String(v).toLowerCase() === 'yes';
+      return {
+        fullName,
+        email,
+        phone: String(r.phone || r.contact || '0300-0000000').trim(),
+        cnicOrId: String(r.cnicOrId || r.cnic || `35202-0000${100 + idx}-1`).trim(),
+        departmentId: resolveDept(r.departmentId || r.department || r.dept || r.program),
+        preferredShift: rawShift === 'Evening' ? ('Evening' as const) : ('Morning' as const),
+        marksObtained,
+        totalMarks,
+        documentsSubmitted: {
+          transcript: toBool(docsRaw.transcript ?? r.transcript, true),
+          idCard: toBool(docsRaw.idCard ?? r.idCard, true),
+          photo: toBool(docsRaw.photo ?? r.photo, true),
+        },
+        minRequiredPercentage: r.minRequiredPercentage
+          ? Number(r.minRequiredPercentage)
+          : undefined,
+      };
+    })
+    .filter((item) => Boolean(item.fullName));
+}
+
+export function validateAndBuildCourseRegistration(params: {
+  studentId: string;
+  academicTerm: string;
+  subjects: Subject[];
+  selectedCourses: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
+  maxCreditHours?: number;
+  nowIso?: string;
+}): { ok: true; registration: StudentCourseRegistration } | { ok: false; error: string } {
+  const maxCreditHours = Math.max(9, Math.min(27, Number(params.maxCreditHours) || 21));
+  if (!Array.isArray(params.selectedCourses) || params.selectedCourses.length === 0) {
+    return { ok: false, error: 'Select at least one course to submit semester registration.' };
+  }
+
+  const subjectMap = new Map(params.subjects.map((s) => [s.id, s]));
+  const seenIds = new Set<string>();
+  const courses: RegisteredCourseItem[] = [];
+  let totalCredits = 0;
+
+  for (const item of params.selectedCourses) {
+    if (!item.subjectId || seenIds.has(item.subjectId)) continue;
+    const sub = subjectMap.get(item.subjectId);
+    if (!sub) continue;
+    seenIds.add(item.subjectId);
+    const ch = Math.max(1, Math.min(6, Number(sub.lecturesPerWeek) || 3));
+    const tag: CourseRegistrationTag =
+      item.tag === 'Repeater' || item.tag === 'Improver' ? item.tag : 'Regular';
+    totalCredits += ch;
+    courses.push({
+      subjectId: sub.id,
+      code: sub.code,
+      name: sub.name,
+      creditHours: ch,
+      tag,
+      semester: sub.semester,
+    });
+  }
+
+  if (courses.length === 0) {
+    return { ok: false, error: 'No valid subjects found in your course selection.' };
+  }
+
+  if (totalCredits > maxCreditHours) {
+    return {
+      ok: false,
+      error: `Credit hour limit exceeded: selected ${totalCredits} CH (maximum allowed is ${maxCreditHours} CH).`,
+    };
+  }
+
+  return {
+    ok: true,
+    registration: {
+      studentId: params.studentId,
+      academicTerm: params.academicTerm || 'Fall 2026',
+      maxCreditHours,
+      totalCredits,
+      courses,
+      updatedAt: params.nowIso || new Date().toISOString(),
+    },
+  };
+}
+
+export function generateClashFreeExamDatesheetAndSeating(params: {
+  examType: 'Midterm' | 'Final' | 'Practical';
+  startDate: string;
+  departments: Department[];
+  subjects: Subject[];
+  rooms: Room[];
+  students: StudentAccount[];
+  actorName: string;
+  departmentId?: string;
+  nowIso?: string;
+}): {
+  exams: ExamNotification[];
+  seatingPlan: ExamSeatingEntry[];
+} {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const baseDate = new Date(`${params.startDate || '2026-11-16'}T09:00:00Z`);
+  const validDate = Number.isNaN(baseDate.getTime()) ? new Date('2026-11-16T09:00:00Z') : baseDate;
+
+  const examWindows = ['09:00 AM – 11:30 AM', '01:30 PM – 04:00 PM'];
+  const operationalHalls = params.rooms
+    .filter((r) => r.isOperational !== false && r.type === 'Lecture Hall')
+    .sort((a, b) => b.capacity - a.capacity);
+  const fallbackHalls =
+    operationalHalls.length > 0
+      ? operationalHalls
+      : params.rooms.filter((r) => r.isOperational !== false);
+
+  const scopedSubjects = params.subjects.filter((s) =>
+    params.departmentId && params.departmentId !== 'all' ? s.departmentId === params.departmentId : true
+  );
+
+  // Deduplicate by departmentId + semester + code (so Sec A and Sec B take same paper together)
+  const uniquePaperMap = new Map<string, Subject>();
+  for (const sub of scopedSubjects) {
+    const key = `${sub.departmentId}|${sub.semester}|${sub.code.toUpperCase()}`;
+    if (!uniquePaperMap.has(key)) uniquePaperMap.set(key, sub);
+  }
+  const uniquePapers = Array.from(uniquePaperMap.values()).sort(
+    (a, b) =>
+      a.departmentId.localeCompare(b.departmentId) ||
+      a.semester - b.semester ||
+      a.code.localeCompare(b.code)
+  );
+
+  const cohortSlotBusy = new Set<string>();
+  const hallSlotBusy = new Set<string>();
+  const exams: ExamNotification[] = [];
+  const seatingPlan: ExamSeatingEntry[] = [];
+
+  for (let pIdx = 0; pIdx < uniquePapers.length; pIdx++) {
+    const sub = uniquePapers[pIdx];
+    const cohortStudents = params.students
+      .filter(
+        (stu) =>
+          stu.departmentId === sub.departmentId &&
+          stu.semester === sub.semester &&
+          stu.feeStatus === 'Paid'
+      )
+      .sort((a, b) => a.rollNumber.localeCompare(b.rollNumber));
+
+    let assignedDateStr = '';
+    let assignedWindow = examWindows[0];
+    let assignedHall = fallbackHalls[0] || {
+      id: 'hall-main',
+      code: 'Exam Hall A',
+      name: 'Main Examination Hall',
+      capacity: 120,
+    };
+
+    // Find first clash-free (date, timeWindow, examHall) where cohort has no other paper and hall is free
+    let placed = false;
+    for (let dayOffset = 0; dayOffset < 35 && !placed; dayOffset++) {
+      const d = new Date(validDate.getTime() + dayOffset * 86400000);
+      const dayOfWeek = d.getUTCDay();
+      if (dayOfWeek === 0 || dayOfWeek === 6) continue; // skip weekends
+      const dateStr = d.toISOString().slice(0, 10);
+
+      for (const win of examWindows) {
+        const cohortKey = `${sub.departmentId}|${sub.semester}|${dateStr}|${win}`;
+        if (cohortSlotBusy.has(cohortKey)) continue;
+
+        const freeHall = fallbackHalls.find(
+          (h) => !hallSlotBusy.has(`${h.id}|${dateStr}|${win}`)
+        );
+        if (!freeHall && fallbackHalls.length > 0) continue;
+
+        assignedDateStr = dateStr;
+        assignedWindow = win;
+        if (freeHall) assignedHall = freeHall;
+        cohortSlotBusy.add(cohortKey);
+        hallSlotBusy.add(`${assignedHall.id}|${dateStr}|${win}`);
+        placed = true;
+        break;
+      }
+    }
+
+    if (!assignedDateStr) {
+      assignedDateStr = new Date(validDate.getTime() + pIdx * 86400000).toISOString().slice(0, 10);
+    }
+
+    const examId = `exm-auto-${Date.now()}-${pIdx}-${sub.code.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    exams.push({
+      id: examId,
+      title: `${params.examType} Examination — ${sub.code}`,
+      examType: params.examType,
+      departmentId: sub.departmentId,
+      semester: sub.semester,
+      subjectId: sub.id,
+      subjectCode: sub.code,
+      subjectName: sub.name,
+      examDate: assignedDateStr,
+      examTime: assignedWindow,
+      roomOrHall: assignedHall.code,
+      instructions: `Fee-cleared Paid students seated in ${assignedHall.code} (Seat #1–${Math.max(1, cohortStudents.length)}).`,
+      createdBy: params.actorName,
+      createdAt: nowIso,
+    });
+
+    // Build Roll-Number-wise Room Seating Plan strictly for Paid students
+    cohortStudents.forEach((stu, idx) => {
+      seatingPlan.push({
+        id: `seat-${examId}-${stu.id}`,
+        examId,
+        examDate: assignedDateStr,
+        examTime: assignedWindow,
+        subjectCode: sub.code,
+        subjectName: sub.name,
+        departmentId: sub.departmentId,
+        semester: sub.semester,
+        roomCode: assignedHall.code,
+        seatNumber: idx + 1,
+        studentId: stu.id,
+        rollNumber: stu.rollNumber,
+        studentName: stu.name,
+      });
+    });
+  }
+
+  return { exams, seatingPlan };
+}
+
 export function buildStudentPortalSnapshot(params: {
   student: StudentAccount;
   departments: Department[];
@@ -300,6 +928,11 @@ export function buildStudentPortalSnapshot(params: {
   notificationLogs: NotificationLogEntry[];
   notices: NoticeItem[];
   academicTerm?: string;
+  courseRegistrations?: StudentCourseRegistration[];
+  examSeatingPlan?: ExamSeatingEntry[];
+  mobileAlerts?: MobilePushAlert[];
+  semesterStartDate?: string;
+  semesterEndDate?: string;
 }): StudentPortalData {
   const { student } = params;
   const department = params.departments.find((d) => d.id === student.departmentId) || null;
@@ -329,11 +962,19 @@ export function buildStudentPortalSnapshot(params: {
     );
   };
 
+  const courseRegistration =
+    (params.courseRegistrations || []).find((r) => r.studentId === student.id) || null;
+  const registeredSubjectIds = new Set(
+    (courseRegistration?.courses || []).map((c) => c.subjectId)
+  );
+
   const classTimetable = params.timetable
-    .filter((e) => matchesCohort(e))
+    .filter((e) => matchesCohort(e) || registeredSubjectIds.has(e.subjectId))
     .sort((a, b) => a.slotIndex - b.slotIndex);
 
-  const classSubjects = params.subjects.filter((s) => matchesCohort(s));
+  const classSubjects = params.subjects.filter(
+    (s) => matchesCohort(s) || registeredSubjectIds.has(s.id)
+  );
   const teacherIds = new Set(classSubjects.map((s) => s.teacherId).filter(Boolean));
   const classTeachers = params.teachers.filter((t) => teacherIds.has(t.id));
 
@@ -410,12 +1051,22 @@ export function buildStudentPortalSnapshot(params: {
     )
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-  // STRICT BUSINESS RULE: Exam Notifications & Roll Number Slip ONLY visible when feeStatus === 'Paid'
+  // STRICT BUSINESS RULE: Exam Notifications, Seating Plan & Roll Number Slip ONLY visible when feeStatus === 'Paid'
   const isFeePaid = student.feeStatus === 'Paid';
   const eligibleExams = isFeePaid
     ? params.examNotifications
         .filter(
           (ex) => ex.departmentId === student.departmentId && ex.semester === student.semester
+        )
+        .sort((a, b) => a.examDate.localeCompare(b.examDate))
+    : [];
+
+  const examSeatingPlan = isFeePaid
+    ? (params.examSeatingPlan || [])
+        .filter(
+          (seat) =>
+            seat.studentId === student.id ||
+            seat.rollNumber.toLowerCase() === student.rollNumber.toLowerCase()
         )
         .sort((a, b) => a.examDate.localeCompare(b.examDate))
     : [];
@@ -441,7 +1092,33 @@ export function buildStudentPortalSnapshot(params: {
       if (n.departmentId && n.departmentId !== student.departmentId) return false;
       return true;
     })
-    .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)) || b.createdAt.localeCompare(a.createdAt));
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)) ||
+        b.createdAt.localeCompare(a.createdAt)
+    );
+
+  const visibleMobileAlerts = (params.mobileAlerts || [])
+    .filter((a) => {
+      if (a.targetRole === 'Teachers') return false;
+      if (a.departmentId && a.departmentId !== student.departmentId) return false;
+      if (a.semester && a.semester !== student.semester) return false;
+      if (a.section && a.section !== student.section) return false;
+      return true;
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const semesterPackage: SemesterPackageSummary = {
+    academicTerm: params.academicTerm || 'Fall 2026',
+    startDate: params.semesterStartDate || '2026-09-07',
+    endDate: params.semesterEndDate || '2027-01-15',
+    subjectsCount: classSubjects.length,
+    timetableSessions: classTimetable.length,
+    examCount: eligibleExams.length,
+    assignedRollNumber: student.rollNumber,
+    sectionName: `${academicClass?.name || `Sem ${student.semester}`} · Sec ${student.section}`,
+    shift: student.shift,
+  };
 
   return {
     student,
@@ -460,8 +1137,12 @@ export function buildStudentPortalSnapshot(params: {
     examAccessBlocked: !isFeePaid,
     examBlockReason: isFeePaid
       ? null
-      : `Fee Status is UNPAID (Challan ${student.challanNumber} · PKR ${student.feeAmount.toLocaleString()}). Exam notifications, date sheet, and roll number slip are restricted until your fee is marked Paid.`,
+      : `Fee Status is UNPAID (Challan ${student.challanNumber} · PKR ${student.feeAmount.toLocaleString()}). Exam notifications, date sheet, seating plan, and roll number slip are restricted until your fee is marked Paid.`,
     notices: visibleNotices,
+    courseRegistration,
+    examSeatingPlan,
+    mobileAlerts: visibleMobileAlerts,
+    semesterPackage,
   };
 }
 
@@ -472,6 +1153,7 @@ export function validateTimeBoundUniqueFeedback(params: {
   semester?: number | null;
   academicTerm?: string | null;
   studentIdentity: string;
+  allowedTeacherIds?: string[] | null;
   existingFeedback: Array<{
     teacherId: string;
     subjectId?: string | null;
@@ -505,6 +1187,18 @@ export function validateTimeBoundUniqueFeedback(params: {
       ok: false,
       status: 403,
       error: 'Teacher feedback submission window has expired.',
+    };
+  }
+
+  if (
+    Array.isArray(params.allowedTeacherIds) &&
+    params.allowedTeacherIds.length > 0 &&
+    !params.allowedTeacherIds.includes(params.teacherId)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Restricted: Students can only submit feedback for teachers assigned to their own class/registered courses.',
     };
   }
 

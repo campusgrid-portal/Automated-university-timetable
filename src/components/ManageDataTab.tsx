@@ -39,12 +39,14 @@ import {
 import type {
   AcademicClass,
   AppState,
+  Campus,
   ClassSection,
   DayOfWeek,
   Department,
   DepartmentAdminPermissions,
   Room,
   RoomType,
+  SaasPlanConfig,
   SectionStudent,
   ShiftConfig,
   ShiftType,
@@ -89,7 +91,20 @@ interface ManageDataTabProps {
     brandAccentColor?: string;
     academicTerm: string;
     semestersCount: number;
+    maxSectionCapacity?: number;
+    semesterStartDate?: string;
+    semesterEndDate?: string;
+    saasPlan?: SaasPlanConfig;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onSaveCampus?: (payload: {
+    id?: string;
+    code: string;
+    name: string;
+    city: string;
+    address?: string;
+    isActive?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteCampus?: (campusId: string) => Promise<{ ok: boolean; error?: string }>;
   onUpdateShiftSettings?: (
     config: Partial<ShiftConfig>,
     regenerate: boolean
@@ -283,8 +298,11 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   onOpenTeacherForm,
   onUpdateShiftSettings,
   onOpenImportDataset,
+  onSaveCampus,
+  onDeleteCampus,
 }) => {
   const { departments, semestersCount, teachers, subjects, rooms, timetable } = state;
+  const campuses = state.campuses ?? [];
   const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
   const classes = state.classes ?? [];
   const sections = state.sections ?? [];
@@ -435,9 +453,31 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [uLogoBusy, setULogoBusy] = useState(false);
   const [uTerm, setUTerm] = useState(state.academicTerm || 'Fall 2026');
   const [uSemesters, setUSemesters] = useState(state.semestersCount || 8);
+  const [uMaxCapacity, setUMaxCapacity] = useState(
+    state.maxSectionCapacity ?? state.shiftConfig?.maxSectionCapacity ?? 50
+  );
+  const [uSemStart, setUSemStart] = useState(state.semesterStartDate || '2026-09-07');
+  const [uSemEnd, setUSemEnd] = useState(state.semesterEndDate || '2027-01-15');
+  const [uSaasTier, setUSaasTier] = useState<'Starter' | 'Pro' | 'Enterprise'>(
+    state.saasPlan?.planTier || 'Pro'
+  );
+  const [uSaasStatus, setUSaasStatus] = useState<'Active' | 'Trial' | 'Suspended'>(
+    state.saasPlan?.status || 'Active'
+  );
   const [uSaving, setUSaving] = useState(false);
   const [uError, setUError] = useState<string | null>(null);
   const [settingsSavedBanner, setSettingsSavedBanner] = useState<string | null>(null);
+
+  // Multi-Campus Form modal state
+  const [campusModal, setCampusModal] = useState<{ open: boolean; editing?: Campus }>({
+    open: false,
+  });
+  const [camCode, setCamCode] = useState('');
+  const [camName, setCamName] = useState('');
+  const [camCity, setCamCity] = useState('');
+  const [camAddress, setCamAddress] = useState('');
+  const [camSaving, setCamSaving] = useState(false);
+  const [camError, setCamError] = useState<string | null>(null);
 
   // Shift & Lecture Duration Configurator modal state (default 50 min/lecture)
   const currentShiftCfg = state.shiftConfig || DEFAULT_SHIFT_CONFIG;
@@ -448,6 +488,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [sEveningEnd, setSEveningEnd] = useState(currentShiftCfg.eveningEnd);
   const [sLectureDur, setSLectureDur] = useState(currentShiftCfg.lectureDurationMinutes || 50);
   const [sBreakMin, setSBreakMin] = useState(currentShiftCfg.breakMinutes || 0);
+  const [sMaxCapacity, setSMaxCapacity] = useState(
+    currentShiftCfg.maxSectionCapacity ?? state.maxSectionCapacity ?? 50
+  );
   const [sRegenerateOnSave, setSRegenerateOnSave] = useState(true);
   const [sSavingShifts, setSSavingShifts] = useState(false);
   const [sShiftError, setSShiftError] = useState<string | null>(null);
@@ -542,6 +585,11 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       setUAccentColor(brand.accentColor);
       setUTerm(state.academicTerm || 'Fall 2026');
       setUSemesters(state.semestersCount || 8);
+      setUMaxCapacity(state.maxSectionCapacity ?? state.shiftConfig?.maxSectionCapacity ?? 50);
+      setUSemStart(state.semesterStartDate || '2026-09-07');
+      setUSemEnd(state.semesterEndDate || '2027-01-15');
+      setUSaasTier(state.saasPlan?.planTier || 'Pro');
+      setUSaasStatus(state.saasPlan?.status || 'Active');
       setUError(null);
       setSettingsModalOpen(true);
     }
@@ -1485,6 +1533,11 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setUAccentColor(brand.accentColor);
     setUTerm(state.academicTerm || 'Fall 2026');
     setUSemesters(state.semestersCount || 8);
+    setUMaxCapacity(state.maxSectionCapacity ?? state.shiftConfig?.maxSectionCapacity ?? 50);
+    setUSemStart(state.semesterStartDate || '2026-09-07');
+    setUSemEnd(state.semesterEndDate || '2027-01-15');
+    setUSaasTier(state.saasPlan?.planTier || 'Pro');
+    setUSaasStatus(state.saasPlan?.status || 'Active');
     setUError(null);
     setSettingsModalOpen(true);
   };
@@ -1511,6 +1564,23 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setUSaving(true);
     const cleanedName = uName.trim();
     const cleanedShort = (uShortName.trim() || deriveShortName(cleanedName)).slice(0, 8);
+    const tierLimits =
+      uSaasTier === 'Enterprise'
+        ? { maxCampuses: 25, maxDepartments: 60, maxStudents: 25000 }
+        : uSaasTier === 'Pro'
+        ? { maxCampuses: 6, maxDepartments: 20, maxStudents: 6000 }
+        : { maxCampuses: 2, maxDepartments: 6, maxStudents: 1500 };
+
+    const nextSaasPlan: SaasPlanConfig = {
+      planTier: uSaasTier,
+      status: uSaasStatus,
+      institutionCode: cleanedShort || 'CG',
+      maxCampuses: tierLimits.maxCampuses,
+      maxDepartments: tierLimits.maxDepartments,
+      maxStudents: tierLimits.maxStudents,
+      renewalDate: state.saasPlan?.renewalDate || '2027-06-30',
+    };
+
     const res = await onUpdateUniversitySettings({
       universityName: cleanedName,
       universityShortName: cleanedShort,
@@ -1520,6 +1590,10 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       brandAccentColor: uAccentColor,
       academicTerm: uTerm.trim(),
       semestersCount: Number(uSemesters) || 8,
+      maxSectionCapacity: Math.max(15, Math.min(150, Number(uMaxCapacity) || 50)),
+      semesterStartDate: uSemStart,
+      semesterEndDate: uSemEnd,
+      saasPlan: nextSaasPlan,
     });
     setUSaving(false);
     if (!res.ok) {
@@ -1527,10 +1601,51 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       return;
     }
     setSettingsSavedBanner(
-      `Updated white-label branding: ${cleanedName} (${cleanedShort} · ${uTerm.trim()})`
+      `Updated branding, semester window & SaaS ${uSaasTier} rules (${cleanedName} · Max ${uMaxCapacity}/section).`
     );
     setSettingsModalOpen(false);
     window.setTimeout(() => setSettingsSavedBanner(null), 5000);
+  };
+
+  const openAddCampus = () => {
+    setCamCode('');
+    setCamName('');
+    setCamCity('');
+    setCamAddress('');
+    setCamError(null);
+    setCampusModal({ open: true });
+  };
+
+  const openEditCampus = (cam: Campus) => {
+    setCamCode(cam.code);
+    setCamName(cam.name);
+    setCamCity(cam.city);
+    setCamAddress(cam.address || '');
+    setCamError(null);
+    setCampusModal({ open: true, editing: cam });
+  };
+
+  const handleSaveCampus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveCampus) return;
+    setCamError(null);
+    setCamSaving(true);
+    const res = await onSaveCampus({
+      id: campusModal.editing?.id,
+      code: camCode.trim().toUpperCase(),
+      name: camName.trim(),
+      city: camCity.trim() || 'Main City',
+      address: camAddress.trim() || undefined,
+      isActive: true,
+    });
+    setCamSaving(false);
+    if (!res.ok) {
+      setCamError(res.error || 'Could not save campus.');
+      return;
+    }
+    setCampusModal({ open: false });
+    setSettingsSavedBanner(`Campus "${camName.trim()}" (${camCode.trim().toUpperCase()}) saved.`);
+    window.setTimeout(() => setSettingsSavedBanner(null), 4000);
   };
 
   const openShiftModal = () => {
@@ -1541,6 +1656,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setSEveningEnd(cfg.eveningEnd);
     setSLectureDur(cfg.lectureDurationMinutes || 50);
     setSBreakMin(cfg.breakMinutes || 0);
+    setSMaxCapacity(cfg.maxSectionCapacity ?? state.maxSectionCapacity ?? 50);
     setSRegenerateOnSave(true);
     setSShiftError(null);
     setShiftModalOpen(true);
@@ -1576,6 +1692,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
         eveningEnd: sEveningEnd,
         lectureDurationMinutes: Math.max(20, Math.min(180, Number(sLectureDur) || 50)),
         breakMinutes: Math.max(0, Math.min(30, Number(sBreakMin) || 0)),
+        maxSectionCapacity: Math.max(15, Math.min(150, Number(sMaxCapacity) || 50)),
       },
       sRegenerateOnSave
     );
@@ -1585,7 +1702,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       return;
     }
     setSettingsSavedBanner(
-      `Shift timings updated (${sLectureDur} min/lecture · ${previewShiftSlots.length} daily slots)${
+      `Shift timings & section limit updated (${sLectureDur}m/lecture · ${sMaxCapacity} max/section · ${previewShiftSlots.length} daily slots)${
         sRegenerateOnSave ? ' and conflict-free timetable regenerated' : ''
       }.`
     );
@@ -3284,7 +3401,89 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
         )}
 
         {entityTab === 'departments' && (
-          <div className="overflow-x-auto">
+          <div className="space-y-4 p-4 sm:p-5">
+            {/* Multi-Campus Registry Bar */}
+            <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+                    Multi-Campus Network ({campuses.length} Active)
+                  </h3>
+                  <p className="text-[11px] font-medium text-slate-500">
+                    Manage multiple university campuses &amp; SaaS plan quotas ({state.saasPlan?.planTier || 'Pro'} Plan · Max {state.saasPlan?.maxCampuses ?? 6} campuses).
+                  </p>
+                </div>
+                {onSaveCampus && (
+                  <button
+                    type="button"
+                    onClick={openAddCampus}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0F294A] px-3 py-1.5 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Add Campus
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {(campuses.length > 0
+                  ? campuses
+                  : [
+                      {
+                        id: 'camp-main',
+                        code: 'MAIN',
+                        name: `${state.universityName || 'CampusGrid'} Main Campus`,
+                        city: 'Main City',
+                        isActive: true,
+                      },
+                    ]
+                ).map((cam) => (
+                  <div
+                    key={cam.id}
+                    className="flex items-start justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#1D4ED8]">
+                          {cam.code}
+                        </span>
+                        <span className="truncate text-xs font-extrabold text-[#0F294A]">
+                          {cam.name}
+                        </span>
+                      </div>
+                      <p className="mt-1 truncate text-[11px] text-slate-500">
+                        {cam.city}
+                        {cam.address ? ` · ${cam.address}` : ''}
+                      </p>
+                    </div>
+                    {onSaveCampus && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditCampus(cam)}
+                          className="rounded p-1 text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+                          aria-label={`Edit ${cam.name}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        {onDeleteCampus && campuses.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteCampus(cam.id)}
+                            className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            aria-label={`Delete ${cam.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-[#1E3F72] bg-[#0F294A] text-xs font-extrabold text-white">
@@ -3377,6 +3576,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 )}
               </tbody>
             </table>
+          </div>
           </div>
         )}
       </div>
@@ -4961,7 +5161,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Academic Term
@@ -4995,6 +5195,94 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-[#0F172A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
                   />
                 </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Max Students / Section
+                  </label>
+                  <input
+                    type="number"
+                    min={15}
+                    max={150}
+                    required
+                    value={uMaxCapacity}
+                    onChange={(e) => setUMaxCapacity(Number(e.target.value))}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-[#0F294A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Semester Start Date
+                  </label>
+                  <input
+                    type="date"
+                    value={uSemStart}
+                    onChange={(e) => setUSemStart(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0F172A] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Semester End Date
+                  </label>
+                  <input
+                    type="date"
+                    value={uSemEnd}
+                    onChange={(e) => setUSemEnd(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0F172A] tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {/* SaaS Subscription Plan & Multi-Campus Quotas */}
+              <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[#0F294A]">
+                    SaaS Institutional Subscription &amp; Plan Limits
+                  </span>
+                  <select
+                    value={uSaasStatus}
+                    onChange={(e) =>
+                      setUSaasStatus(e.target.value as 'Active' | 'Trial' | 'Suspended')
+                    }
+                    className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-[11px] font-bold text-[#0F294A]"
+                  >
+                    <option value="Active">Status: Active</option>
+                    <option value="Trial">Status: Trial</option>
+                    <option value="Suspended">Status: Suspended</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['Starter', 'Pro', 'Enterprise'] as const).map((tier) => {
+                    const active = uSaasTier === tier;
+                    const desc =
+                      tier === 'Enterprise'
+                        ? '25 Campuses · 60 Depts'
+                        : tier === 'Pro'
+                        ? '6 Campuses · 20 Depts'
+                        : '2 Campuses · 6 Depts';
+                    return (
+                      <button
+                        key={tier}
+                        type="button"
+                        onClick={() => setUSaasTier(tier)}
+                        className={`rounded-xl border p-2 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#0F294A] bg-[#0F294A] text-white'
+                            : 'border-slate-200 bg-white text-[#0F294A] hover:border-[#1D4ED8]'
+                        }`}
+                      >
+                        <p className="text-xs font-extrabold">{tier}</p>
+                        <p className={`text-[10px] ${active ? 'text-amber-200' : 'text-slate-500'}`}>
+                          {desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {uError && (
@@ -5017,7 +5305,100 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                   disabled={uSaving || uLogoBusy}
                   className="rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-extrabold text-white shadow-xs transition-colors hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
                 >
-                  {uSaving ? 'Saving...' : 'Save University Branding'}
+                  {uSaving ? 'Saving...' : 'Save Settings & SaaS Rules'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Campus Add/Edit Modal */}
+      {campusModal.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="font-display text-lg font-extrabold text-[#0F294A]">
+                {campusModal.editing ? 'Edit Campus' : 'Add New Campus'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCampusModal({ open: false })}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCampus} className="space-y-3.5">
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Code</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={10}
+                    value={camCode}
+                    onChange={(e) => setCamCode(e.target.value.toUpperCase())}
+                    placeholder="LHR-02"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 font-mono text-xs font-bold uppercase"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Campus Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={camName}
+                    onChange={(e) => setCamName(e.target.value)}
+                    placeholder="e.g. City Engineering Campus"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-xs font-semibold"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">City / Region</label>
+                <input
+                  type="text"
+                  required
+                  value={camCity}
+                  onChange={(e) => setCamCity(e.target.value)}
+                  placeholder="e.g. Lahore"
+                  className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-xs font-medium"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Address (Optional)</label>
+                <input
+                  type="text"
+                  value={camAddress}
+                  onChange={(e) => setCamAddress(e.target.value)}
+                  placeholder="Sector / Avenue"
+                  className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-xs font-medium"
+                />
+              </div>
+              {camError && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                  {camError}
+                </p>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCampusModal({ open: false })}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={camSaving}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer"
+                >
+                  {camSaving ? 'Saving...' : 'Save Campus'}
                 </button>
               </div>
             </form>
@@ -5107,10 +5488,10 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Lecture Duration (Minutes · Default 50)
+                    Lecture Duration (Min · Default 50)
                   </label>
                   <input
                     type="number"
@@ -5121,10 +5502,30 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     onChange={(e) => setSLectureDur(Number(e.target.value))}
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-extrabold text-[#0F294A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
                   />
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {[
+                      { label: '45m', val: 45 },
+                      { label: '50m', val: 50 },
+                      { label: '1.5h (90m)', val: 90 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.val}
+                        type="button"
+                        onClick={() => setSLectureDur(preset.val)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-bold cursor-pointer ${
+                          sLectureDur === preset.val
+                            ? 'bg-[#0F294A] text-white'
+                            : 'border border-slate-300 bg-white text-slate-600 hover:border-[#1D4ED8]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Break Between Lectures (Minutes)
+                    Break Between Lectures (Min)
                   </label>
                   <input
                     type="number"
@@ -5134,6 +5535,23 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     onChange={(e) => setSBreakMin(Number(e.target.value))}
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-[#0F172A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Max Class Capacity / Section
+                  </label>
+                  <input
+                    type="number"
+                    min={15}
+                    max={150}
+                    required
+                    value={sMaxCapacity}
+                    onChange={(e) => setSMaxCapacity(Number(e.target.value))}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-extrabold text-[#1D4ED8] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                  <p className="mt-1 text-[10px] font-medium text-slate-500">
+                    Auto-splits Section B/C on paid admissions
+                  </p>
                 </div>
               </div>
 

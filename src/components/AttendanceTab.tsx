@@ -1,11 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarCheck, CheckCircle2, Users } from 'lucide-react';
-import { getEffectiveTimeSlots } from '../types/timetable';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { CalendarCheck, CheckCircle2, Lock, QrCode, RefreshCw, ShieldCheck, Users } from 'lucide-react';
+import QRCode from 'qrcode';
+import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
 import type {
   AppState,
   AttendanceEntryItem,
   AttendanceStatus,
   AuthSession,
+  DayOfWeek,
+  QrAttendanceSession,
 } from '../types/timetable';
 
 interface AttendanceTabProps {
@@ -23,12 +26,33 @@ interface AttendanceTabProps {
     slotIndex: number;
     entries: AttendanceEntryItem[];
   }) => Promise<{ ok: boolean; error?: string }>;
+  onCreateQrSession?: (payload: {
+    teacherId: string;
+    subjectId: string;
+    departmentId: string;
+    classId: string;
+    sectionId: string;
+    semester: number;
+    section: string;
+    slotIndex: number;
+    day: DayOfWeek;
+    date?: string;
+    roomId?: string;
+    rotationSeconds?: number;
+  }) => Promise<{ ok: boolean; qrSession?: QrAttendanceSession; error?: string }>;
+  onScanQrToken?: (payload: {
+    token: string;
+    studentId?: string;
+    rollNumber?: string;
+  }) => Promise<{ ok: boolean; qrSession?: QrAttendanceSession; error?: string }>;
 }
 
 export const AttendanceTab: React.FC<AttendanceTabProps> = ({
   state,
   session,
   onSaveAttendance,
+  onCreateQrSession,
+  onScanQrToken,
 }) => {
   const { departments, teachers, subjects } = state;
   const classes = state.classes ?? [];
@@ -150,6 +174,142 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
   const [saving, setSaving] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
 
+  // Anti-Proxy Rotating QR State
+  const [qrRotationSeconds, setQrRotationSeconds] = useState<number>(25);
+  const [qrAutoRotate, setQrAutoRotate] = useState<boolean>(false);
+  const [qrBusy, setQrBusy] = useState<boolean>(false);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const [activeQrSession, setActiveQrSession] = useState<QrAttendanceSession | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [qrNowMs, setQrNowMs] = useState<number>(() => Date.now());
+
+  // Student QR Token Input State
+  const [studentQrToken, setStudentQrToken] = useState<string>('');
+  const [studentRollInput, setStudentRollInput] = useState<string>(session.rollNumber || '');
+  const [qrScanBusy, setQrScanBusy] = useState<boolean>(false);
+  const [qrScanFeedback, setQrScanFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  const syncedQrSession = useMemo(() => {
+    if (activeQrSession) {
+      const fresh = (state.qrSessions ?? []).find((q) => q.id === activeQrSession.id);
+      if (fresh) return fresh;
+      return activeQrSession;
+    }
+    if (!activeSubject) return null;
+    return (
+      (state.qrSessions ?? []).find(
+        (q) =>
+          q.subjectId === activeSubject.id &&
+          q.section === (activeSubject.section || 'A') &&
+          Date.parse(q.expiresAt) > Date.now()
+      ) || null
+    );
+  }, [activeQrSession, state.qrSessions, activeSubject]);
+
+  const qrRemainingSeconds = useMemo(() => {
+    if (!syncedQrSession) return 0;
+    return Math.max(0, Math.ceil((Date.parse(syncedQrSession.expiresAt) - qrNowMs) / 1000));
+  }, [syncedQrSession, qrNowMs]);
+
+  useEffect(() => {
+    if (!syncedQrSession) {
+      setQrDataUrl('');
+      return;
+    }
+    let active = true;
+    QRCode.toDataURL(syncedQrSession.token, { width: 220, margin: 1 })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [syncedQrSession]);
+
+  const handleGenerateQr = useCallback(async () => {
+    if (!onCreateQrSession || !activeSubject || qrBusy) return;
+    setQrBusy(true);
+    setQrError(null);
+    const dayIdx = new Date(selectedDate).getDay();
+    const dayName: DayOfWeek = dayIdx >= 1 && dayIdx <= 5 ? DAYS[dayIdx - 1] : 'Monday';
+    const res = await onCreateQrSession({
+      teacherId: activeSubject.teacherId || session.teacherId || teachers[0]?.id || '',
+      subjectId: activeSubject.id,
+      departmentId: activeSubject.departmentId,
+      classId: activeSubject.classId || matchingSection?.classId || '',
+      sectionId: activeSubject.sectionId || matchingSection?.id || '',
+      semester: activeSubject.semester,
+      section: activeSubject.section || 'A',
+      slotIndex: selectedSlotIdx,
+      day: dayName,
+      date: selectedDate,
+      rotationSeconds: qrRotationSeconds,
+    });
+    setQrBusy(false);
+    if (!res.ok || !res.qrSession) {
+      setQrError(res.error || 'Could not start QR attendance session.');
+      setQrAutoRotate(false);
+      return;
+    }
+    setActiveQrSession(res.qrSession);
+    setQrNowMs(Date.now());
+  }, [
+    onCreateQrSession,
+    activeSubject,
+    qrBusy,
+    selectedDate,
+    session.teacherId,
+    teachers,
+    matchingSection,
+    selectedSlotIdx,
+    qrRotationSeconds,
+  ]);
+
+  useEffect(() => {
+    if (!syncedQrSession && !qrAutoRotate) return;
+    const id = window.setInterval(() => {
+      setQrNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [syncedQrSession, qrAutoRotate]);
+
+  useEffect(() => {
+    if (!qrAutoRotate || qrBusy || !onCreateQrSession || !activeSubject) return;
+    if (!syncedQrSession || qrRemainingSeconds <= 0) {
+      void handleGenerateQr();
+    }
+  }, [qrAutoRotate, qrBusy, onCreateQrSession, activeSubject, syncedQrSession, qrRemainingSeconds, handleGenerateQr]);
+
+  const handleStudentQrScan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onScanQrToken || !studentQrToken.trim()) return;
+    setQrScanBusy(true);
+    setQrScanFeedback(null);
+    const res = await onScanQrToken({
+      token: studentQrToken.trim(),
+      studentId: session.studentId,
+      rollNumber: session.rollNumber || studentRollInput.trim() || undefined,
+    });
+    setQrScanBusy(false);
+    if (!res.ok) {
+      setQrScanFeedback({
+        type: 'err',
+        text: res.error || 'QR verification failed.',
+      });
+      return;
+    }
+    setStudentQrToken('');
+    setQrScanFeedback({
+      type: 'ok',
+      text: `Verified Present via live QR for ${res.qrSession?.subjectCode || 'class'} (${res.qrSession?.date || 'today'}).`,
+    });
+  };
+
   useEffect(() => {
     const existing = attendanceRecords.find(
       (r) =>
@@ -231,6 +391,66 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
               </p>
             </div>
           </div>
+
+          {onScanQrToken && (
+            <form
+              onSubmit={handleStudentQrScan}
+              className="mt-5 rounded-2xl border border-blue-200 bg-[#EFF6FF]/60 p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[#0F294A]">
+                  <QrCode className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+                  <span>Anti-Proxy Live QR Code Check-In</span>
+                </div>
+                <span className="text-[11px] font-bold text-[#1D4ED8]">
+                  Expires every 15–60s
+                </span>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                {!session.rollNumber && (
+                  <input
+                    type="text"
+                    required
+                    value={studentRollInput}
+                    onChange={(e) => setStudentRollInput(e.target.value.toUpperCase())}
+                    placeholder="Roll Number (e.g. BSCS-F26-001)"
+                    className="sm:w-52 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs font-bold text-[#0F172A]"
+                  />
+                )}
+                <input
+                  type="text"
+                  required
+                  value={studentQrToken}
+                  onChange={(e) => setStudentQrToken(e.target.value.toUpperCase())}
+                  placeholder="Enter / Scan Live Classroom QR Token (e.g. CG-CS101-A1B2C3)"
+                  className="flex-1 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs font-bold text-[#0F172A]"
+                />
+                <button
+                  type="submit"
+                  disabled={qrScanBusy || !studentQrToken.trim()}
+                  className="min-h-[40px] rounded-xl bg-[#0F294A] px-4 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {qrScanBusy ? 'Verifying...' : 'Verify Attendance'}
+                </button>
+              </div>
+              {qrScanFeedback && (
+                <div
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold ${
+                    qrScanFeedback.type === 'ok'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-rose-200 bg-rose-50 text-rose-800'
+                  }`}
+                >
+                  {qrScanFeedback.type === 'ok' ? (
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <Lock className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                  )}
+                  <span>{qrScanFeedback.text}</span>
+                </div>
+              )}
+            </form>
+          )}
         </section>
 
         <section className="rounded-2xl border border-[#CBD5E1] bg-white shadow-sm overflow-hidden">
@@ -363,6 +583,102 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
           </div>
         )}
       </section>
+
+      {onCreateQrSession && activeSubject && (
+        <section className="rounded-2xl border border-[#CBD5E1] bg-white p-5 sm:p-6 shadow-sm">
+          <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+            <div className="space-y-2.5 max-w-xl">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#1D4ED8]">
+                <QrCode className="h-4 w-4" aria-hidden="true" />
+                <span>Anti-Proxy Dynamic QR Attendance</span>
+              </div>
+              <h3 className="font-display text-lg font-extrabold text-[#0F294A]">
+                Live Rotating Classroom QR Code ({activeSubject.code})
+              </h3>
+              <p className="text-xs leading-relaxed text-slate-600">
+                Generate a short-lived classroom QR code. Whenever a new token rotates, previous QR codes immediately expire to block screenshot sharing and proxy check-ins.
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <label className="flex items-center gap-1.5 text-xs font-bold text-[#0F294A]">
+                  <span>Rotate every:</span>
+                  <select
+                    value={qrRotationSeconds}
+                    onChange={(e) => setQrRotationSeconds(Number(e.target.value))}
+                    className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold tabular-nums"
+                  >
+                    <option value={15}>15 sec</option>
+                    <option value={25}>25 sec</option>
+                    <option value={45}>45 sec</option>
+                  </select>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateQr()}
+                  disabled={qrBusy}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F294A] px-3.5 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${qrBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  {syncedQrSession ? 'Rotate New QR' : 'Generate Live QR'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setQrAutoRotate((v) => !v)}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-extrabold cursor-pointer ${
+                    qrAutoRotate
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-300 bg-white text-[#0F294A] hover:bg-slate-50'
+                  }`}
+                >
+                  {qrAutoRotate ? 'Auto-Rotate Active' : 'Start Auto-Rotate'}
+                </button>
+              </div>
+
+              {qrError && (
+                <p className="text-xs font-bold text-rose-700">{qrError}</p>
+              )}
+            </div>
+
+            {syncedQrSession && (
+              <div className="flex items-center gap-4 rounded-2xl border border-slate-200 bg-[#F8FAFC] p-4 shrink-0">
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt={`QR code for ${syncedQrSession.subjectCode}`}
+                    className="h-32 w-32 rounded-xl border border-slate-200 bg-white p-1.5"
+                  />
+                ) : (
+                  <div className="flex h-32 w-32 items-center justify-center rounded-xl border border-slate-200 bg-white text-xs text-slate-400">
+                    Rendering...
+                  </div>
+                )}
+                <div className="space-y-1.5 text-xs">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Live Token
+                  </p>
+                  <p className="font-mono text-sm font-extrabold text-[#0F294A] select-all">
+                    {syncedQrSession.token}
+                  </p>
+                  <p
+                    className={`font-mono text-xs font-extrabold tabular-nums ${
+                      qrRemainingSeconds > 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {qrRemainingSeconds > 0
+                      ? `Expires in ${qrRemainingSeconds}s`
+                      : 'Expired — Rotate QR'}
+                  </p>
+                  <p className="text-[11px] font-bold text-[#1D4ED8] tabular-nums">
+                    {syncedQrSession.verifiedStudentIds.length} student(s) verified
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       <section className="rounded-2xl border border-[#CBD5E1] bg-white shadow-sm overflow-hidden">
         <div className="border-b border-slate-200 bg-[#F8FAFC] px-5 py-3 flex items-center justify-between">

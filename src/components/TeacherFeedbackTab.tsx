@@ -184,15 +184,62 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
   const [reassignError, setReassignError] = useState<string | null>(null);
   const [reassignBanner, setReassignBanner] = useState<string | null>(null);
 
-  const activeFormTeacherId = useMemo(() => {
-    if (teachers.some((t) => t.id === formTeacherId)) return formTeacherId;
-    return teachers[0]?.id || '';
-  }, [teachers, formTeacherId]);
+  const studentAccount = useMemo(() => {
+    if (!isStudent) return undefined;
+    const roll = (session.rollNumber || studentRollNumber || '').trim().toLowerCase();
+    return (state.students ?? []).find(
+      (s) =>
+        (session.studentId && s.id === session.studentId) ||
+        (roll && s.rollNumber.toLowerCase() === roll)
+    );
+  }, [isStudent, state.students, session.studentId, session.rollNumber, studentRollNumber]);
 
-  const subjectsForFormTeacher = useMemo(
-    () => subjects.filter((s) => s.teacherId === activeFormTeacherId),
-    [subjects, activeFormTeacherId]
-  );
+  const studentCourseReg = useMemo(() => {
+    if (!studentAccount) return undefined;
+    return (state.courseRegistrations ?? []).find((r) => r.studentId === studentAccount.id);
+  }, [state.courseRegistrations, studentAccount]);
+
+  const enrolledClassSubjects = useMemo(() => {
+    if (!isStudent) return subjects;
+    const registeredIds = new Set((studentCourseReg?.courses ?? []).map((c) => c.subjectId));
+    const targetDeptId = studentAccount?.departmentId || session.departmentId;
+    const targetSem = studentAccount?.semester ?? session.semester;
+    const targetSec = (studentAccount?.section || session.section || '').trim();
+    const targetSectionId = studentAccount?.sectionId;
+    const targetClassId = studentAccount?.classId || session.classId;
+
+    return subjects.filter((s) => {
+      if (registeredIds.has(s.id)) return true;
+      if (targetSectionId && s.sectionId === targetSectionId) return true;
+      if (targetClassId && s.classId === targetClassId && (!targetSec || (s.section || 'A') === targetSec)) {
+        return true;
+      }
+      if (targetDeptId && targetSem && s.departmentId === targetDeptId && s.semester === targetSem) {
+        return !targetSec || (s.section || 'A') === targetSec;
+      }
+      return false;
+    });
+  }, [isStudent, subjects, studentCourseReg, studentAccount, session.departmentId, session.semester, session.section, session.classId]);
+
+  const formEligibleTeachers = useMemo(() => {
+    if (!isStudent) return teachers;
+    const ids = new Set(enrolledClassSubjects.map((s) => s.teacherId).filter(Boolean));
+    if (ids.size > 0) {
+      return teachers.filter((t) => ids.has(t.id));
+    }
+    if (studentAccount) return [];
+    return teachers;
+  }, [isStudent, teachers, enrolledClassSubjects, studentAccount]);
+
+  const activeFormTeacherId = useMemo(() => {
+    if (formEligibleTeachers.some((t) => t.id === formTeacherId)) return formTeacherId;
+    return formEligibleTeachers[0]?.id || '';
+  }, [formEligibleTeachers, formTeacherId]);
+
+  const subjectsForFormTeacher = useMemo(() => {
+    const base = isStudent && enrolledClassSubjects.length > 0 ? enrolledClassSubjects : subjects;
+    return base.filter((s) => s.teacherId === activeFormTeacherId);
+  }, [isStudent, enrolledClassSubjects, subjects, activeFormTeacherId]);
 
   const scopedSummaries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -755,7 +802,7 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
                   htmlFor="fb-teacher"
                   className="block text-xs font-bold text-[#0F294A] mb-1"
                 >
-                  Faculty Member
+                  Faculty Member (Your Class / Courses Only)
                 </label>
                 <select
                   id="fb-teacher"
@@ -766,12 +813,19 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
                   }}
                   className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                 >
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({deptMap.get(t.departmentId)?.code})
-                    </option>
-                  ))}
+                  {formEligibleTeachers.length === 0 ? (
+                    <option value="">No assigned class teachers found yet</option>
+                  ) : (
+                    formEligibleTeachers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({deptMap.get(t.departmentId)?.code})
+                      </option>
+                    ))
+                  )}
                 </select>
+                <p className="mt-1 text-[11px] font-medium text-slate-500">
+                  Restricted strictly to teachers assigned to your enrolled class &amp; registered subjects.
+                </p>
               </div>
 
               <div>

@@ -59,6 +59,21 @@ export async function resolveAdminContext(req: Request): Promise<AdminContext | 
   }
 }
 
+export async function resolveAdminContextAllowMobile(req: Request): Promise<AdminContext | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  try {
+    return await findAdminSessionInDb(token);
+  } catch (err) {
+    console.error('Mobile emergency session lookup failed:', err);
+    return null;
+  }
+}
+
 export function canAccessDepartment(ctx: AdminContext, departmentId?: string | null): boolean {
   if (!departmentId) return false;
   if (ctx.rbacRole === 'SUPER_ADMIN' || ctx.isRegistrar || ctx.allowedDepartmentIds.includes('*')) {

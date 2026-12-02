@@ -3,15 +3,24 @@ import {
   Award,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   FileCheck2,
+  FileText,
+  Globe,
+  Link2,
   Plus,
+  Printer,
   Search,
+  Send,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
 import type {
   AdmissionApplication,
   AppState,
+  MobilePushAlert,
+  SemesterPackageSummary,
   ShiftType,
   StudentAccount,
 } from '../types/timetable';
@@ -333,6 +342,22 @@ interface AdmissionsPortalTabProps {
     createdStudents?: StudentAccount[];
     error?: string;
   }>;
+  onToggleAdmissionsPortal?: (payload: {
+    admissionsOpen?: boolean;
+    admissionPortalUrl?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onImportAdmissionsUrl?: (payload: {
+    url?: string;
+    rawPayload?: string;
+    defaultDepartmentId?: string;
+  }) => Promise<{ ok: boolean; importedCount?: number; error?: string }>;
+  onMarkAdmissionPaidOnboard?: (applicationId: string) => Promise<{
+    ok: boolean;
+    student?: StudentAccount;
+    semesterPackage?: SemesterPackageSummary;
+    mobileAlert?: MobilePushAlert;
+    error?: string;
+  }>;
 }
 
 export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
@@ -341,6 +366,9 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
   isSuperAdmin = false,
   onSubmitApplication,
   onRunMeritSelection,
+  onToggleAdmissionsPortal,
+  onImportAdmissionsUrl,
+  onMarkAdmissionPaidOnboard,
 }) => {
   const { departments } = state;
   const classes = state.classes ?? [];
@@ -348,6 +376,23 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
   const admissions = state.admissions ?? [];
 
   const [showApplyModal, setShowApplyModal] = useState(false);
+  const [showPortalImportModal, setShowPortalImportModal] = useState(false);
+  const [portalUrlInput, setPortalUrlInput] = useState(state.admissionPortalUrl || '');
+  const [portalRawPayload, setPortalRawPayload] = useState('');
+  const [portalDefaultDept, setPortalDefaultDept] = useState(departments[0]?.id || 'dept-cs');
+  const [togglingPortal, setTogglingPortal] = useState(false);
+  const [importingPortal, setImportingPortal] = useState(false);
+  const [portalImportError, setPortalImportError] = useState<string | null>(null);
+
+  const [onboardingId, setOnboardingId] = useState<string | null>(null);
+  const [voucherApp, setVoucherApp] = useState<AdmissionApplication | null>(null);
+  const [onboardReceipt, setOnboardReceipt] = useState<{
+    student: StudentAccount;
+    semesterPackage?: SemesterPackageSummary;
+    mobileAlert?: MobilePushAlert;
+  } | null>(null);
+  const [copiedWa, setCopiedWa] = useState(false);
+
   const [minCutoff, setMinCutoff] = useState<number>(60);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [deptFilter, setDeptFilter] = useState<string>('all');
@@ -420,7 +465,81 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
     }
     if (res.summary) {
       setMeritBanner(
-        `Automated Merit Verification Complete: ${res.summary.selectedCount} Selected & Assigned Roll Numbers · ${res.summary.waitlistedCount} Waitlisted · ${res.summary.rejectedCount} Rejected.`
+        `Automated Merit Verification Complete: ${res.summary.selectedCount} Selected with Fee Vouchers · ${res.summary.waitlistedCount} Waitlisted · ${res.summary.rejectedCount} Rejected.`
+      );
+    }
+  };
+
+  const admissionsOpen = state.admissionsOpen !== false;
+
+  const handleToggleOpen = async () => {
+    if (!onToggleAdmissionsPortal) return;
+    setTogglingPortal(true);
+    const res = await onToggleAdmissionsPortal({
+      admissionsOpen: !admissionsOpen,
+      admissionPortalUrl: portalUrlInput,
+    });
+    setTogglingPortal(false);
+    if (!res.ok) {
+      setMeritBanner(res.error || 'Could not toggle admission portal status.');
+      return;
+    }
+    setMeritBanner(
+      !admissionsOpen
+        ? 'University Admissions are now OPEN and synced across Web & Mobile portals.'
+        : 'University Admissions are now CLOSED.'
+    );
+  };
+
+  const handleSavePortalUrl = async () => {
+    if (!onToggleAdmissionsPortal) return;
+    setTogglingPortal(true);
+    const res = await onToggleAdmissionsPortal({ admissionPortalUrl: portalUrlInput });
+    setTogglingPortal(false);
+    if (!res.ok) {
+      setMeritBanner(res.error || 'Could not save admission portal URL.');
+      return;
+    }
+    setMeritBanner('Admission Portal / Merit List URL saved.');
+  };
+
+  const handleImportFromPortal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onImportAdmissionsUrl) return;
+    setPortalImportError(null);
+    setImportingPortal(true);
+    const res = await onImportAdmissionsUrl({
+      url: portalUrlInput.trim() || undefined,
+      rawPayload: portalRawPayload.trim() || undefined,
+      defaultDepartmentId: portalDefaultDept,
+    });
+    setImportingPortal(false);
+    if (!res.ok) {
+      setPortalImportError(res.error || 'Import failed.');
+      return;
+    }
+    setShowPortalImportModal(false);
+    setPortalRawPayload('');
+    setMeritBanner(`Imported ${res.importedCount ?? 0} applicant(s) from Admission Portal / Merit List.`);
+  };
+
+  const handleMarkPaidAndOnboard = async (appId: string) => {
+    if (!onMarkAdmissionPaidOnboard) return;
+    setOnboardingId(appId);
+    const res = await onMarkAdmissionPaidOnboard(appId);
+    setOnboardingId(null);
+    if (!res.ok) {
+      setMeritBanner(res.error || 'Could not confirm payment and onboard student.');
+      return;
+    }
+    if (res.student) {
+      setOnboardReceipt({
+        student: res.student,
+        semesterPackage: res.semesterPackage,
+        mobileAlert: res.mobileAlert,
+      });
+      setMeritBanner(
+        `Fee Paid Verified & Onboarded: ${res.student.name} -> Roll No ${res.student.rollNumber} (Sec ${res.student.section}). Semester Package & Mobile Alert dispatched.`
       );
     }
   };
@@ -532,6 +651,79 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
         </div>
       )}
 
+      {/* Admissions Open/Closed Switch & Official Admission Portal URL Linker */}
+      {(onToggleAdmissionsPortal || onImportAdmissionsUrl) && (
+        <section className="rounded-2xl border border-[#CBD5E1] bg-white p-4 sm:p-5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0F294A] text-white">
+                <Globe className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div>
+                <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+                  Admissions Window &amp; Merit Portal Link
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Max section size: <strong>{state.maxSectionCapacity ?? 50} students/section</strong> (Paid admissions auto-split Section B/C when full).
+                </p>
+              </div>
+            </div>
+
+            {onToggleAdmissionsPortal && (
+              <button
+                type="button"
+                disabled={togglingPortal}
+                onClick={handleToggleOpen}
+                className={`inline-flex min-h-[38px] items-center gap-2 rounded-xl px-4 py-1.5 text-xs font-extrabold cursor-pointer whitespace-nowrap ${
+                  admissionsOpen
+                    ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                    : 'border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                }`}
+              >
+                <span className={`h-2 w-2 rounded-full ${admissionsOpen ? 'bg-white' : 'bg-rose-600'}`} />
+                {admissionsOpen ? 'Admissions Open (Active)' : 'Admissions Closed'}
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <Link2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+              <input
+                type="url"
+                value={portalUrlInput}
+                onChange={(e) => setPortalUrlInput(e.target.value)}
+                placeholder="Paste Admission Portal / External Merit List URL (JSON or CSV)..."
+                className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-[#F8FAFC] pl-8 pr-3 text-xs font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+              />
+            </div>
+            {onToggleAdmissionsPortal && (
+              <button
+                type="button"
+                disabled={togglingPortal}
+                onClick={handleSavePortalUrl}
+                className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-extrabold text-[#0F294A] hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                Save Link
+              </button>
+            )}
+            {onImportAdmissionsUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPortalImportError(null);
+                  setShowPortalImportModal(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#1D4ED8] px-4 text-xs font-extrabold text-white hover:bg-[#0F294A] cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                Fetch / Import Merit List
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Department Seat Capacity Strip */}
       <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {seatOverview.map((row) => (
@@ -607,13 +799,15 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
                 <th className="px-4 py-3 text-right">Aggregate %</th>
                 <th className="px-4 py-3">Documents</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Assigned Roll # / Remarks</th>
+                <th className="px-4 py-3">Status · Voucher</th>
+                <th className="px-4 py-3">Roll # / Section</th>
+                <th className="px-4 py-3 text-right">Onboarding Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {visibleAdmissions.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-500 font-medium">
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500 font-medium">
                     No admission applications match your filters.
                   </td>
                 </tr>
@@ -624,6 +818,7 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
                     app.documentsSubmitted.transcript &&
                     app.documentsSubmitted.idCard &&
                     app.documentsSubmitted.photo;
+                  const isPaidOnboarded = Boolean(app.onboardedAt || app.feeVoucher?.status === 'Paid');
                   return (
                     <tr key={app.id} className="hover:bg-[#F8FAFC]">
                       <td className="px-4 py-3">
@@ -665,6 +860,11 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
                           {app.status}
                           {app.meritRank ? ` (#${app.meritRank})` : ''}
                         </span>
+                        {app.feeVoucher && (
+                          <p className="font-mono text-[10px] text-slate-500">
+                            {app.feeVoucher.challanNumber} · {app.feeVoucher.status}
+                          </p>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-slate-600">
                         {app.assignedRollNumber ? (
@@ -673,8 +873,39 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
                             {(app.assignedSectionId && sectionMap.get(app.assignedSectionId)?.name) || 'A'}
                           </span>
                         ) : (
-                          <span>{app.rejectionReason || 'Awaiting merit batch run'}</span>
+                          <span>{app.rejectionReason || 'Issued upon Fee Paid'}</span>
                         )}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {app.feeVoucher && (
+                            <button
+                              type="button"
+                              onClick={() => setVoucherApp(app)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0F294A] hover:border-[#1D4ED8] cursor-pointer"
+                            >
+                              <FileText className="h-3 w-3 text-[#1D4ED8]" aria-hidden="true" />
+                              Voucher
+                            </button>
+                          )}
+                          {onMarkAdmissionPaidOnboard &&
+                            (app.status === 'Selected' || app.status === 'Waitlisted') &&
+                            !isPaidOnboarded && (
+                              <button
+                                type="button"
+                                disabled={onboardingId === app.id}
+                                onClick={() => handleMarkPaidAndOnboard(app.id)}
+                                className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                              >
+                                {onboardingId === app.id ? 'Onboarding...' : 'Mark Paid & Onboard'}
+                              </button>
+                            )}
+                          {isPaidOnboarded && (
+                            <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700">
+                              Onboarded
+                            </span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -709,6 +940,268 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
               onSubmitApplication={onSubmitApplication}
               onClose={() => setShowApplyModal(false)}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Import / Fetch Admission Portal URL Modal */}
+      {showPortalImportModal && onImportAdmissionsUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-extrabold text-[#0F294A]">
+                Fetch Admission Portal / Merit List
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowPortalImportModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleImportFromPortal} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-[#0F294A] mb-1">
+                  Portal Endpoint URL (JSON/CSV)
+                </label>
+                <input
+                  type="url"
+                  value={portalUrlInput}
+                  onChange={(e) => setPortalUrlInput(e.target.value)}
+                  placeholder="https://admissions.university.edu/merit-list.json"
+                  className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 text-xs font-medium"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#0F294A] mb-1">
+                  Default Department
+                </label>
+                <select
+                  value={portalDefaultDept}
+                  onChange={(e) => setPortalDefaultDept(e.target.value)}
+                  className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold"
+                >
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>{d.name} ({d.code})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[#0F294A] mb-1">
+                  Or Paste Applicant JSON / CSV Rows Directly
+                </label>
+                <textarea
+                  rows={5}
+                  value={portalRawPayload}
+                  onChange={(e) => setPortalRawPayload(e.target.value)}
+                  placeholder='fullName,email,department,marksObtained,totalMarks,preferredShift&#10;Zainab Malik,zainab@edu.pk,CS,985,1100,Morning'
+                  className="w-full rounded-xl border border-slate-300 p-3 font-mono text-xs"
+                />
+              </div>
+              {portalImportError && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                  {portalImportError}
+                </p>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowPortalImportModal(false)}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={importingPortal}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer"
+                >
+                  {importingPortal ? 'Importing...' : 'Import Applicants'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Fee Voucher Challan Modal */}
+      {voucherApp && voucherApp.feeVoucher && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/55 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8]">
+                  {state.universityName || 'CampusGrid University'} · Admission Fee Voucher
+                </p>
+                <h3 className="font-display text-lg font-extrabold text-[#0F294A]">
+                  Challan #{voucherApp.feeVoucher.challanNumber}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVoucherApp(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Applicant</span>
+                <span className="font-extrabold text-[#0F294A]">{voucherApp.fullName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Merit Rank / Aggregate</span>
+                <span className="font-bold">#{voucherApp.meritRank || 1} ({voucherApp.percentage}%)</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Department · Shift</span>
+                <span className="font-bold">{deptMap.get(voucherApp.departmentId)?.name} ({voucherApp.preferredShift})</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Payable Tuition Fee</span>
+                <span className="font-mono font-extrabold text-[#0F294A]">PKR {voucherApp.feeVoucher.amount.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Due Date</span>
+                <span className="font-mono font-bold">{voucherApp.feeVoucher.dueDate}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Voucher Status</span>
+                <span className={`font-extrabold ${voucherApp.feeVoucher.status === 'Paid' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {voucherApp.feeVoucher.status}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-[#0F294A] cursor-pointer"
+              >
+                <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                Print Voucher
+              </button>
+              {onMarkAdmissionPaidOnboard && voucherApp.feeVoucher.status !== 'Paid' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = voucherApp.id;
+                    setVoucherApp(null);
+                    void handleMarkPaidAndOnboard(id);
+                  }}
+                  className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-800 cursor-pointer"
+                >
+                  Confirm Paid &amp; Onboard
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Paid Admission Onboarding Receipt + Semester Package + Mobile / WhatsApp Alert Modal */}
+      {onboardReceipt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between">
+              <div className="flex items-center gap-2 text-emerald-700">
+                <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <h3 className="font-display text-lg font-extrabold text-[#0F294A]">
+                  Student Onboarded &amp; Semester Package Allotted
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOnboardReceipt(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs">
+              <div>
+                <p className="text-slate-500">Student Name</p>
+                <p className="font-extrabold text-[#0F294A]">{onboardReceipt.student.name}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Assigned Roll No (Login)</p>
+                <p className="font-mono font-extrabold text-[#1D4ED8]">{onboardReceipt.student.rollNumber}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Auto-Allocated Section</p>
+                <p className="font-bold text-[#0F294A]">
+                  Sem {onboardReceipt.student.semester} · Section {onboardReceipt.student.section} ({onboardReceipt.student.shift})
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Default Portal Password</p>
+                <p className="font-mono font-bold text-[#0F294A]">Student@123</p>
+              </div>
+            </div>
+
+            {onboardReceipt.semesterPackage && (
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-xs space-y-1">
+                <p className="font-extrabold text-[#0F294A]">
+                  Allotted Semester Package ({onboardReceipt.semesterPackage.academicTerm})
+                </p>
+                <p className="text-slate-600">
+                  Dates: <strong>{onboardReceipt.semesterPackage.startDate}</strong> to{' '}
+                  <strong>{onboardReceipt.semesterPackage.endDate}</strong>
+                </p>
+                <p className="text-slate-600 tabular-nums">
+                  {onboardReceipt.semesterPackage.subjectsCount} Syllabus Subjects ·{' '}
+                  {onboardReceipt.semesterPackage.timetableSessions} Weekly Timetable Lectures ·{' '}
+                  {onboardReceipt.semesterPackage.examCount} Exam Notifications Unlocked
+                </p>
+              </div>
+            )}
+
+            {onboardReceipt.mobileAlert && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs space-y-2">
+                <p className="font-extrabold text-[#0F294A]">
+                  Instant Mobile &amp; WhatsApp Onboarding Alert
+                </p>
+                <p className="text-slate-700 leading-relaxed">{onboardReceipt.mobileAlert.whatsappText}</p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(onboardReceipt.mobileAlert.whatsappText)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-800"
+                  >
+                    <Send className="h-3 w-3" aria-hidden="true" />
+                    Send via WhatsApp
+                  </a>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(onboardReceipt.mobileAlert!.whatsappText);
+                      setCopiedWa(true);
+                      window.setTimeout(() => setCopiedWa(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0F294A] cursor-pointer"
+                  >
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                    {copiedWa ? 'Copied' : 'Copy Alert Text'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

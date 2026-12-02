@@ -20,8 +20,9 @@ import {
   Upload,
   UserCog,
   Users,
+  Zap,
 } from 'lucide-react';
-import { DEFAULT_SHIFT_CONFIG } from '../types/timetable';
+import { DAYS, DEFAULT_SHIFT_CONFIG, getEffectiveTimeSlots } from '../types/timetable';
 import type {
   ActiveTab,
   AdminAccountSummary,
@@ -30,7 +31,7 @@ import type {
   DayOfWeek,
 } from '../types/timetable';
 import { getSafeExportPrefix } from '../utils/branding';
-import { isSubjectAssignedToDepartment } from '../utils/scheduler';
+import { computeIdleRoomsSnapshot, isSubjectAssignedToDepartment } from '../utils/scheduler';
 
 interface SuperAdminDashboardProps {
   state: AppState;
@@ -72,7 +73,20 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   onOpenImportDataset,
 }) => {
   const { departments, teachers, subjects, rooms, timetable, verification, semestersCount } = state;
+  const campuses = state.campuses ?? [];
+  const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
+  const [selectedCampusId, setSelectedCampusId] = useState<string>('all');
   const [selectedDeptId, setSelectedDeptId] = useState<string>('all');
+  const [energyDay, setEnergyDay] = useState<DayOfWeek>('Monday');
+  const [energySlotIndex, setEnergySlotIndex] = useState<number>(effectiveSlots[0]?.index ?? 0);
+
+  const visibleDepartments = useMemo(
+    () =>
+      selectedCampusId === 'all'
+        ? departments
+        : departments.filter((d) => !d.campusId || d.campusId === selectedCampusId),
+    [departments, selectedCampusId]
+  );
 
   const deptAdmins = useMemo(
     () => adminUsers.filter((u) => u.role === 'DEPARTMENT_ADMIN'),
@@ -289,7 +303,31 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           </div>
 
           <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end shrink-0">
-            <div className="min-w-[220px]">
+            {campuses.length > 0 && (
+              <div className="min-w-[175px]">
+                <label
+                  htmlFor="super-campus-selector"
+                  className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1"
+                >
+                  Campus Filter
+                </label>
+                <select
+                  id="super-campus-selector"
+                  value={selectedCampusId}
+                  onChange={(e) => setSelectedCampusId(e.target.value)}
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-3 py-2 text-sm font-bold text-[#0F294A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                >
+                  <option value="all">All Campuses ({campuses.length})</option>
+                  {campuses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} · {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="min-w-[205px]">
               <label
                 htmlFor="super-dept-selector"
                 className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-1"
@@ -302,8 +340,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 onChange={(e) => setSelectedDeptId(e.target.value)}
                 className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-3.5 py-2 text-sm font-bold text-[#0F294A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
               >
-                <option value="all">All Departments ({departments.length})</option>
-                {departments.map((d) => (
+                <option value="all">All Departments ({visibleDepartments.length})</option>
+                {visibleDepartments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name} ({d.code})
                   </option>
@@ -607,6 +645,124 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               </p>
               <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">Notice Board &amp; Attendance ({(state.attendanceRecords ?? []).length}) →</p>
             </button>
+          </section>
+        );
+      })()}
+
+      {/* SaaS Subscription Status + Empty / Idle Rooms Energy Optimization */}
+      {(() => {
+        const activeSlot =
+          effectiveSlots.find((s) => s.index === energySlotIndex) || effectiveSlots[0];
+        const snapshot = computeIdleRoomsSnapshot({
+          rooms: scopedRooms,
+          timetable,
+          day: energyDay,
+          slotIndex: activeSlot?.index ?? 0,
+          shift: activeSlot?.shift ?? 'Morning',
+          campusId: selectedCampusId === 'all' ? undefined : selectedCampusId,
+        });
+        const saas = state.saasPlan || {
+          planTier: 'Pro',
+          status: 'Active',
+          institutionCode: state.universityShortName || 'CG',
+          maxCampuses: 6,
+          maxDepartments: 20,
+          maxStudents: 6000,
+          renewalDate: '2027-06-30',
+        };
+        const studentCount = (state.students ?? []).length;
+        return (
+          <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="lg:col-span-4 rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm flex flex-col justify-between space-y-3">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                    SaaS Subscription Plan
+                  </span>
+                  <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-extrabold text-emerald-700">
+                    {saas.planTier} · {saas.status}
+                  </span>
+                </div>
+                <p className="mt-2 font-display text-lg font-extrabold text-[#0F294A]">
+                  {campuses.length || 1} / {saas.maxCampuses} Campuses · {departments.length} / {saas.maxDepartments} Depts
+                </p>
+                <p className="mt-1 text-xs text-slate-600 tabular-nums">
+                  Enrolled Students: <strong>{studentCount}</strong> / {saas.maxStudents.toLocaleString()} · Max {state.maxSectionCapacity ?? 50}/section
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenUniversitySettings}
+                className="w-full rounded-xl border border-slate-300 bg-[#F8FAFC] px-3 py-2 text-xs font-extrabold text-[#0F294A] hover:border-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+              >
+                Configure Campuses, Capacity &amp; SaaS Plan →
+              </button>
+            </div>
+
+            <div className="lg:col-span-8 rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white">
+                    <Zap className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+                      Energy Optimization · Empty &amp; Idle Rooms ({snapshot.idleRooms.length}/{snapshot.totalOperationalRooms} Free)
+                    </h3>
+                    <p className="text-[11px] font-medium text-slate-500">
+                      Facility ops can power off AC &amp; lights in {snapshot.idleRooms.length} idle room(s) (~{snapshot.estimatedAcUnitsSaved} HVAC zones · {snapshot.energyUtilizationPercent}% room occupancy).
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    aria-label="Energy monitor day"
+                    value={energyDay}
+                    onChange={(e) => setEnergyDay(e.target.value as DayOfWeek)}
+                    className="min-h-[34px] rounded-lg border border-slate-300 bg-[#F8FAFC] px-2.5 text-xs font-bold text-[#0F294A]"
+                  >
+                    {DAYS.map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Energy monitor slot"
+                    value={activeSlot?.index ?? 0}
+                    onChange={(e) => setEnergySlotIndex(Number(e.target.value))}
+                    className="min-h-[34px] rounded-lg border border-slate-300 bg-[#F8FAFC] px-2.5 text-xs font-bold text-[#0F294A] tabular-nums"
+                  >
+                    {effectiveSlots.map((sl) => (
+                      <option key={sl.index} value={sl.index}>
+                        {sl.shift} · {sl.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {snapshot.idleRooms.length === 0 ? (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900">
+                  All {snapshot.totalOperationalRooms} operational rooms are occupied during {energyDay} ({activeSlot?.label}).
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {snapshot.idleRooms.slice(0, 14).map((r) => (
+                    <div
+                      key={r.id}
+                      className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1.5 text-[11px]"
+                    >
+                      <span className="font-mono font-extrabold text-emerald-900">{r.code}</span>
+                      <span className="text-emerald-800"> · {r.building} (Cap {r.capacity}) · AC Off</span>
+                    </div>
+                  ))}
+                  {snapshot.idleRooms.length > 14 && (
+                    <span className="self-center text-[11px] font-bold text-slate-500">
+                      +{snapshot.idleRooms.length - 14} more idle rooms
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
           </section>
         );
       })()}

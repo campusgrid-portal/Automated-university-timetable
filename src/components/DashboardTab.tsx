@@ -19,8 +19,9 @@ import {
   Upload,
   UserCheck,
   Users,
+  Zap,
 } from 'lucide-react';
-import { DEFAULT_SHIFT_CONFIG } from '../types/timetable';
+import { DAYS, DEFAULT_SHIFT_CONFIG, getEffectiveTimeSlots } from '../types/timetable';
 import type {
   ActiveTab,
   AppState,
@@ -29,7 +30,7 @@ import type {
   DayOfWeek,
 } from '../types/timetable';
 import { getSafeExportPrefix } from '../utils/branding';
-import { isSubjectAssignedToDepartment } from '../utils/scheduler';
+import { computeIdleRoomsSnapshot, isSubjectAssignedToDepartment } from '../utils/scheduler';
 
 interface DashboardTabProps {
   state: AppState;
@@ -100,6 +101,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const [selectedDeptScope, setSelectedDeptScope] = useState<string>(() =>
     authorizedDepartments.length === 1 ? authorizedDepartments[0].id : 'authorized'
   );
+  const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
+  const [energyDay, setEnergyDay] = useState<DayOfWeek>('Monday');
+  const [energySlotIndex, setEnergySlotIndex] = useState<number>(effectiveSlots[0]?.index ?? 0);
 
   const activeScopeIds = useMemo(() => {
     if (!isAdmin) return departments.map((d) => d.id);
@@ -685,6 +689,75 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               </p>
               <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">Publish university announcements →</p>
             </button>
+          </section>
+        );
+      })()}
+
+      {/* Live Empty / Idle Rooms Energy Saver Strip */}
+      {isAdmin && (() => {
+        const activeSlot =
+          effectiveSlots.find((s) => s.index === energySlotIndex) || effectiveSlots[0];
+        const snap = computeIdleRoomsSnapshot({
+          rooms: scopedRooms,
+          timetable,
+          day: energyDay,
+          slotIndex: activeSlot?.index ?? 0,
+          shift: activeSlot?.shift ?? 'Morning',
+        });
+        return (
+          <section className="rounded-2xl border border-[#CBD5E1] bg-white p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Zap className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                <div>
+                  <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+                    Empty Rooms &amp; Energy Control ({snap.idleRooms.length}/{snap.totalOperationalRooms} Idle)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Shut off AC &amp; lights in unused rooms (~{snap.estimatedAcUnitsSaved} HVAC zones · {snap.energyUtilizationPercent}% utilized).
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="Idle rooms day"
+                  value={energyDay}
+                  onChange={(e) => setEnergyDay(e.target.value as DayOfWeek)}
+                  className="min-h-[34px] rounded-lg border border-slate-300 bg-[#F8FAFC] px-2 text-xs font-bold text-[#0F294A]"
+                >
+                  {DAYS.map((d) => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Idle rooms slot"
+                  value={activeSlot?.index ?? 0}
+                  onChange={(e) => setEnergySlotIndex(Number(e.target.value))}
+                  className="min-h-[34px] rounded-lg border border-slate-300 bg-[#F8FAFC] px-2 text-xs font-bold text-[#0F294A] tabular-nums"
+                >
+                  {effectiveSlots.map((sl) => (
+                    <option key={sl.index} value={sl.index}>
+                      {sl.shift} · {sl.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {snap.idleRooms.slice(0, 10).map((r) => (
+                <span
+                  key={r.id}
+                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900"
+                >
+                  {r.code} ({r.building}) · AC Off
+                </span>
+              ))}
+              {snap.idleRooms.length > 10 && (
+                <span className="self-center text-[11px] font-bold text-slate-500">
+                  +{snap.idleRooms.length - 10} more idle
+                </span>
+              )}
+            </div>
           </section>
         );
       })()}

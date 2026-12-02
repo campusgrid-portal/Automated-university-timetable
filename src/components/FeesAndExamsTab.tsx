@@ -2,16 +2,24 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  CalendarDays,
   CheckCircle2,
   CreditCard,
   Plus,
   Search,
   Send,
+  Sparkles,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
-import type { AppState, ExamNotification, FeeStatus, ShiftType } from '../types/timetable';
+import type {
+  AppState,
+  ExamNotification,
+  ExamSeatingEntry,
+  FeeStatus,
+  ShiftType,
+} from '../types/timetable';
 
 interface FeesAndExamsTabProps {
   state: AppState;
@@ -53,6 +61,19 @@ interface FeesAndExamsTabProps {
     feeAmount?: number;
     password?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onAutoGenerateExamDatesheet?: (payload: {
+    examType: 'Midterm' | 'Final' | 'Practical';
+    startDate: string;
+    departmentId?: string;
+    replaceExisting?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    exams?: ExamNotification[];
+    seatingPlan?: ExamSeatingEntry[];
+    notifiedPaidCount?: number;
+    skippedUnpaidCount?: number;
+    error?: string;
+  }>;
 }
 
 export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
@@ -65,9 +86,11 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
   onCreateExamNotification,
   onDeleteExamNotification,
   onCreateStudent,
+  onAutoGenerateExamDatesheet,
 }) => {
   const { departments } = state;
   const students = state.students ?? [];
+  const seatingPlan = state.examSeatingPlan ?? [];
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
   const scopedDeptSet = useMemo(() => {
     if (isSuperAdmin || !allowedDepartmentIds || allowedDepartmentIds.includes('*')) return null;
@@ -111,6 +134,14 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
   const [stFeeAmount, setStFeeAmount] = useState(78500);
   const [stPassword, setStPassword] = useState('Student@123');
   const [savingStudent, setSavingStudent] = useState(false);
+
+  // Auto Datesheet & Seating Generator state
+  const [dsType, setDsType] = useState<'Midterm' | 'Final' | 'Practical'>('Final');
+  const [dsStartDate, setDsStartDate] = useState(() =>
+    new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
+  );
+  const [dsDept, setDsDept] = useState<string>('all');
+  const [generatingDs, setGeneratingDs] = useState(false);
 
   const scopedStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -294,6 +325,85 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
         </div>
       )}
 
+      {/* Auto Clash-Free Exam Datesheet & Paid-Only Room Seating Generator */}
+      {onAutoGenerateExamDatesheet && (
+        <section className="rounded-2xl border border-[#CBD5E1] bg-white p-4 sm:p-5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0F294A] text-amber-300">
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div>
+                <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+                  Auto Clash-Free Exam Datesheet &amp; Seating Plan Generator
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Schedules zero-overlap Midterm/Final dates and assigns room seat numbers strictly for Paid students.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Datesheet exam type"
+                value={dsType}
+                onChange={(e) => setDsType(e.target.value as 'Midterm' | 'Final' | 'Practical')}
+                className="min-h-[36px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-2.5 text-xs font-bold text-[#0F294A]"
+              >
+                <option value="Midterm">Midterm</option>
+                <option value="Final">Final Exam</option>
+                <option value="Practical">Practical</option>
+              </select>
+              <input
+                type="date"
+                aria-label="Datesheet start date"
+                value={dsStartDate}
+                onChange={(e) => setDsStartDate(e.target.value)}
+                className="min-h-[36px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-2.5 text-xs font-bold text-[#0F294A] tabular-nums"
+              />
+              <select
+                aria-label="Datesheet department scope"
+                value={dsDept}
+                onChange={(e) => setDsDept(e.target.value)}
+                className="min-h-[36px] rounded-xl border border-slate-300 bg-[#F8FAFC] px-2.5 text-xs font-bold text-[#0F294A]"
+              >
+                <option value="all">All Departments</option>
+                {departments
+                  .filter((d) => !scopedDeptSet || scopedDeptSet.has(d.id))
+                  .map((d) => (
+                    <option key={d.id} value={d.id}>{d.code} · {d.name}</option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                disabled={generatingDs}
+                onClick={async () => {
+                  setGeneratingDs(true);
+                  const res = await onAutoGenerateExamDatesheet({
+                    examType: dsType,
+                    startDate: dsStartDate,
+                    departmentId: dsDept === 'all' ? undefined : dsDept,
+                    replaceExisting: true,
+                  });
+                  setGeneratingDs(false);
+                  if (!res.ok) {
+                    setStatusBanner(res.error || 'Could not generate exam datesheet.');
+                    return;
+                  }
+                  setStatusBanner(
+                    `Generated ${res.exams?.length ?? 0} clash-free ${dsType} papers & ${res.seatingPlan?.length ?? 0} Paid-student seats (${res.skippedUnpaidCount ?? 0} Unpaid excluded).`
+                  );
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#1D4ED8] px-4 text-xs font-extrabold text-white hover:bg-[#0F294A] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
+                {generatingDs ? 'Generating...' : 'Generate Datesheet & Seating'}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Student Fee Ledger */}
         <section className="lg:col-span-7 rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
@@ -451,6 +561,57 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Paid-Only Roll-Number-Wise Exam Room Seating Plan */}
+      <section className="rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
+        <div className="border-b border-slate-200 bg-[#F8FAFC] px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+              Roll-Number-Wise Exam Room Seating Plan ({seatingPlan.length} Verified Seats)
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Only Paid students receive seat assignments; {feeSummary.unpaidCount} Unpaid student(s) blocked until fee clearance.
+            </p>
+          </div>
+        </div>
+        <div className="overflow-x-auto max-h-72">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-[#F1F5F9] font-extrabold text-[#0F294A]">
+                <th className="px-4 py-2.5">Roll No</th>
+                <th className="px-4 py-2.5">Student</th>
+                <th className="px-4 py-2.5">Paper</th>
+                <th className="px-4 py-2.5">Date · Time</th>
+                <th className="px-4 py-2.5">Hall / Room</th>
+                <th className="px-4 py-2.5 text-right">Seat #</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {seatingPlan.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-6 text-center text-slate-500 font-medium">
+                    Click &quot;Generate Datesheet &amp; Seating&quot; above to build Roll-Number-wise hall allocations for Paid students.
+                  </td>
+                </tr>
+              ) : (
+                seatingPlan
+                  .filter((s) => !scopedDeptSet || scopedDeptSet.has(s.departmentId))
+                  .slice(0, 60)
+                  .map((seat) => (
+                    <tr key={seat.id} className="hover:bg-[#F8FAFC]">
+                      <td className="px-4 py-2 font-mono font-extrabold text-[#1D4ED8]">{seat.rollNumber}</td>
+                      <td className="px-4 py-2 font-bold text-[#0F294A]">{seat.studentName}</td>
+                      <td className="px-4 py-2 font-semibold">{seat.subjectCode} · {seat.subjectName}</td>
+                      <td className="px-4 py-2 font-mono text-slate-600 tabular-nums">{seat.examDate} · {seat.examTime}</td>
+                      <td className="px-4 py-2 font-bold text-[#0F294A]">{seat.roomCode}</td>
+                      <td className="px-4 py-2 text-right font-mono font-extrabold text-emerald-700">#{seat.seatNumber}</td>
+                    </tr>
+                  ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {/* Create Exam Notification Modal */}
       {showExamModal && (

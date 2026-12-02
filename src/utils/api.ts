@@ -12,27 +12,35 @@ import {
   type AuditLogEntry,
   type AuthSession,
   type BackupSnapshotMeta,
+  type Campus,
   type ClassSection,
+  type CourseRegistrationTag,
   type DayOfWeek,
   type Department,
   type DepartmentAdminPermissions,
   type ExamNotification,
+  type ExamSeatingEntry,
   type FeeStatus,
   type FeedbackWindowConfig,
+  type MobilePushAlert,
   type NoticeAudience,
   type NoticeCategory,
   type NoticeItem,
   type NotificationDirectoryRecipient,
   type NotificationLogEntry,
   type NotificationRecipientRole,
+  type QrAttendanceSession,
   type RbacRole,
   type Room,
   type RoomType,
+  type SaasPlanConfig,
   type SectionStudent,
+  type SemesterPackageSummary,
   type ShiftConfig,
   type ShiftType,
   type SmtpStatusSummary,
   type StudentAccount,
+  type StudentCourseRegistration,
   type StudentPortalData,
   type Subject,
   type SubjectCategory,
@@ -47,8 +55,12 @@ import { MOBILE_ADMIN_RESTRICTION_MESSAGE, isMobileInterface } from './device';
 import {
   DEFAULT_STUDENT_PASSWORD_HINT,
   buildStudentPortalSnapshot,
+  generateClashFreeExamDatesheetAndSeating,
   normalizeShiftConfig,
+  onboardPaidStudentFromApplication,
+  parseAdmissionsFromPayload,
   runAutomatedMeritSelectionEngine,
+  validateAndBuildCourseRegistration,
   validateTimeBoundUniqueFeedback,
 } from './erpEngine';
 import {
@@ -138,6 +150,12 @@ interface StoredUniversitySettings {
   academicTerm: string;
   semestersCount: number;
   shiftConfig?: ShiftConfig;
+  maxSectionCapacity?: number;
+  admissionsOpen?: boolean;
+  admissionPortalUrl?: string;
+  semesterStartDate?: string;
+  semesterEndDate?: string;
+  saasPlan?: SaasPlanConfig;
   isWorkspaceEmptyCleared?: boolean;
   stateVersion: number;
   updatedAt: string;
@@ -156,6 +174,7 @@ interface StoredStudentSession {
 
 interface CampusGridDatabase {
   settings: StoredUniversitySettings;
+  campuses?: Campus[];
   departments: StoredDepartmentRecord[];
   classes: AcademicClass[];
   sections: ClassSection[];
@@ -177,6 +196,10 @@ interface CampusGridDatabase {
   feedbackWindow?: FeedbackWindowConfig;
   attendanceRecords?: AttendanceRecord[];
   notices?: NoticeItem[];
+  courseRegistrations?: StudentCourseRegistration[];
+  qrSessions?: QrAttendanceSession[];
+  examSeatingPlan?: ExamSeatingEntry[];
+  mobileAlerts?: MobilePushAlert[];
 }
 
 interface BackupSnapshotFile {
@@ -728,6 +751,68 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
     }
   }
 
+  if (!Array.isArray(dbObj.campuses) || dbObj.campuses.length === 0) {
+    dbObj.campuses = [
+      {
+        id: 'camp-main',
+        code: 'MAIN',
+        name: 'Main Campus',
+        city: 'Islamabad',
+        address: 'Sector H-12 Academic Complex',
+        isActive: true,
+      },
+    ];
+    dirty = true;
+  }
+  if (!dbObj.settings.saasPlan) {
+    dbObj.settings.saasPlan = {
+      planTier: 'Enterprise',
+      status: 'Active',
+      institutionCode: dbObj.settings.universityShortName || 'CGU',
+      maxCampuses: 10,
+      maxDepartments: 50,
+      maxStudents: 15000,
+      renewalDate: '2027-08-31',
+    };
+    dirty = true;
+  }
+  if (dbObj.settings.maxSectionCapacity === undefined) {
+    dbObj.settings.maxSectionCapacity = dbObj.settings.shiftConfig?.maxSectionCapacity || 50;
+    dirty = true;
+  }
+  if (dbObj.settings.admissionsOpen === undefined) {
+    dbObj.settings.admissionsOpen = true;
+    dirty = true;
+  }
+  if (dbObj.settings.admissionPortalUrl === undefined) {
+    dbObj.settings.admissionPortalUrl = '';
+    dirty = true;
+  }
+  if (!dbObj.settings.semesterStartDate) {
+    dbObj.settings.semesterStartDate = '2026-09-07';
+    dirty = true;
+  }
+  if (!dbObj.settings.semesterEndDate) {
+    dbObj.settings.semesterEndDate = '2027-01-15';
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.courseRegistrations)) {
+    dbObj.courseRegistrations = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.qrSessions)) {
+    dbObj.qrSessions = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.examSeatingPlan)) {
+    dbObj.examSeatingPlan = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.mobileAlerts)) {
+    dbObj.mobileAlerts = [];
+    dirty = true;
+  }
+
   return dirty;
 }
 
@@ -853,6 +938,11 @@ function getLocalDb(): CampusGridDatabase {
           feedbackWindow: parsed.feedbackWindow,
           attendanceRecords: Array.isArray(parsed.attendanceRecords) ? parsed.attendanceRecords : undefined,
           notices: Array.isArray(parsed.notices) ? parsed.notices : undefined,
+          campuses: Array.isArray(parsed.campuses) ? parsed.campuses : undefined,
+          courseRegistrations: Array.isArray(parsed.courseRegistrations) ? parsed.courseRegistrations : [],
+          qrSessions: Array.isArray(parsed.qrSessions) ? parsed.qrSessions : [],
+          examSeatingPlan: Array.isArray(parsed.examSeatingPlan) ? parsed.examSeatingPlan : [],
+          mobileAlerts: Array.isArray(parsed.mobileAlerts) ? parsed.mobileAlerts : [],
         };
         const migrated = syncAdminAndCohortMigrations(dbObj);
         if (migrated) {
@@ -1050,11 +1140,22 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       semestersCount: dbObj.settings.semestersCount || 8,
       shiftConfig,
       dynamicTimeSlots,
+      maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? shiftConfig.maxSectionCapacity ?? 50,
+      admissionsOpen: dbObj.settings.admissionsOpen !== false,
+      admissionPortalUrl: dbObj.settings.admissionPortalUrl || '',
+      semesterStartDate: dbObj.settings.semesterStartDate || '2026-09-07',
+      semesterEndDate: dbObj.settings.semesterEndDate || '2027-01-15',
+      campuses: Array.isArray(dbObj.campuses) ? [...dbObj.campuses] : [],
+      saasPlan: dbObj.settings.saasPlan,
       feedbackWindow: dbObj.feedbackWindow,
       notices: Array.isArray(dbObj.notices) ? [...dbObj.notices] : [],
       students: publicStudents,
       admissions: Array.isArray(dbObj.admissions) ? [...dbObj.admissions] : [],
       attendanceRecords: Array.isArray(dbObj.attendanceRecords) ? [...dbObj.attendanceRecords] : [],
+      courseRegistrations: Array.isArray(dbObj.courseRegistrations) ? [...dbObj.courseRegistrations] : [],
+      qrSessions: Array.isArray(dbObj.qrSessions) ? [...dbObj.qrSessions] : [],
+      examSeatingPlan: Array.isArray(dbObj.examSeatingPlan) ? [...dbObj.examSeatingPlan] : [],
+      mobileAlerts: Array.isArray(dbObj.mobileAlerts) ? [...dbObj.mobileAlerts] : [],
       departments: mappedDepts,
       classes: mappedClasses,
       sections: mappedSections,
@@ -1160,6 +1261,14 @@ function assertDesktopAdmin(): void {
 
 function requireAdminCtx(dbObj: CampusGridDatabase, token: string): AdminContext {
   assertDesktopAdmin();
+  const ctx = resolveSessionContext(dbObj, token);
+  if (!ctx) {
+    throw new Error('Unauthorized. Please sign in as an administrator.');
+  }
+  return ctx;
+}
+
+function requireAdminOrMobileEmergencyCtx(dbObj: CampusGridDatabase, token: string): AdminContext {
   const ctx = resolveSessionContext(dbObj, token);
   if (!ctx) {
     throw new Error('Unauthorized. Please sign in as an administrator.');
@@ -3100,6 +3209,12 @@ export async function updateUniversitySettingsApi(
     brandAccentColor?: string;
     academicTerm: string;
     semestersCount: number;
+    maxSectionCapacity?: number;
+    admissionsOpen?: boolean;
+    admissionPortalUrl?: string;
+    semesterStartDate?: string;
+    semesterEndDate?: string;
+    saasPlan?: SaasPlanConfig;
   }
 ): Promise<{ version: number; state: AppState }> {
   const dbObj = getLocalDb();
@@ -3132,6 +3247,10 @@ export async function updateUniversitySettingsApi(
       : '#D97706';
   const academicTerm = payload.academicTerm?.trim() || '';
   const semestersCount = Math.max(2, Math.min(12, Number(payload.semestersCount) || 8));
+  const maxSectionCapacity =
+    payload.maxSectionCapacity !== undefined
+      ? Math.max(15, Math.min(150, Math.round(Number(payload.maxSectionCapacity) || 50)))
+      : dbObj.settings.maxSectionCapacity ?? 50;
 
   if (universityName.length < 2 || universityName.length > 80) {
     throw new Error('University name must be 2–80 characters.');
@@ -3153,6 +3272,20 @@ export async function updateUniversitySettingsApi(
     brandAccentColor,
     academicTerm,
     semestersCount,
+    maxSectionCapacity,
+    admissionsOpen:
+      payload.admissionsOpen !== undefined
+        ? Boolean(payload.admissionsOpen)
+        : dbObj.settings.admissionsOpen !== false,
+    admissionPortalUrl:
+      payload.admissionPortalUrl !== undefined
+        ? payload.admissionPortalUrl.trim()
+        : dbObj.settings.admissionPortalUrl || '',
+    semesterStartDate:
+      payload.semesterStartDate?.trim() || dbObj.settings.semesterStartDate || '2026-09-07',
+    semesterEndDate:
+      payload.semesterEndDate?.trim() || dbObj.settings.semesterEndDate || '2027-01-15',
+    saasPlan: payload.saasPlan || dbObj.settings.saasPlan,
   };
   bumpVersion(dbObj);
   appendAuditLog(
@@ -6032,6 +6165,31 @@ export async function submitTeacherFeedbackApi(payload: {
     ''
   ).toUpperCase();
 
+  // Derive student's own class & registered course teachers when a registered student identity is used
+  const matchedStudent = (dbObj.students || []).find(
+    (s) =>
+      s.id.toUpperCase() === studentIdentity ||
+      s.rollNumber.toUpperCase() === studentIdentity
+  );
+  let allowedTeacherIds: string[] | null = null;
+  if (matchedStudent) {
+    const reg = (dbObj.courseRegistrations || []).find((r) => r.studentId === matchedStudent.id);
+    const regSubIds = new Set((reg?.courses || []).map((c) => c.subjectId));
+    const ownSubjects = dbObj.subjects.filter(
+      (sub) =>
+        regSubIds.has(sub.id) ||
+        (sub.departmentId === matchedStudent.departmentId &&
+          sub.semester === matchedStudent.semester &&
+          ((sub.section || 'A').trim() || 'A') === matchedStudent.section)
+    );
+    const derivedTeachers = Array.from(
+      new Set(ownSubjects.map((s) => s.teacherId).filter(Boolean))
+    );
+    if (derivedTeachers.length > 0) {
+      allowedTeacherIds = derivedTeachers;
+    }
+  }
+
   const validation = validateTimeBoundUniqueFeedback({
     feedbackWindow,
     existingFeedback: dbObj.teacherFeedback,
@@ -6040,6 +6198,7 @@ export async function submitTeacherFeedbackApi(payload: {
     academicTerm: payload.academicTerm || feedbackWindow.academicTerm || dbObj.settings.academicTerm,
     semester: payload.semester ? Number(payload.semester) : null,
     studentIdentity,
+    allowedTeacherIds,
   });
 
   if (!validation.ok) {
@@ -6137,6 +6296,13 @@ export async function updateShiftSettingsApi(
     ...input,
   });
   dbObj.settings.shiftConfig = shiftConfig;
+  if (input.maxSectionCapacity !== undefined) {
+    dbObj.settings.maxSectionCapacity = shiftConfig.maxSectionCapacity ?? 50;
+    dbObj.sections = dbObj.sections.map((sec) => ({
+      ...sec,
+      maxCapacity: shiftConfig.maxSectionCapacity ?? sec.maxCapacity ?? 50,
+    }));
+  }
 
   if (regenerate) {
     const current = buildPublicAppState(dbObj);
@@ -6159,7 +6325,7 @@ export async function updateShiftSettingsApi(
     admin,
     'UPDATE_SHIFT_SETTINGS',
     'settings',
-    `Updated university shift timings (${shiftConfig.lectureDurationMinutes} min/lecture)${
+    `Updated university shift timings (${shiftConfig.lectureDurationMinutes} min/lecture, cap ${shiftConfig.maxSectionCapacity || 50})${
       regenerate ? ' and regenerated conflict-free timetable' : ''
     }.`
   );
@@ -6221,6 +6387,9 @@ export async function submitAdmissionApplicationApi(payload: {
   minRequiredPercentage?: number;
 }): Promise<{ application: AdmissionApplication; version: number; state: AppState }> {
   const dbObj = getLocalDb();
+  if (dbObj.settings.admissionsOpen === false) {
+    throw new Error('Admissions are currently closed by University Administration.');
+  }
   if (!payload.fullName?.trim() || !payload.email?.trim() || !payload.departmentId?.trim()) {
     throw new Error('Applicant name, email, and target department are required.');
   }
@@ -6291,6 +6460,7 @@ export async function runMeritSelectionApi(
     existingStudents: existingPublicStudents,
     minRequiredPercentage: options?.minRequiredPercentage,
     defaultFeeAmount: options?.defaultFeeAmount,
+    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 50,
   });
 
   const defaultPassHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
@@ -6309,7 +6479,7 @@ export async function runMeritSelectionApi(
     admin,
     'RUN_MERIT_SELECTION',
     'admissions',
-    `Ran automated document verification & merit seat allocation: ${result.summary.selectedCount} Selected, ${result.summary.waitlistedCount} Waitlisted, ${result.summary.rejectedCount} Rejected.`
+    `Ran automated document verification & merit seat allocation: ${result.summary.selectedCount} Selected (Fee Vouchers Issued), ${result.summary.waitlistedCount} Waitlisted, ${result.summary.rejectedCount} Rejected.`
   );
   saveLocalDb(dbObj, 'state');
 
@@ -6398,6 +6568,11 @@ export async function fetchStudentPortalDataApi(params: {
     notificationLogs: dbObj.notificationLogs,
     notices: dbObj.notices || [],
     academicTerm: dbObj.settings.academicTerm,
+    courseRegistrations: dbObj.courseRegistrations || [],
+    examSeatingPlan: dbObj.examSeatingPlan || [],
+    mobileAlerts: dbObj.mobileAlerts || [],
+    semesterStartDate: dbObj.settings.semesterStartDate,
+    semesterEndDate: dbObj.settings.semesterEndDate,
   });
   return { portal };
 }
@@ -6417,8 +6592,28 @@ export async function updateStudentFeeStatusApi(
     throw new Error('You can only update fee records within your authorized department(s).');
   }
 
+  const nowIso = new Date().toISOString();
   target.feeStatus = feeStatus;
-  target.feePaidAt = feeStatus === 'Paid' ? new Date().toISOString() : null;
+  target.feePaidAt = feeStatus === 'Paid' ? nowIso : null;
+  if (feeStatus === 'Paid' && !target.onboardedAt) {
+    target.onboardedAt = nowIso;
+  }
+
+  if (target.admissionApplicationId && Array.isArray(dbObj.admissions)) {
+    const linkedApp = dbObj.admissions.find((a) => a.id === target.admissionApplicationId);
+    if (linkedApp) {
+      linkedApp.feeVoucher = {
+        challanNumber: linkedApp.feeVoucher?.challanNumber || target.challanNumber,
+        amount: linkedApp.feeVoucher?.amount || target.feeAmount,
+        dueDate: linkedApp.feeVoucher?.dueDate || target.feeDueDate,
+        issuedAt: linkedApp.feeVoucher?.issuedAt || target.createdAt,
+        status: feeStatus,
+        paidAt: feeStatus === 'Paid' ? nowIso : null,
+      };
+      if (feeStatus === 'Paid') linkedApp.onboardedAt = nowIso;
+    }
+  }
+
   bumpVersion(dbObj);
   appendAuditLog(
     dbObj,
@@ -6990,6 +7185,804 @@ export async function createStudentApi(
 
   const { passwordHash: _ignored, ...publicStudent } = newStudent;
   return { student: publicStudent, ...buildPublicAppState(dbObj) };
+}
+
+// =========================================================================
+// Expanded Modules: Multi-Campus, SaaS Rules, Admission URL & Paid Onboarding,
+// Course Registration, Dynamic QR Attendance, Clash-Free Exam Datesheet & Seating,
+// WhatsApp / Push Alerts & Emergency Mobile Admin Panel
+// =========================================================================
+
+export async function saveCampusApi(
+  token: string,
+  payload: { id?: string; code: string; name: string; city: string; address?: string; isActive?: boolean }
+): Promise<{ campus: Campus; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireSuperAdminCtx(dbObj, token);
+  const code = payload.code.trim().toUpperCase();
+  const name = payload.name.trim();
+  const city = payload.city.trim() || 'Main City';
+  if (!code || !name) {
+    throw new Error('Campus code and name are required.');
+  }
+  const campuses = [...(dbObj.campuses || [])];
+  let savedCampus: Campus;
+  const idx = payload.id ? campuses.findIndex((c) => c.id === payload.id) : -1;
+  if (idx >= 0) {
+    savedCampus = {
+      ...campuses[idx],
+      code,
+      name,
+      city,
+      address: payload.address?.trim() || '',
+      isActive: payload.isActive !== false,
+    };
+    campuses[idx] = savedCampus;
+  } else {
+    const maxCampuses = dbObj.settings.saasPlan?.maxCampuses ?? 10;
+    if (campuses.length >= maxCampuses) {
+      throw new Error(`SaaS plan limit reached (${maxCampuses} campuses max). Upgrade plan to add more.`);
+    }
+    savedCampus = {
+      id: `camp-${Date.now()}-${randomHex(2)}`,
+      code,
+      name,
+      city,
+      address: payload.address?.trim() || '',
+      isActive: true,
+    };
+    campuses.push(savedCampus);
+  }
+  dbObj.campuses = campuses;
+  bumpVersion(dbObj);
+  appendAuditLog(dbObj, admin, 'SAVE_CAMPUS', 'campuses', `Saved campus ${savedCampus.name} (${savedCampus.code}).`);
+  saveLocalDb(dbObj, 'state');
+  return { campus: savedCampus, ...buildPublicAppState(dbObj) };
+}
+
+export async function deleteCampusApi(
+  token: string,
+  campusId: string
+): Promise<{ ok: boolean; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireSuperAdminCtx(dbObj, token);
+  const campuses = dbObj.campuses || [];
+  if (campuses.length <= 1) {
+    throw new Error('At least one active university campus is required.');
+  }
+  dbObj.campuses = campuses.filter((c) => c.id !== campusId);
+  bumpVersion(dbObj);
+  appendAuditLog(dbObj, admin, 'DELETE_CAMPUS', 'campuses', `Removed campus ${campusId}.`);
+  saveLocalDb(dbObj, 'state');
+  return { ok: true, ...buildPublicAppState(dbObj) };
+}
+
+export async function toggleAdmissionsAndPortalUrlApi(
+  token: string,
+  payload: { admissionsOpen?: boolean; admissionPortalUrl?: string }
+): Promise<{ version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  if (payload.admissionsOpen !== undefined) {
+    dbObj.settings.admissionsOpen = Boolean(payload.admissionsOpen);
+  }
+  if (payload.admissionPortalUrl !== undefined) {
+    dbObj.settings.admissionPortalUrl = payload.admissionPortalUrl.trim();
+  }
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'UPDATE_ADMISSION_PORTAL',
+    'admissions',
+    `Admissions ${dbObj.settings.admissionsOpen ? 'OPENED' : 'CLOSED'} · Portal URL: ${dbObj.settings.admissionPortalUrl || 'Internal'}.`
+  );
+  saveLocalDb(dbObj, 'state');
+  return buildPublicAppState(dbObj);
+}
+
+export async function importAdmissionsFromUrlOrTextApi(
+  token: string,
+  payload: { url?: string; rawPayload?: string; defaultDepartmentId?: string }
+): Promise<{ importedCount: number; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  let textToParse = payload.rawPayload?.trim() || '';
+  const targetUrl = payload.url?.trim() || dbObj.settings.admissionPortalUrl || '';
+  if (!textToParse && targetUrl) {
+    try {
+      const resp = await fetch(targetUrl);
+      if (!resp.ok) {
+        throw new Error(`Portal URL responded with HTTP ${resp.status}`);
+      }
+      textToParse = await resp.text();
+    } catch (err) {
+      throw new Error(
+        `Could not fetch Admission Portal URL directly (${err instanceof Error ? err.message : 'CORS/network blocked'}). Paste the JSON/CSV payload or upload a file instead.`
+      );
+    }
+  }
+  const fallbackDeptId =
+    payload.defaultDepartmentId || dbObj.departments[0]?.id || 'dept-cs';
+  const parsedList = parseAdmissionsFromPayload(textToParse, fallbackDeptId, dbObj.departments);
+  if (parsedList.length === 0) {
+    throw new Error('No valid applicant rows found in Admission Portal payload.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const existingCount = dbObj.admissions?.length || 0;
+  const created: AdmissionApplication[] = parsedList.map((item, idx) => {
+    const pct = item.totalMarks > 0 ? Math.round((item.marksObtained / item.totalMarks) * 10000) / 100 : 0;
+    return {
+      id: `adm-url-${Date.now()}-${idx}-${randomHex(2)}`,
+      applicationCode: `ADM-2026-${String(existingCount + idx + 101).padStart(4, '0')}`,
+      fullName: item.fullName,
+      email: item.email,
+      phone: item.phone,
+      cnicOrId: item.cnicOrId,
+      departmentId: item.departmentId,
+      preferredShift: item.preferredShift,
+      marksObtained: item.marksObtained,
+      totalMarks: item.totalMarks,
+      percentage: pct,
+      minRequiredPercentage: item.minRequiredPercentage ?? 60,
+      documentsSubmitted: item.documentsSubmitted,
+      documentsVerified: false,
+      meritRank: null,
+      status: 'Pending',
+      createdAt: nowIso,
+    };
+  });
+
+  if (targetUrl) {
+    dbObj.settings.admissionPortalUrl = targetUrl;
+  }
+  dbObj.admissions = [...created, ...(dbObj.admissions || [])];
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'IMPORT_ADMISSIONS_PORTAL',
+    'admissions',
+    `Imported ${created.length} applicants from ${targetUrl || 'pasted payload'}.`
+  );
+  saveLocalDb(dbObj, 'state');
+  return { importedCount: created.length, ...buildPublicAppState(dbObj) };
+}
+
+export async function markAdmissionFeePaidAndOnboardApi(
+  token: string,
+  applicationId: string
+): Promise<{
+  application: AdmissionApplication;
+  student: StudentAccount;
+  semesterPackage: SemesterPackageSummary;
+  mobileAlert: MobilePushAlert;
+  version: number;
+  state: AppState;
+}> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const targetApp = (dbObj.admissions || []).find((a) => a.id === applicationId);
+  if (!targetApp) {
+    throw new Error('Admission application not found.');
+  }
+  if (!canAccessDepartment(admin, targetApp.departmentId)) {
+    throw new Error('Unauthorized department for admission onboarding.');
+  }
+
+  const existingPublicStudents: StudentAccount[] = (dbObj.students || []).map(
+    ({ passwordHash: _ignored, ...rest }) => rest
+  );
+
+  const result = onboardPaidStudentFromApplication({
+    application: targetApp,
+    departments: dbObj.departments,
+    classes: dbObj.classes,
+    sections: dbObj.sections,
+    existingStudents: existingPublicStudents,
+    subjects: dbObj.subjects,
+    timetable: dbObj.timetable,
+    examNotifications: dbObj.examNotifications || [],
+    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 50,
+    semesterStartDate: dbObj.settings.semesterStartDate,
+    semesterEndDate: dbObj.settings.semesterEndDate,
+    academicTerm: dbObj.settings.academicTerm,
+    actorName: admin.fullName,
+  });
+
+  dbObj.classes = result.classes;
+  dbObj.sections = result.sections;
+  dbObj.admissions = (dbObj.admissions || []).map((a) =>
+    a.id === result.application.id ? result.application : a
+  );
+
+  const defaultPassHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
+  if (result.isNewStudent) {
+    dbObj.students = [{ ...result.student, passwordHash: defaultPassHash }, ...(dbObj.students || [])];
+  } else {
+    dbObj.students = (dbObj.students || []).map((s) =>
+      s.id === result.student.id ? { ...result.student, passwordHash: s.passwordHash } : s
+    );
+  }
+
+  dbObj.mobileAlerts = [result.mobileAlert, ...(dbObj.mobileAlerts || [])].slice(0, 200);
+  const onboardingLog: NotificationLogEntry = {
+    id: `ntf-onb-${Date.now()}-${randomHex(2)}`,
+    recipientRole: 'STUDENT',
+    recipientId: result.student.id,
+    recipientName: `${result.student.name} (${result.student.rollNumber})`,
+    recipientEmail: result.student.email,
+    departmentId: result.student.departmentId,
+    eventType: 'ADMISSION_ONBOARDING',
+    subject: `Admission Confirmed & Portal Activated: ${result.student.rollNumber}`,
+    message: result.mobileAlert.message,
+    deliveryStatus: 'queued_no_smtp',
+    deliveryMode: 'outbox',
+    errorMessage: null,
+    actorName: admin.fullName,
+    createdAt: result.mobileAlert.createdAt,
+  };
+  dbObj.notificationLogs = [onboardingLog, ...dbObj.notificationLogs].slice(0, 600);
+
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'ONBOARD_PAID_ADMISSION',
+    'admissions',
+    `Verified Fee Paid for ${result.student.name}; assigned Roll No ${result.student.rollNumber}, Section ${result.student.section}, & dispatched semester package + mobile alert.`,
+    result.application.id,
+    result.student.departmentId
+  );
+  saveLocalDb(dbObj, 'state');
+
+  return {
+    application: result.application,
+    student: result.student,
+    semesterPackage: result.semesterPackage,
+    mobileAlert: result.mobileAlert,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function saveStudentCourseRegistrationApi(payload: {
+  studentId: string;
+  selectedCourses: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
+  maxCreditHours?: number;
+}): Promise<{
+  registration: StudentCourseRegistration;
+  portal: StudentPortalData;
+  version: number;
+  state: AppState;
+}> {
+  const dbObj = getLocalDb();
+  const stu = (dbObj.students || []).find(
+    (s) => s.id === payload.studentId || s.rollNumber === payload.studentId
+  );
+  if (!stu) {
+    throw new Error('Student account not found.');
+  }
+
+  const check = validateAndBuildCourseRegistration({
+    studentId: stu.id,
+    academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
+    subjects: dbObj.subjects,
+    selectedCourses: payload.selectedCourses,
+    maxCreditHours: payload.maxCreditHours ?? 21,
+  });
+
+  if (!check.ok) {
+    throw new Error(check.error);
+  }
+
+  const others = (dbObj.courseRegistrations || []).filter((r) => r.studentId !== stu.id);
+  dbObj.courseRegistrations = [check.registration, ...others];
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, 'state');
+
+  const { passwordHash: _ignored, ...safeStudent } = stu;
+  const portal = buildStudentPortalSnapshot({
+    student: safeStudent,
+    departments: dbObj.departments,
+    classes: dbObj.classes,
+    sections: dbObj.sections,
+    subjects: dbObj.subjects,
+    teachers: dbObj.teachers,
+    rooms: dbObj.rooms,
+    timetable: dbObj.timetable,
+    attendanceRecords: dbObj.attendanceRecords || [],
+    examNotifications: dbObj.examNotifications || [],
+    notificationLogs: dbObj.notificationLogs,
+    notices: dbObj.notices || [],
+    academicTerm: dbObj.settings.academicTerm,
+    courseRegistrations: dbObj.courseRegistrations || [],
+    examSeatingPlan: dbObj.examSeatingPlan || [],
+    mobileAlerts: dbObj.mobileAlerts || [],
+    semesterStartDate: dbObj.settings.semesterStartDate,
+    semesterEndDate: dbObj.settings.semesterEndDate,
+  });
+
+  return {
+    registration: check.registration,
+    portal,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function createQrAttendanceSessionApi(payload: {
+  teacherId: string;
+  subjectId: string;
+  departmentId: string;
+  classId: string;
+  sectionId: string;
+  semester: number;
+  section: string;
+  slotIndex: number;
+  day: DayOfWeek;
+  date?: string;
+  roomId?: string;
+  rotationSeconds?: number;
+}): Promise<{ qrSession: QrAttendanceSession; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const teacher = dbObj.teachers.find((t) => t.id === payload.teacherId);
+  const sub = dbObj.subjects.find((s) => s.id === payload.subjectId);
+  if (!sub) {
+    throw new Error('Select a valid subject to generate an anti-proxy QR session.');
+  }
+
+  const rotationSeconds = Math.max(15, Math.min(60, Math.round(Number(payload.rotationSeconds) || 25)));
+  const now = Date.now();
+  const token = `CG-${sub.code.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 6)}-${randomHex(3).toUpperCase()}`;
+
+  const qrSession: QrAttendanceSession = {
+    id: `qr-${now}-${randomHex(2)}`,
+    token,
+    teacherId: payload.teacherId,
+    teacherName: teacher?.name || 'Faculty',
+    subjectId: sub.id,
+    subjectCode: sub.code,
+    subjectName: sub.name,
+    departmentId: payload.departmentId || sub.departmentId,
+    classId: payload.classId || sub.classId || '',
+    sectionId: payload.sectionId || sub.sectionId || '',
+    semester: Number(payload.semester) || sub.semester || 1,
+    section: payload.section || sub.section || 'A',
+    slotIndex: Number(payload.slotIndex) || 0,
+    day: payload.day || 'Monday',
+    date: payload.date || new Date().toISOString().slice(0, 10),
+    roomId: payload.roomId || null,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + rotationSeconds * 1000).toISOString(),
+    rotationSeconds,
+    verifiedStudentIds: [],
+  };
+
+  // Replace previous active QR token from the same teacher+subject+slot so old tokens invalidate
+  const filtered = (dbObj.qrSessions || [])
+    .filter(
+      (q) =>
+        !(
+          q.teacherId === qrSession.teacherId &&
+          q.subjectId === qrSession.subjectId &&
+          q.section === qrSession.section
+        )
+    )
+    .slice(0, 30);
+
+  dbObj.qrSessions = [qrSession, ...filtered];
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, 'state');
+  return { qrSession, ...buildPublicAppState(dbObj) };
+}
+
+export async function scanQrAttendanceTokenApi(payload: {
+  token: string;
+  studentId?: string;
+  rollNumber?: string;
+}): Promise<{
+  qrSession: QrAttendanceSession;
+  record: AttendanceRecord;
+  version: number;
+  state: AppState;
+}> {
+  const dbObj = getLocalDb();
+  const rawToken = (payload.token || '').trim().toUpperCase();
+  if (!rawToken) {
+    throw new Error('Enter or scan a valid QR Attendance token.');
+  }
+
+  const qrSession = (dbObj.qrSessions || []).find(
+    (q) => q.token.toUpperCase() === rawToken || q.id.toUpperCase() === rawToken
+  );
+  if (!qrSession) {
+    throw new Error('Invalid or superseded QR attendance code. Ask your teacher for the live QR code.');
+  }
+  if (Date.now() > Date.parse(qrSession.expiresAt)) {
+    throw new Error('Anti-Proxy Block: This QR code has expired! Scan the newly refreshed QR code in class.');
+  }
+
+  const stu = (dbObj.students || []).find(
+    (s) =>
+      (payload.studentId && s.id === payload.studentId) ||
+      (payload.rollNumber && s.rollNumber.toLowerCase() === payload.rollNumber.toLowerCase())
+  );
+  if (!stu) {
+    throw new Error('Student identity not found.');
+  }
+
+  const reg = (dbObj.courseRegistrations || []).find((r) => r.studentId === stu.id);
+  const enrolledInSubject = Boolean(reg?.courses.some((c) => c.subjectId === qrSession.subjectId));
+  const matchesCohort =
+    (qrSession.sectionId && stu.sectionId === qrSession.sectionId) ||
+    (stu.departmentId === qrSession.departmentId &&
+      stu.semester === qrSession.semester &&
+      stu.section === qrSession.section);
+
+  if (!matchesCohort && !enrolledInSubject) {
+    throw new Error(
+      `Section mismatch: This QR session is for ${qrSession.subjectCode} (Sem ${qrSession.semester} Sec ${qrSession.section}).`
+    );
+  }
+
+  if (!qrSession.verifiedStudentIds.includes(stu.id)) {
+    qrSession.verifiedStudentIds = [...qrSession.verifiedStudentIds, stu.id];
+  }
+
+  // Upsert student Present status in attendanceRecords
+  const existingIdx = (dbObj.attendanceRecords || []).findIndex(
+    (r) =>
+      r.date === qrSession.date &&
+      r.subjectId === qrSession.subjectId &&
+      r.slotIndex === qrSession.slotIndex &&
+      ((qrSession.sectionId && r.sectionId === qrSession.sectionId) ||
+        (r.departmentId === qrSession.departmentId &&
+          r.semester === qrSession.semester &&
+          r.section === qrSession.section))
+  );
+
+  let record: AttendanceRecord;
+  if (existingIdx >= 0) {
+    const existing = dbObj.attendanceRecords![existingIdx];
+    const hasStu = existing.entries.some((e) => e.studentId === stu.id || e.rollNumber === stu.rollNumber);
+    const updatedEntries: AttendanceEntryItem[] = hasStu
+      ? existing.entries.map((e) =>
+          e.studentId === stu.id || e.rollNumber === stu.rollNumber
+            ? { ...e, status: 'Present' }
+            : e
+        )
+      : [
+          ...existing.entries,
+          { studentId: stu.id, rollNumber: stu.rollNumber, studentName: stu.name, status: 'Present' },
+        ];
+    record = { ...existing, entries: updatedEntries };
+    dbObj.attendanceRecords![existingIdx] = record;
+  } else {
+    const cohortStudents = (dbObj.students || []).filter(
+      (s) =>
+        (qrSession.sectionId && s.sectionId === qrSession.sectionId) ||
+        (s.departmentId === qrSession.departmentId &&
+          s.semester === qrSession.semester &&
+          s.section === qrSession.section)
+    );
+    const entries: AttendanceEntryItem[] =
+      cohortStudents.length > 0
+        ? cohortStudents.map((s) => ({
+            studentId: s.id,
+            rollNumber: s.rollNumber,
+            studentName: s.name,
+            status: s.id === stu.id ? 'Present' : 'Absent',
+          }))
+        : [{ studentId: stu.id, rollNumber: stu.rollNumber, studentName: stu.name, status: 'Present' }];
+    record = {
+      id: `att-qr-${Date.now()}-${randomHex(2)}`,
+      date: qrSession.date,
+      departmentId: qrSession.departmentId,
+      classId: qrSession.classId,
+      sectionId: qrSession.sectionId,
+      semester: qrSession.semester,
+      section: qrSession.section,
+      subjectId: qrSession.subjectId,
+      subjectCode: qrSession.subjectCode,
+      subjectName: qrSession.subjectName,
+      teacherId: qrSession.teacherId,
+      slotIndex: qrSession.slotIndex,
+      entries,
+      markedBy: `QR Verified (${qrSession.teacherName})`,
+      createdAt: new Date().toISOString(),
+    };
+    dbObj.attendanceRecords = [record, ...(dbObj.attendanceRecords || [])];
+  }
+
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, 'state');
+  return { qrSession, record, ...buildPublicAppState(dbObj) };
+}
+
+export async function autoGenerateExamDatesheetApi(
+  token: string,
+  payload: {
+    examType: 'Midterm' | 'Final' | 'Practical';
+    startDate: string;
+    departmentId?: string;
+    replaceExisting?: boolean;
+  }
+): Promise<{
+  exams: ExamNotification[];
+  seatingPlan: ExamSeatingEntry[];
+  notifiedPaidCount: number;
+  skippedUnpaidCount: number;
+  version: number;
+  state: AppState;
+}> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const publicStudents: StudentAccount[] = (dbObj.students || []).map(
+    ({ passwordHash: _ignored, ...rest }) => rest
+  );
+
+  const generated = generateClashFreeExamDatesheetAndSeating({
+    examType: payload.examType || 'Final',
+    startDate: payload.startDate || '2026-12-14',
+    departments: dbObj.departments,
+    subjects: dbObj.subjects,
+    rooms: dbObj.rooms,
+    students: publicStudents,
+    actorName: admin.fullName,
+    departmentId: payload.departmentId,
+  });
+
+  if (payload.replaceExisting !== false) {
+    if (payload.departmentId && payload.departmentId !== 'all') {
+      dbObj.examNotifications = [
+        ...generated.exams,
+        ...(dbObj.examNotifications || []).filter((e) => e.departmentId !== payload.departmentId),
+      ];
+      dbObj.examSeatingPlan = [
+        ...generated.seatingPlan,
+        ...(dbObj.examSeatingPlan || []).filter((s) => s.departmentId !== payload.departmentId),
+      ];
+    } else {
+      dbObj.examNotifications = generated.exams;
+      dbObj.examSeatingPlan = generated.seatingPlan;
+    }
+  } else {
+    dbObj.examNotifications = [...generated.exams, ...(dbObj.examNotifications || [])];
+    dbObj.examSeatingPlan = [...generated.seatingPlan, ...(dbObj.examSeatingPlan || [])];
+  }
+
+  const scopedStudents = publicStudents.filter((s) =>
+    payload.departmentId && payload.departmentId !== 'all' ? s.departmentId === payload.departmentId : true
+  );
+  const paidStudents = scopedStudents.filter((s) => s.feeStatus === 'Paid');
+  const skippedUnpaidCount = scopedStudents.length - paidStudents.length;
+  const nowIso = new Date().toISOString();
+
+  const logs: NotificationLogEntry[] = paidStudents.map((stu) => ({
+    id: `ntf-ds-${Date.now()}-${randomHex(2)}`,
+    recipientRole: 'STUDENT',
+    recipientId: stu.id,
+    recipientName: `${stu.name} (${stu.rollNumber})`,
+    recipientEmail: stu.email,
+    departmentId: stu.departmentId,
+    eventType: 'EXAM_NOTIFICATION',
+    subject: `${payload.examType || 'Final'} Datesheet & Seating Plan Published`,
+    message: `Your clash-free ${payload.examType || 'Final'} exam datesheet and room seating plan for Roll No ${stu.rollNumber} are now unlocked in your portal.`,
+    deliveryStatus: 'queued_no_smtp',
+    deliveryMode: 'outbox',
+    errorMessage: null,
+    actorName: admin.fullName,
+    createdAt: nowIso,
+  }));
+
+  if (logs.length > 0) {
+    dbObj.notificationLogs = [...logs, ...dbObj.notificationLogs].slice(0, 600);
+  }
+
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'AUTO_GENERATE_EXAM_DATESHEET',
+    'exams',
+    `Auto-generated ${generated.exams.length} clash-free ${payload.examType} exams and ${generated.seatingPlan.length} Paid-student seating allocations (${skippedUnpaidCount} Unpaid excluded).`
+  );
+  saveLocalDb(dbObj, 'notifications');
+
+  return {
+    exams: generated.exams,
+    seatingPlan: generated.seatingPlan,
+    notifiedPaidCount: paidStudents.length,
+    skippedUnpaidCount,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function performEmergencyScheduleActionApi(
+  token: string,
+  payload:
+    | { action: 'cancel_class'; entryId: string; reason?: string }
+    | { action: 'change_room'; entryId: string; newRoomId: string; reason?: string }
+    | { action: 'assign_substitute'; entryId: string; substituteTeacherId: string; reason?: string }
+    | {
+        action: 'extra_class';
+        departmentId: string;
+        subjectId: string;
+        teacherId: string;
+        roomId: string;
+        day: DayOfWeek;
+        slotIndex: number;
+        shift: ShiftType;
+        semester: number;
+        section: string;
+        reason?: string;
+      }
+): Promise<{ mobileAlert: MobilePushAlert; version: number; state: AppState }> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminOrMobileEmergencyCtx(dbObj, token);
+  const nowIso = new Date().toISOString();
+  const slots = getEffectiveTimeSlots({ shiftConfig: dbObj.settings.shiftConfig });
+  const slotLabel = (idx: number) => slots.find((s) => s.index === idx)?.label || `Slot #${idx + 1}`;
+
+  let alert: MobilePushAlert;
+
+  if (payload.action === 'cancel_class') {
+    const entry = dbObj.timetable.find((e) => e.id === payload.entryId);
+    if (!entry) throw new Error('Scheduled class not found.');
+    const sub = dbObj.subjects.find((s) => s.id === entry.subjectId);
+    const teacher = dbObj.teachers.find((t) => t.id === entry.teacherId);
+    dbObj.timetable = dbObj.timetable.filter((e) => e.id !== payload.entryId);
+
+    const msg = `CLASS CANCELED: ${sub?.code || entry.subjectId} (${sub?.name || 'Lecture'}) for Sem ${entry.semester} Sec ${entry.section || 'A'} on ${entry.day} (${slotLabel(entry.slotIndex)}) with ${teacher?.name || 'Faculty'} has been canceled.${payload.reason ? ` Note: ${payload.reason}` : ''}`;
+    alert = {
+      id: `mba-can-${Date.now()}`,
+      title: `Class Canceled · ${sub?.code || 'Lecture'}`,
+      message: msg,
+      category: 'cancel',
+      departmentId: entry.departmentId,
+      semester: entry.semester,
+      section: entry.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: admin.fullName,
+      createdAt: nowIso,
+    };
+  } else if (payload.action === 'change_room') {
+    const entry = dbObj.timetable.find((e) => e.id === payload.entryId);
+    if (!entry) throw new Error('Scheduled class not found.');
+    const newRoom = dbObj.rooms.find((r) => r.id === payload.newRoomId);
+    if (!newRoom) throw new Error('Selected target room not found.');
+    const roomClash = dbObj.timetable.find(
+      (e) =>
+        e.id !== entry.id &&
+        e.day === entry.day &&
+        e.slotIndex === entry.slotIndex &&
+        e.roomId === newRoom.id
+    );
+    if (roomClash) {
+      throw new Error(`Room clash: ${newRoom.code} is already occupied at ${entry.day} ${slotLabel(entry.slotIndex)}.`);
+    }
+    const oldRoom = dbObj.rooms.find((r) => r.id === entry.roomId);
+    const sub = dbObj.subjects.find((s) => s.id === entry.subjectId);
+    entry.roomId = newRoom.id;
+
+    const msg = `ROOM CHANGED: ${sub?.code || 'Class'} (Sem ${entry.semester} Sec ${entry.section || 'A'}) on ${entry.day} (${slotLabel(entry.slotIndex)}) moved from ${oldRoom?.code || 'previous room'} to ${newRoom.code} (${newRoom.name}).`;
+    alert = {
+      id: `mba-rm-${Date.now()}`,
+      title: `Room Changed · ${sub?.code || 'Class'} -> ${newRoom.code}`,
+      message: msg,
+      category: 'room_change',
+      departmentId: entry.departmentId,
+      semester: entry.semester,
+      section: entry.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: admin.fullName,
+      createdAt: nowIso,
+    };
+  } else if (payload.action === 'assign_substitute') {
+    const entry = dbObj.timetable.find((e) => e.id === payload.entryId);
+    if (!entry) throw new Error('Scheduled class not found.');
+    const subTeacher = dbObj.teachers.find((t) => t.id === payload.substituteTeacherId);
+    if (!subTeacher) throw new Error('Substitute teacher not found.');
+    const teacherBusy = dbObj.timetable.find(
+      (e) =>
+        e.id !== entry.id &&
+        e.day === entry.day &&
+        e.slotIndex === entry.slotIndex &&
+        e.teacherId === subTeacher.id
+    );
+    if (teacherBusy) {
+      throw new Error(`${subTeacher.name} already has another class on ${entry.day} ${slotLabel(entry.slotIndex)}.`);
+    }
+    const sub = dbObj.subjects.find((s) => s.id === entry.subjectId);
+    const origTeacher = dbObj.teachers.find((t) => t.id === (entry.originalTeacherId || entry.teacherId));
+    entry.originalTeacherId = entry.originalTeacherId || entry.teacherId;
+    entry.teacherId = subTeacher.id;
+    entry.isSubstitute = true;
+
+    const msg = `SUBSTITUTE ASSIGNED: ${subTeacher.name} will take ${sub?.code || 'Class'} (Sem ${entry.semester} Sec ${entry.section || 'A'}) on ${entry.day} (${slotLabel(entry.slotIndex)}) instead of ${origTeacher?.name || 'Faculty'}.`;
+    alert = {
+      id: `mba-sub-${Date.now()}`,
+      title: `Substitute: ${subTeacher.name} (${sub?.code || 'Class'})`,
+      message: msg,
+      category: 'schedule_change',
+      departmentId: entry.departmentId,
+      semester: entry.semester,
+      section: entry.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: admin.fullName,
+      createdAt: nowIso,
+    };
+  } else {
+    const sub = dbObj.subjects.find((s) => s.id === payload.subjectId);
+    const teacher = dbObj.teachers.find((t) => t.id === payload.teacherId);
+    const room = dbObj.rooms.find((r) => r.id === payload.roomId);
+    if (!sub || !teacher || !room) {
+      throw new Error('Subject, teacher, and room are required for an extra class.');
+    }
+    const roomBusy = dbObj.timetable.find(
+      (e) => e.day === payload.day && e.slotIndex === payload.slotIndex && e.roomId === room.id
+    );
+    if (roomBusy) throw new Error(`${room.code} is already booked on ${payload.day} ${slotLabel(payload.slotIndex)}.`);
+    const tBusy = dbObj.timetable.find(
+      (e) => e.day === payload.day && e.slotIndex === payload.slotIndex && e.teacherId === teacher.id
+    );
+    if (tBusy) throw new Error(`${teacher.name} already teaches another class at that slot.`);
+
+    const newEntry: TimetableEntry = {
+      id: `tt-extra-${Date.now()}-${randomHex(2)}`,
+      departmentId: payload.departmentId || sub.departmentId,
+      semester: Number(payload.semester) || sub.semester,
+      section: payload.section || sub.section || 'A',
+      shift: payload.shift || sub.shift,
+      day: payload.day,
+      slotIndex: Number(payload.slotIndex),
+      subjectId: sub.id,
+      teacherId: teacher.id,
+      roomId: room.id,
+      sessionType: sub.isLab ? 'Lab' : 'Theory',
+    };
+    dbObj.timetable = [...dbObj.timetable, newEntry];
+
+    const msg = `EXTRA CLASS SCHEDULED: ${sub.code} ${sub.name} (Sem ${newEntry.semester} Sec ${newEntry.section}) on ${newEntry.day} (${slotLabel(newEntry.slotIndex)}) in ${room.code} by ${teacher.name}.`;
+    alert = {
+      id: `mba-ext-${Date.now()}`,
+      title: `Extra Class · ${sub.code} (${room.code})`,
+      message: msg,
+      category: 'extra_class',
+      departmentId: newEntry.departmentId,
+      semester: newEntry.semester,
+      section: newEntry.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: admin.fullName,
+      createdAt: nowIso,
+    };
+  }
+
+  dbObj.mobileAlerts = [alert, ...(dbObj.mobileAlerts || [])].slice(0, 200);
+  dbObj.notices = [
+    {
+      id: `not-alert-${Date.now()}`,
+      title: alert.title,
+      body: alert.message,
+      category: 'Academic',
+      audience: 'All',
+      departmentId: alert.departmentId || null,
+      isPinned: true,
+      postedBy: admin.fullName,
+      createdAt: nowIso,
+    },
+    ...(dbObj.notices || []),
+  ];
+
+  bumpVersion(dbObj);
+  appendAuditLog(dbObj, admin, 'EMERGENCY_SCHEDULE_ACTION', 'timetable', alert.message, null, alert.departmentId);
+  saveLocalDb(dbObj, 'state');
+
+  return { mobileAlert: alert, ...buildPublicAppState(dbObj) };
 }
 
 

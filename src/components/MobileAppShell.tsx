@@ -1,30 +1,41 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
   BookOpen,
   Calendar,
   CalendarDays,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   GraduationCap,
   Laptop,
+  Lock,
   LogOut,
   MapPin,
   MessageSquare,
   Printer,
+  QrCode,
+  RefreshCw,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Star,
   User,
   Users,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
 import type {
   AppState,
   AuthSession,
+  CourseRegistrationTag,
   DayOfWeek,
+  MobilePushAlert,
+  QrAttendanceSession,
   ShiftType,
   StudentPortalData,
   TeacherFeedbackEntry,
@@ -61,6 +72,30 @@ interface MobileAppShellProps {
     semester?: number;
     section?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onCreateQrSession?: (payload: {
+    teacherId: string;
+    subjectId: string;
+    departmentId: string;
+    classId: string;
+    sectionId: string;
+    semester: number;
+    section: string;
+    slotIndex: number;
+    day: DayOfWeek;
+    date?: string;
+    roomId?: string;
+    rotationSeconds?: number;
+  }) => Promise<{ ok: boolean; qrSession?: QrAttendanceSession; error?: string }>;
+  onScanQrToken?: (payload: {
+    token: string;
+    studentId?: string;
+    rollNumber?: string;
+  }) => Promise<{ ok: boolean; qrSession?: QrAttendanceSession; error?: string }>;
+  onSaveCourseRegistration?: (payload: {
+    studentId: string;
+    selectedCourses: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
+    maxCreditHours?: number;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 type MobileTab = 'daily' | 'weekly' | 'subjects' | 'notices' | 'feedback';
@@ -86,17 +121,143 @@ function formatTeacherShift(shift?: string): string {
   return `${shift ?? 'Morning'} Shift`;
 }
 
+export type EmergencyScheduleActionPayload =
+  | { action: 'cancel_class'; entryId: string; reason?: string }
+  | { action: 'change_room'; entryId: string; newRoomId: string; reason?: string }
+  | { action: 'assign_substitute'; entryId: string; substituteTeacherId: string; reason?: string }
+  | {
+      action: 'extra_class';
+      departmentId: string;
+      subjectId: string;
+      teacherId: string;
+      roomId: string;
+      day: DayOfWeek;
+      slotIndex: number;
+      shift: ShiftType;
+      semester: number;
+      section: string;
+      reason?: string;
+    };
+
 export const MobileAdminBlockedScreen: React.FC<{
   state?: AppState;
   onSwitchRole: () => void;
   onOpenFrontPage: () => void;
-}> = ({ state, onSwitchRole, onOpenFrontPage }) => {
+  onEmergencyAction?: (
+    payload: EmergencyScheduleActionPayload
+  ) => Promise<{ ok: boolean; mobileAlert?: MobilePushAlert; error?: string }>;
+}> = ({ state, onSwitchRole, onOpenFrontPage, onEmergencyAction }) => {
   const brand = getBrandTheme(state);
   const deptsCount = state?.departments.length ?? 0;
   const classesCount = state?.classes?.length ?? 0;
   const teachersCount = state?.teachers.length ?? 0;
+  const timetable = state?.timetable ?? [];
+  const subjects = state?.subjects ?? [];
+  const teachers = state?.teachers ?? [];
+  const rooms = state?.rooms ?? [];
+  const slots = useMemo(
+    () => (state ? getEffectiveTimeSlots(state) : []),
+    [state]
+  );
+
+  const [emMode, setEmMode] = useState<'modify' | 'extra'>('modify');
+  const [selectedEntryId, setSelectedEntryId] = useState<string>(timetable[0]?.id || '');
+  const [modifyType, setModifyType] = useState<'cancel_class' | 'change_room' | 'assign_substitute'>(
+    'cancel_class'
+  );
+  const [targetRoomId, setTargetRoomId] = useState<string>(rooms[0]?.id || '');
+  const [targetTeacherId, setTargetTeacherId] = useState<string>(teachers[0]?.id || '');
+  const [extraSubjectId, setExtraSubjectId] = useState<string>(subjects[0]?.id || '');
+  const [extraTeacherId, setExtraTeacherId] = useState<string>(teachers[0]?.id || '');
+  const [extraRoomId, setExtraRoomId] = useState<string>(rooms[0]?.id || '');
+  const [extraDay, setExtraDay] = useState<DayOfWeek>('Monday');
+  const [extraSlotIdx, setExtraSlotIdx] = useState<number>(slots[0]?.index ?? 0);
+  const [emReason, setEmReason] = useState<string>('');
+  const [emBusy, setEmBusy] = useState<boolean>(false);
+  const [emError, setEmError] = useState<string | null>(null);
+  const [lastAlert, setLastAlert] = useState<MobilePushAlert | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const activeEntry = timetable.find((e) => e.id === selectedEntryId) || timetable[0];
+  const recentAlerts = state?.mobileAlerts ?? [];
+
+  const handleCopyAlert = (id: string, text: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId(null), 1800);
+    }
+  };
+
+  const handleTriggerEmergency = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onEmergencyAction) return;
+    setEmBusy(true);
+    setEmError(null);
+
+    let res: { ok: boolean; mobileAlert?: MobilePushAlert; error?: string };
+    if (emMode === 'modify') {
+      if (!activeEntry) {
+        setEmBusy(false);
+        setEmError('No scheduled lecture selected.');
+        return;
+      }
+      if (modifyType === 'cancel_class') {
+        res = await onEmergencyAction({
+          action: 'cancel_class',
+          entryId: activeEntry.id,
+          reason: emReason.trim() || undefined,
+        });
+      } else if (modifyType === 'change_room') {
+        res = await onEmergencyAction({
+          action: 'change_room',
+          entryId: activeEntry.id,
+          newRoomId: targetRoomId || rooms[0]?.id || '',
+          reason: emReason.trim() || undefined,
+        });
+      } else {
+        res = await onEmergencyAction({
+          action: 'assign_substitute',
+          entryId: activeEntry.id,
+          substituteTeacherId: targetTeacherId || teachers[0]?.id || '',
+          reason: emReason.trim() || undefined,
+        });
+      }
+    } else {
+      const sub = subjects.find((s) => s.id === extraSubjectId) || subjects[0];
+      if (!sub) {
+        setEmBusy(false);
+        setEmError('No subject found for extra class.');
+        return;
+      }
+      res = await onEmergencyAction({
+        action: 'extra_class',
+        departmentId: sub.departmentId,
+        subjectId: sub.id,
+        teacherId: extraTeacherId || sub.teacherId || teachers[0]?.id || '',
+        roomId: extraRoomId || rooms[0]?.id || '',
+        day: extraDay,
+        slotIndex: extraSlotIdx,
+        shift: sub.shift,
+        semester: sub.semester,
+        section: sub.section || 'A',
+        reason: emReason.trim() || undefined,
+      });
+    }
+
+    setEmBusy(false);
+    if (!res.ok) {
+      setEmError(res.error || 'Could not execute emergency action.');
+      return;
+    }
+    if (res.mobileAlert) {
+      setLastAlert(res.mobileAlert);
+    }
+    setEmReason('');
+  };
+
   return (
-    <div className="min-h-[100dvh] oceanic-page-bg flex flex-col justify-between p-5">
+    <div className="min-h-[100dvh] oceanic-page-bg flex flex-col justify-between p-4 sm:p-5 space-y-5">
       <header className="flex items-center justify-between">
         <div className="flex items-center gap-2.5 min-w-0">
           <UniversityBrandMark state={state} size="md" />
@@ -113,23 +274,266 @@ export const MobileAdminBlockedScreen: React.FC<{
         </button>
       </header>
 
-      <main className="my-auto py-8">
+      <main className="space-y-4">
+        {/* Emergency Mobile Admin Control Panel */}
+        {state && onEmergencyAction && (
+          <section className="rounded-3xl border border-amber-300 bg-white p-5 shadow-md space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#B45309]">
+                <ShieldAlert className="h-4 w-4 text-[#D97706]" aria-hidden="true" />
+                <span>Emergency Mobile Admin Controls</span>
+              </div>
+              <span className="text-[11px] font-bold text-slate-500">Live Timetable + Push</span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-[#F8FAFC] p-1">
+              <button
+                type="button"
+                onClick={() => setEmMode('modify')}
+                className={`min-h-[38px] rounded-lg text-xs font-extrabold cursor-pointer ${
+                  emMode === 'modify' ? 'bg-[#0F294A] text-white' : 'text-slate-600'
+                }`}
+              >
+                Modify Lecture
+              </button>
+              <button
+                type="button"
+                onClick={() => setEmMode('extra')}
+                className={`min-h-[38px] rounded-lg text-xs font-extrabold cursor-pointer ${
+                  emMode === 'extra' ? 'bg-[#0F294A] text-white' : 'text-slate-600'
+                }`}
+              >
+                Extra Class
+              </button>
+            </div>
+
+            <form onSubmit={handleTriggerEmergency} className="space-y-3 text-xs">
+              {emMode === 'modify' ? (
+                <>
+                  <div>
+                    <label className="block font-bold text-[#0F294A] mb-1">Scheduled Class</label>
+                    <select
+                      value={activeEntry?.id || ''}
+                      onChange={(e) => setSelectedEntryId(e.target.value)}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-[#0F172A]"
+                    >
+                      {timetable.length === 0 ? (
+                        <option value="">No scheduled lectures</option>
+                      ) : (
+                        timetable.slice(0, 60).map((entry) => {
+                          const sub = subjects.find((s) => s.id === entry.subjectId);
+                          const rm = rooms.find((r) => r.id === entry.roomId);
+                          const sl = slots.find((s) => s.index === entry.slotIndex);
+                          return (
+                            <option key={entry.id} value={entry.id}>
+                              {entry.day.slice(0, 3)} {sl?.startTime || ''} · {sub?.code || entry.subjectId} (Sem {entry.semester} {entry.section || 'A'}) · {rm?.code || entry.roomId}
+                            </option>
+                          );
+                        })
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-[#0F294A] mb-1">Emergency Action</label>
+                    <select
+                      value={modifyType}
+                      onChange={(e) =>
+                        setModifyType(
+                          e.target.value as 'cancel_class' | 'change_room' | 'assign_substitute'
+                        )
+                      }
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-[#0F172A]"
+                    >
+                      <option value="cancel_class">Cancel Class &amp; Notify Students</option>
+                      <option value="change_room">Change Room Immediately</option>
+                      <option value="assign_substitute">Assign Substitute Teacher</option>
+                    </select>
+                  </div>
+
+                  {modifyType === 'change_room' && (
+                    <div>
+                      <label className="block font-bold text-[#0F294A] mb-1">New Room</label>
+                      <select
+                        value={targetRoomId}
+                        onChange={(e) => setTargetRoomId(e.target.value)}
+                        className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold"
+                      >
+                        {rooms.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.code} — {r.name} ({r.capacity} seats)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {modifyType === 'assign_substitute' && (
+                    <div>
+                      <label className="block font-bold text-[#0F294A] mb-1">Substitute Faculty</label>
+                      <select
+                        value={targetTeacherId}
+                        onChange={(e) => setTargetTeacherId(e.target.value)}
+                        className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold"
+                      >
+                        {teachers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({t.employeeCode})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block font-bold text-[#0F294A] mb-1">Subject</label>
+                    <select
+                      value={extraSubjectId}
+                      onChange={(e) => setExtraSubjectId(e.target.value)}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold"
+                    >
+                      {subjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.code} — {s.name} (Sem {s.semester} {s.section || 'A'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={extraTeacherId}
+                      onChange={(e) => setExtraTeacherId(e.target.value)}
+                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
+                    >
+                      {teachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={extraRoomId}
+                      onChange={(e) => setExtraRoomId(e.target.value)}
+                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
+                    >
+                      {rooms.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.code} ({r.capacity})
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={extraDay}
+                      onChange={(e) => setExtraDay(e.target.value as DayOfWeek)}
+                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
+                    >
+                      {DAYS.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={extraSlotIdx}
+                      onChange={(e) => setExtraSlotIdx(Number(e.target.value))}
+                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold tabular-nums"
+                    >
+                      {slots.map((sl) => (
+                        <option key={sl.index} value={sl.index}>
+                          {sl.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+
+              <input
+                type="text"
+                value={emReason}
+                onChange={(e) => setEmReason(e.target.value)}
+                placeholder="Reason / quick note for students & teachers (optional)"
+                className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium"
+              />
+
+              {emError && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
+                  {emError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={emBusy}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#D97706] px-4 text-xs font-extrabold text-white hover:bg-[#B45309] disabled:opacity-50 cursor-pointer"
+              >
+                <Bell className="h-4 w-4" aria-hidden="true" />
+                {emBusy ? 'Dispatching Alert...' : 'Apply Emergency Change & Push Alert'}
+              </button>
+            </form>
+
+            {(lastAlert || recentAlerts.length > 0) && (
+              <div className="space-y-2 border-t border-slate-200 pt-3">
+                <p className="text-[11px] font-extrabold text-[#0F294A]">
+                  Instant Push &amp; WhatsApp Broadcast
+                </p>
+                {[...(lastAlert ? [lastAlert] : []), ...recentAlerts.filter((a) => a.id !== lastAlert?.id)]
+                  .slice(0, 3)
+                  .map((al) => (
+                    <div
+                      key={al.id}
+                      className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2 text-xs"
+                    >
+                      <p className="font-extrabold text-[#0F294A]">{al.title}</p>
+                      <p className="text-slate-700">{al.message}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <a
+                          href={`https://wa.me/?text=${encodeURIComponent(al.whatsappText || al.message)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white"
+                        >
+                          <Send className="h-3 w-3" aria-hidden="true" />
+                          Share WhatsApp
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyAlert(al.id, al.whatsappText || al.message)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0F294A]"
+                        >
+                          {copiedId === al.id ? (
+                            <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          {copiedId === al.id ? 'Copied!' : 'Copy Alert'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </section>
+        )}
+
         <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-md text-center space-y-4">
           <div
             style={{ backgroundColor: brand.primaryColor }}
-            className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl text-amber-300"
+            className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl text-amber-300"
           >
-            <Laptop className="h-7 w-7" aria-hidden="true" />
+            <Laptop className="h-6 w-6" aria-hidden="true" />
           </div>
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-[#B45309]">
-              Admin Portal · Website Managed
+              Full Admin Config · Website Managed
             </p>
-            <h1 className="mt-1 font-display text-xl font-extrabold text-[#0F294A]">
-              Full Admin runs on Website
+            <h1 className="mt-1 font-display text-lg font-extrabold text-[#0F294A]">
+              Heavy Setup Runs on Web Portal
             </h1>
           </div>
-          <p className="text-sm font-medium leading-relaxed text-slate-600">
+          <p className="text-xs font-medium leading-relaxed text-slate-600">
             {MOBILE_ADMIN_RESTRICTION_MESSAGE}
           </p>
           {state && (
@@ -148,7 +552,7 @@ export const MobileAdminBlockedScreen: React.FC<{
               </div>
             </div>
           )}
-          <div className="pt-2 space-y-2.5">
+          <div className="pt-1 space-y-2.5">
             <button
               type="button"
               onClick={onSwitchRole}
@@ -162,11 +566,13 @@ export const MobileAdminBlockedScreen: React.FC<{
       </main>
 
       <footer className="text-center text-xs font-medium text-slate-500">
-        {brand.name} Android / Mobile App · Teacher &amp; Student Full Access
+        {brand.name} Mobile App · Emergency Admin &amp; Teacher/Student Access
       </footer>
     </div>
   );
 };
+
+export const EmergencyMobileAdminPanel = MobileAdminBlockedScreen;
 
 export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   state,
@@ -177,6 +583,9 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   feedbackList = [],
   ratingSummaries = [],
   onSubmitFeedback,
+  onCreateQrSession,
+  onScanQrToken,
+  onSaveCourseRegistration,
 }) => {
   const isTeacher = session.role === 'teacher';
   const {
@@ -210,6 +619,23 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   const [fbAnonymous, setFbAnonymous] = useState<boolean>(true);
   const [fbSubmitting, setFbSubmitting] = useState<boolean>(false);
   const [fbStatus, setFbStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Mobile Anti-Proxy QR & Course Registration State
+  const [qrSubjectId, setQrSubjectId] = useState<string>('');
+  const [qrRotationSeconds, setQrRotationSeconds] = useState<number>(25);
+  const [qrSession, setQrSession] = useState<QrAttendanceSession | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [qrBusy, setQrBusy] = useState<boolean>(false);
+  const [qrNowMs, setQrNowMs] = useState<number>(() => Date.now());
+  const [stuQrToken, setStuQrToken] = useState<string>('');
+  const [stuQrRoll, setStuQrRoll] = useState<string>(session.rollNumber || '');
+  const [stuQrBusy, setStuQrBusy] = useState<boolean>(false);
+  const [stuQrResult, setStuQrResult] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [mobCourseMap, setMobCourseMap] = useState<
+    Record<string, { selected: boolean; tag: CourseRegistrationTag }>
+  >({});
+  const [mobCourseMsg, setMobCourseMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [mobCourseBusy, setMobCourseBusy] = useState<boolean>(false);
 
   const [studentPrefs, setStudentPrefs] = useState<StudentClassPrefs>(() => {
     const fallback: StudentClassPrefs = {
@@ -397,6 +823,126 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
     if (!isTeacher || !currentTeacher) return [];
     return subjects.filter((s) => s.teacherId === currentTeacher.id);
   }, [isTeacher, currentTeacher, subjects]);
+
+  const activeQrTargetSubject = useMemo(() => {
+    if (!isTeacher) return undefined;
+    return (
+      assignedTeacherSubjects.find((s) => s.id === qrSubjectId) || assignedTeacherSubjects[0]
+    );
+  }, [isTeacher, assignedTeacherSubjects, qrSubjectId]);
+
+  const syncedMobQrSession = useMemo(() => {
+    if (qrSession) {
+      const fresh = (state.qrSessions ?? []).find((q) => q.id === qrSession.id);
+      return fresh || qrSession;
+    }
+    if (!activeQrTargetSubject) return null;
+    return (
+      (state.qrSessions ?? []).find(
+        (q) =>
+          q.subjectId === activeQrTargetSubject.id &&
+          Date.parse(q.expiresAt) > Date.now()
+      ) || null
+    );
+  }, [qrSession, state.qrSessions, activeQrTargetSubject]);
+
+  const mobQrRemaining = useMemo(() => {
+    if (!syncedMobQrSession) return 0;
+    return Math.max(0, Math.ceil((Date.parse(syncedMobQrSession.expiresAt) - qrNowMs) / 1000));
+  }, [syncedMobQrSession, qrNowMs]);
+
+  useEffect(() => {
+    if (!syncedMobQrSession) {
+      setQrDataUrl('');
+      return;
+    }
+    let active = true;
+    QRCode.toDataURL(syncedMobQrSession.token, { width: 180, margin: 1 })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [syncedMobQrSession]);
+
+  useEffect(() => {
+    if (!syncedMobQrSession) return;
+    const id = window.setInterval(() => setQrNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [syncedMobQrSession]);
+
+  useEffect(() => {
+    if (!portalData) return;
+    const next: Record<string, { selected: boolean; tag: CourseRegistrationTag }> = {};
+    if (portalData.courseRegistration && portalData.courseRegistration.courses.length > 0) {
+      for (const c of portalData.courseRegistration.courses) {
+        next[c.subjectId] = { selected: true, tag: c.tag };
+      }
+    } else {
+      for (const s of portalData.subjects) {
+        next[s.id] = { selected: true, tag: 'Regular' };
+      }
+    }
+    setMobCourseMap(next);
+  }, [portalData]);
+
+  const handleGenerateMobQr = useCallback(async () => {
+    if (!onCreateQrSession || !activeQrTargetSubject || !currentTeacher || qrBusy) return;
+    setQrBusy(true);
+    const res = await onCreateQrSession({
+      teacherId: currentTeacher.id,
+      subjectId: activeQrTargetSubject.id,
+      departmentId: activeQrTargetSubject.departmentId,
+      classId: activeQrTargetSubject.classId || '',
+      sectionId: activeQrTargetSubject.sectionId || '',
+      semester: activeQrTargetSubject.semester,
+      section: activeQrTargetSubject.section || 'A',
+      slotIndex: 0,
+      day: selectedDay,
+      date: new Date().toISOString().slice(0, 10),
+      rotationSeconds: qrRotationSeconds,
+    });
+    setQrBusy(false);
+    if (res.ok && res.qrSession) {
+      setQrSession(res.qrSession);
+      setQrNowMs(Date.now());
+    }
+  }, [onCreateQrSession, activeQrTargetSubject, currentTeacher, qrBusy, selectedDay, qrRotationSeconds]);
+
+  const mobFeedbackSubjects = useMemo(() => {
+    if (portalData?.subjects && portalData.subjects.length > 0) return portalData.subjects;
+    const targetSec = effectiveSection;
+    return subjects.filter((s) => {
+      const subSec = (s.section || 'A').trim() || 'A';
+      if (activeSectionObj && s.sectionId) return s.sectionId === activeSectionObj.id;
+      if (activeClassObj && s.classId) return s.classId === activeClassObj.id && subSec === targetSec;
+      return (
+        s.departmentId === effectiveDeptId &&
+        s.semester === studentPrefs.semester &&
+        subSec === targetSec &&
+        s.shift === studentPrefs.shift
+      );
+    });
+  }, [portalData, subjects, activeSectionObj, activeClassObj, effectiveDeptId, studentPrefs.semester, studentPrefs.shift, effectiveSection]);
+
+  const eligibleFeedbackTeachers = useMemo(() => {
+    const ids = new Set(mobFeedbackSubjects.map((s) => s.teacherId).filter(Boolean));
+    if (ids.size > 0) return teachers.filter((t) => ids.has(t.id));
+    if (portalData) return [];
+    return teachers;
+  }, [mobFeedbackSubjects, teachers, portalData]);
+
+  const activeMobFeedbackWindowOpen = useMemo(() => {
+    const fw = state.feedbackWindow;
+    if (!fw) return true;
+    if (!fw.isOpen) return false;
+    const s = Date.parse(fw.startsAt);
+    const e = Date.parse(fw.endsAt);
+    const now = Date.now();
+    return !Number.isNaN(s) && !Number.isNaN(e) && now >= s && now <= e;
+  }, [state.feedbackWindow]);
 
   const studentClassSubjects = useMemo(() => {
     const base =
@@ -915,6 +1461,152 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                 dayEntries.map((entry) => renderScheduleCard(entry, false))
               )}
             </section>
+
+            {/* Mobile Dynamic Anti-Proxy QR Attendance */}
+            {isTeacher && onCreateQrSession && activeQrTargetSubject && (
+              <section className="rounded-2xl border border-blue-200 bg-white p-4 shadow-xs space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-[#0F294A]">
+                    <QrCode className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+                    <span>Live Anti-Proxy QR Attendance</span>
+                  </div>
+                  <select
+                    value={qrRotationSeconds}
+                    onChange={(e) => setQrRotationSeconds(Number(e.target.value))}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold"
+                  >
+                    <option value={15}>15s</option>
+                    <option value={25}>25s</option>
+                    <option value={45}>45s</option>
+                  </select>
+                </div>
+                <div className="flex gap-2">
+                  <select
+                    value={activeQrTargetSubject.id}
+                    onChange={(e) => setQrSubjectId(e.target.value)}
+                    className="flex-1 min-h-[40px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold"
+                  >
+                    {assignedTeacherSubjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.code} (Sem {s.semester} {s.section || 'A'})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateMobQr()}
+                    disabled={qrBusy}
+                    className="min-h-[40px] rounded-xl bg-[#0F294A] px-3 text-xs font-extrabold text-white"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 inline mr-1 ${qrBusy ? 'animate-spin' : ''}`} />
+                    {syncedMobQrSession ? 'Rotate' : 'Start QR'}
+                  </button>
+                </div>
+                {syncedMobQrSession && (
+                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                    {qrDataUrl && (
+                      <img
+                        src={qrDataUrl}
+                        alt="Class QR Code"
+                        className="h-24 w-24 rounded-lg border border-slate-200 bg-white p-1"
+                      />
+                    )}
+                    <div className="text-xs space-y-1">
+                      <p className="font-mono font-extrabold text-[#0F294A]">
+                        {syncedMobQrSession.token}
+                      </p>
+                      <p
+                        className={`font-mono font-bold tabular-nums ${
+                          mobQrRemaining > 0 ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {mobQrRemaining > 0 ? `${mobQrRemaining}s left` : 'Expired'}
+                      </p>
+                      <p className="text-[11px] font-bold text-[#1D4ED8]">
+                        {syncedMobQrSession.verifiedStudentIds.length} checked in
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {!isTeacher && onScanQrToken && (
+              <section className="rounded-2xl border border-blue-200 bg-white p-4 shadow-xs space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[#0F294A]">
+                  <QrCode className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+                  <span>QR Attendance Check-In</span>
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!stuQrToken.trim()) return;
+                    setStuQrBusy(true);
+                    setStuQrResult(null);
+                    const res = await onScanQrToken({
+                      token: stuQrToken.trim(),
+                      studentId: session.studentId,
+                      rollNumber: session.rollNumber || stuQrRoll.trim() || undefined,
+                    });
+                    setStuQrBusy(false);
+                    if (!res.ok) {
+                      setStuQrResult({ type: 'err', text: res.error || 'Invalid or expired QR.' });
+                      return;
+                    }
+                    setStuQrToken('');
+                    setStuQrResult({
+                      type: 'ok',
+                      text: `Verified Present for ${res.qrSession?.subjectCode || 'class'}!`,
+                    });
+                  }}
+                  className="space-y-2"
+                >
+                  {!session.rollNumber && (
+                    <input
+                      type="text"
+                      required
+                      value={stuQrRoll}
+                      onChange={(e) => setStuQrRoll(e.target.value.toUpperCase())}
+                      placeholder="Roll Number (e.g. BSCS-F26-001)"
+                      className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs font-bold"
+                    />
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={stuQrToken}
+                      onChange={(e) => setStuQrToken(e.target.value.toUpperCase())}
+                      placeholder="Enter Live QR Token"
+                      className="flex-1 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs font-bold"
+                    />
+                    <button
+                      type="submit"
+                      disabled={stuQrBusy}
+                      className="min-h-[40px] rounded-xl bg-[#0F294A] px-3.5 text-xs font-extrabold text-white"
+                    >
+                      {stuQrBusy ? '...' : 'Verify'}
+                    </button>
+                  </div>
+                </form>
+                {stuQrResult && (
+                  <p
+                    className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ${
+                      stuQrResult.type === 'ok'
+                        ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-800 border border-rose-200'
+                    }`}
+                  >
+                    {stuQrResult.type === 'ok' ? (
+                      <ShieldCheck className="h-4 w-4 shrink-0" />
+                    ) : (
+                      <Lock className="h-4 w-4 shrink-0" />
+                    )}
+                    {stuQrResult.text}
+                  </p>
+                )}
+              </section>
+            )}
           </>
         )}
 
@@ -1250,6 +1942,130 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                     })
                   )}
                 </div>
+
+                {portalData && (
+                  <div className="space-y-3 pt-2">
+                    {portalData.semesterPackage && (
+                      <div className="rounded-2xl border border-blue-200 bg-[#EFF6FF]/70 p-4 text-xs space-y-1">
+                        <p className="font-extrabold text-[#0F294A]">
+                          Semester Package ({portalData.semesterPackage.academicTerm})
+                        </p>
+                        <p className="font-mono text-[#1D4ED8] font-bold">
+                          {portalData.semesterPackage.startDate} → {portalData.semesterPackage.endDate}
+                        </p>
+                        <p className="text-slate-600">
+                          {portalData.semesterPackage.subjectsCount} Courses ·{' '}
+                          {portalData.semesterPackage.timetableSessions} Weekly Sessions
+                        </p>
+                      </div>
+                    )}
+
+                    {onSaveCourseRegistration && (
+                      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="font-display text-sm font-extrabold text-[#0F294A]">
+                            Course &amp; Credit Registration (21 CH Max)
+                          </h2>
+                          <span className="font-mono text-xs font-extrabold text-[#1D4ED8] tabular-nums">
+                            {portalData.subjects.reduce((sum, s) => {
+                              const cfg = mobCourseMap[s.id];
+                              return cfg?.selected ? sum + Math.max(1, s.lecturesPerWeek || 3) : sum;
+                            }, 0)}{' '}
+                            / 21 CH
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {portalData.subjects.map((sub) => {
+                            const cfg = mobCourseMap[sub.id] || {
+                              selected: false,
+                              tag: 'Regular' as CourseRegistrationTag,
+                            };
+                            return (
+                              <div
+                                key={sub.id}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-2.5 text-xs"
+                              >
+                                <label className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={cfg.selected}
+                                    onChange={(e) =>
+                                      setMobCourseMap((prev) => ({
+                                        ...prev,
+                                        [sub.id]: {
+                                          selected: e.target.checked,
+                                          tag: prev[sub.id]?.tag || 'Regular',
+                                        },
+                                      }))
+                                    }
+                                    className="h-4 w-4 accent-[#0F294A]"
+                                  />
+                                  <span className="truncate font-bold text-[#0F294A]">
+                                    {sub.code} ({sub.lecturesPerWeek} CH)
+                                  </span>
+                                </label>
+                                <select
+                                  value={cfg.tag}
+                                  disabled={!cfg.selected}
+                                  onChange={(e) =>
+                                    setMobCourseMap((prev) => ({
+                                      ...prev,
+                                      [sub.id]: {
+                                        selected: true,
+                                        tag: e.target.value as CourseRegistrationTag,
+                                      },
+                                    }))
+                                  }
+                                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold"
+                                >
+                                  <option value="Regular">Regular</option>
+                                  <option value="Repeater">Repeater</option>
+                                  <option value="Improver">Improver</option>
+                                </select>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {mobCourseMsg && (
+                          <p
+                            className={`rounded-xl px-3 py-2 text-xs font-bold ${
+                              mobCourseMsg.type === 'ok'
+                                ? 'bg-emerald-50 text-emerald-800'
+                                : 'bg-rose-50 text-rose-700'
+                            }`}
+                          >
+                            {mobCourseMsg.text}
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          disabled={mobCourseBusy}
+                          onClick={async () => {
+                            const selectedCourses = Object.entries(mobCourseMap)
+                              .filter(([, cfg]) => cfg.selected)
+                              .map(([subjectId, cfg]) => ({ subjectId, tag: cfg.tag }));
+                            setMobCourseBusy(true);
+                            setMobCourseMsg(null);
+                            const res = await onSaveCourseRegistration({
+                              studentId: portalData.student.id,
+                              selectedCourses,
+                              maxCreditHours: 21,
+                            });
+                            setMobCourseBusy(false);
+                            setMobCourseMsg(
+                              res.ok
+                                ? { type: 'ok', text: 'Course registration updated.' }
+                                : { type: 'err', text: res.error || 'Could not save registration.' }
+                            );
+                          }}
+                          className="min-h-[42px] w-full rounded-xl bg-[#0F294A] text-xs font-extrabold text-white"
+                        >
+                          {mobCourseBusy ? 'Saving...' : 'Save Course Registration'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </section>
@@ -1302,18 +2118,28 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                     <p className="text-[11px] font-extrabold text-emerald-800">
                       Exam Notifications ({portalData.examNotifications.length})
                     </p>
-                    {portalData.examNotifications.map((ex) => (
-                      <div key={ex.id} className="rounded-xl border border-emerald-200 bg-white p-2.5 text-xs">
-                        <p className="font-extrabold text-[#0F294A]">
-                          {ex.subjectCode} · {ex.subjectName}
-                        </p>
-                        <p className="text-[11px] text-slate-600">
-                          {ex.examDate} · {ex.examTime} · {ex.roomOrHall}
-                        </p>
-                      </div>
-                    ))}
+                    {portalData.examNotifications.map((ex) => {
+                      const seat = portalData.examSeatingPlan?.find((sp) => sp.examId === ex.id);
+                      return (
+                        <div key={ex.id} className="rounded-xl border border-emerald-200 bg-white p-2.5 text-xs">
+                          <p className="font-extrabold text-[#0F294A]">
+                            {ex.subjectCode} · {ex.subjectName}
+                          </p>
+                          <p className="text-[11px] text-slate-600">
+                            {ex.examDate} · {ex.examTime} ·{' '}
+                            {seat ? `${seat.roomCode} · Seat #${seat.seatNumber}` : ex.roomOrHall}
+                          </p>
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : null}
+                {(portalData.mobileAlerts ?? []).slice(0, 3).map((al) => (
+                  <div key={al.id} className="rounded-xl border border-blue-200 bg-white p-2.5 text-xs">
+                    <p className="font-extrabold text-[#0F294A]">{al.title}</p>
+                    <p className="text-[11px] text-slate-700">{al.message}</p>
+                  </div>
+                ))}
                 {portalData.feeAlerts.map((alert) => (
                   <p key={alert.id} className="text-xs text-amber-900 font-medium">
                     · {alert.message}
@@ -1468,9 +2294,11 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
-                      if (!onSubmitFeedback) return;
+                      if (!onSubmitFeedback || !activeMobFeedbackWindowOpen) return;
                       const chosenTeacher =
-                        teachers.find((t) => t.id === fbTeacherId)?.id || teachers[0]?.id || '';
+                        eligibleFeedbackTeachers.find((t) => t.id === fbTeacherId)?.id ||
+                        eligibleFeedbackTeachers[0]?.id ||
+                        '';
                       if (!chosenTeacher) return;
                       setFbStatus(null);
                       setFbSubmitting(true);
@@ -1508,13 +2336,13 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                   >
                     <div>
                       <label className="block text-xs font-bold text-[#0F294A] mb-1">
-                        Select Teacher
+                        Select Teacher (Your Class Only)
                       </label>
                       <select
                         value={
-                          teachers.some((t) => t.id === fbTeacherId)
+                          eligibleFeedbackTeachers.some((t) => t.id === fbTeacherId)
                             ? fbTeacherId
-                            : teachers[0]?.id || ''
+                            : eligibleFeedbackTeachers[0]?.id || ''
                         }
                         onChange={(e) => {
                           setFbTeacherId(e.target.value);
@@ -1522,11 +2350,15 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                         }}
                         className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-[#0F172A]"
                       >
-                        {teachers.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name} ({deptMap.get(t.departmentId)?.code})
-                          </option>
-                        ))}
+                        {eligibleFeedbackTeachers.length === 0 ? (
+                          <option value="">No assigned class teachers found</option>
+                        ) : (
+                          eligibleFeedbackTeachers.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({deptMap.get(t.departmentId)?.code})
+                            </option>
+                          ))
+                        )}
                       </select>
                     </div>
 
@@ -1540,13 +2372,13 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                         className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-[#0F172A]"
                       >
                         <option value="">General Teacher Feedback</option>
-                        {subjects
+                        {mobFeedbackSubjects
                           .filter(
                             (s) =>
                               s.teacherId ===
-                              (teachers.some((t) => t.id === fbTeacherId)
+                              (eligibleFeedbackTeachers.some((t) => t.id === fbTeacherId)
                                 ? fbTeacherId
-                                : teachers[0]?.id)
+                                : eligibleFeedbackTeachers[0]?.id)
                           )
                           .map((s) => (
                             <option key={s.id} value={s.id}>
@@ -1669,13 +2501,23 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                       </p>
                     )}
 
+                    {!activeMobFeedbackWindowOpen && (
+                      <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
+                        Feedback timer window is currently closed.
+                      </p>
+                    )}
+
                     <button
                       type="submit"
-                      disabled={fbSubmitting || !onSubmitFeedback}
+                      disabled={fbSubmitting || !onSubmitFeedback || !activeMobFeedbackWindowOpen}
                       className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2.5 text-sm font-extrabold text-white shadow-sm disabled:opacity-60 cursor-pointer"
                     >
                       <Send className="h-4 w-4" aria-hidden="true" />
-                      {fbSubmitting ? 'Submitting...' : 'Submit Teacher Feedback'}
+                      {!activeMobFeedbackWindowOpen
+                        ? 'Feedback Window Closed'
+                        : fbSubmitting
+                        ? 'Submitting...'
+                        : 'Submit Teacher Feedback'}
                     </button>
                   </form>
                 </div>

@@ -15,25 +15,33 @@ import {
   type AttendanceRecord,
   type AuditLogEntry,
   type BackupSnapshotMeta,
+  type Campus,
   type ClassSection,
+  type CourseRegistrationTag,
   type DayOfWeek,
   type Department,
   type DepartmentAdminPermissions,
   type ExamNotification,
+  type ExamSeatingEntry,
   type FeedbackWindowConfig,
   type FeeStatus,
+  type MobilePushAlert,
   type NoticeAudience,
   type NoticeCategory,
   type NoticeItem,
   type NotificationDirectoryRecipient,
   type NotificationLogEntry,
   type NotificationRecipientRole,
+  type QrAttendanceSession,
   type Room,
   type RoomType,
+  type SaasPlanConfig,
   type SectionStudent,
+  type SemesterPackageSummary,
   type ShiftConfig,
   type ShiftType,
   type StudentAccount,
+  type StudentCourseRegistration,
   type StudentPortalData,
   type Subject,
   type SubjectCategory,
@@ -47,8 +55,12 @@ import {
 import {
   DEFAULT_STUDENT_PASSWORD_HINT,
   buildStudentPortalSnapshot,
+  generateClashFreeExamDatesheetAndSeating,
   normalizeShiftConfig,
+  onboardPaidStudentFromApplication,
+  parseAdmissionsFromPayload,
   runAutomatedMeritSelectionEngine,
+  validateAndBuildCourseRegistration,
   validateTimeBoundUniqueFeedback,
 } from '../utils/erpEngine.ts';
 import {
@@ -173,6 +185,12 @@ interface StoredUniversitySettings {
   academicTerm: string;
   semestersCount: number;
   shiftConfig?: ShiftConfig;
+  maxSectionCapacity?: number;
+  admissionsOpen?: boolean;
+  admissionPortalUrl?: string;
+  semesterStartDate?: string;
+  semesterEndDate?: string;
+  saasPlan?: SaasPlanConfig;
   isWorkspaceEmptyCleared?: boolean;
   stateVersion: number;
   updatedAt: string;
@@ -191,6 +209,7 @@ interface StoredStudentSession {
 
 interface CampusGridDatabase {
   settings: StoredUniversitySettings;
+  campuses?: Campus[];
   departments: StoredDepartmentRecord[];
   classes: AcademicClass[];
   sections: ClassSection[];
@@ -211,6 +230,10 @@ interface CampusGridDatabase {
   feedbackWindow?: FeedbackWindowConfig;
   attendanceRecords?: AttendanceRecord[];
   notices?: NoticeItem[];
+  courseRegistrations?: StudentCourseRegistration[];
+  qrSessions?: QrAttendanceSession[];
+  examSeatingPlan?: ExamSeatingEntry[];
+  mobileAlerts?: MobilePushAlert[];
 }
 
 export function hashPasswordScrypt(password: string): string {
@@ -493,6 +516,67 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
     dbObj.studentSessions = [];
     dirty = true;
   }
+  if (!Array.isArray(dbObj.campuses) || dbObj.campuses.length === 0) {
+    dbObj.campuses = [
+      {
+        id: 'camp-main',
+        code: 'MAIN',
+        name: 'Main Campus',
+        city: 'Islamabad',
+        address: 'Sector H-12 Academic Complex',
+        isActive: true,
+      },
+    ];
+    dirty = true;
+  }
+  if (!dbObj.settings.saasPlan) {
+    dbObj.settings.saasPlan = {
+      planTier: 'Enterprise',
+      status: 'Active',
+      institutionCode: dbObj.settings.universityShortName || 'CGU',
+      maxCampuses: 10,
+      maxDepartments: 50,
+      maxStudents: 15000,
+      renewalDate: '2027-08-31',
+    };
+    dirty = true;
+  }
+  if (dbObj.settings.maxSectionCapacity === undefined) {
+    dbObj.settings.maxSectionCapacity = dbObj.settings.shiftConfig?.maxSectionCapacity || 50;
+    dirty = true;
+  }
+  if (dbObj.settings.admissionsOpen === undefined) {
+    dbObj.settings.admissionsOpen = true;
+    dirty = true;
+  }
+  if (dbObj.settings.admissionPortalUrl === undefined) {
+    dbObj.settings.admissionPortalUrl = '';
+    dirty = true;
+  }
+  if (!dbObj.settings.semesterStartDate) {
+    dbObj.settings.semesterStartDate = '2026-09-07';
+    dirty = true;
+  }
+  if (!dbObj.settings.semesterEndDate) {
+    dbObj.settings.semesterEndDate = '2027-01-15';
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.courseRegistrations)) {
+    dbObj.courseRegistrations = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.qrSessions)) {
+    dbObj.qrSessions = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.examSeatingPlan)) {
+    dbObj.examSeatingPlan = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.mobileAlerts)) {
+    dbObj.mobileAlerts = [];
+    dirty = true;
+  }
 
   // 1. Sync Super Admin password if SUPER_ADMIN_PASSWORD env var is present
   const envSuperPass = (process.env.SUPER_ADMIN_PASSWORD || '').trim();
@@ -615,6 +699,13 @@ async function getDb(): Promise<CampusGridDatabase> {
               ? parsed.attendanceRecords
               : undefined,
             notices: Array.isArray(parsed.notices) ? parsed.notices : undefined,
+            campuses: Array.isArray(parsed.campuses) ? parsed.campuses : undefined,
+            courseRegistrations: Array.isArray(parsed.courseRegistrations)
+              ? parsed.courseRegistrations
+              : [],
+            qrSessions: Array.isArray(parsed.qrSessions) ? parsed.qrSessions : [],
+            examSeatingPlan: Array.isArray(parsed.examSeatingPlan) ? parsed.examSeatingPlan : [],
+            mobileAlerts: Array.isArray(parsed.mobileAlerts) ? parsed.mobileAlerts : [],
           };
           const migrated = syncAdminAndCohortMigrations(normalizedDb);
           loadedDb = normalizedDb;
@@ -813,6 +904,13 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
       shiftConfig,
       dynamicTimeSlots,
+      maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? shiftConfig.maxSectionCapacity ?? 50,
+      admissionsOpen: dbObj.settings.admissionsOpen !== false,
+      admissionPortalUrl: dbObj.settings.admissionPortalUrl || '',
+      semesterStartDate: dbObj.settings.semesterStartDate || '2026-09-07',
+      semesterEndDate: dbObj.settings.semesterEndDate || '2027-01-15',
+      campuses: [...(dbObj.campuses || [])],
+      saasPlan: dbObj.settings.saasPlan,
       semestersCount: dbObj.settings.semestersCount || 8,
       departments: mappedDepts,
       classes: mappedClasses,
@@ -828,6 +926,10 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       students: publicStudents,
       admissions: [...(dbObj.admissions || [])],
       attendanceRecords: [...(dbObj.attendanceRecords || [])],
+      courseRegistrations: [...(dbObj.courseRegistrations || [])],
+      qrSessions: [...(dbObj.qrSessions || [])],
+      examSeatingPlan: [...(dbObj.examSeatingPlan || [])],
+      mobileAlerts: [...(dbObj.mobileAlerts || [])],
     },
   };
 }
@@ -1488,6 +1590,12 @@ export async function updateUniversitySettingsInDb(payload: {
   brandAccentColor: string;
   academicTerm: string;
   semestersCount: number;
+  maxSectionCapacity?: number;
+  admissionsOpen?: boolean;
+  admissionPortalUrl?: string;
+  semesterStartDate?: string;
+  semesterEndDate?: string;
+  saasPlan?: SaasPlanConfig;
 }) {
   const dbObj = await getDb();
   dbObj.settings = {
@@ -1500,6 +1608,23 @@ export async function updateUniversitySettingsInDb(payload: {
     brandAccentColor: payload.brandAccentColor,
     academicTerm: payload.academicTerm,
     semestersCount: payload.semestersCount,
+    maxSectionCapacity:
+      payload.maxSectionCapacity !== undefined
+        ? Math.max(15, Math.min(150, Math.round(Number(payload.maxSectionCapacity) || 50)))
+        : dbObj.settings.maxSectionCapacity ?? 50,
+    admissionsOpen:
+      payload.admissionsOpen !== undefined
+        ? Boolean(payload.admissionsOpen)
+        : dbObj.settings.admissionsOpen !== false,
+    admissionPortalUrl:
+      payload.admissionPortalUrl !== undefined
+        ? payload.admissionPortalUrl.trim()
+        : dbObj.settings.admissionPortalUrl || '',
+    semesterStartDate:
+      payload.semesterStartDate?.trim() || dbObj.settings.semesterStartDate || '2026-09-07',
+    semesterEndDate:
+      payload.semesterEndDate?.trim() || dbObj.settings.semesterEndDate || '2027-01-15',
+    saasPlan: payload.saasPlan || dbObj.settings.saasPlan,
   };
   bumpVersion(dbObj);
   await persistDatabase(dbObj);
@@ -2959,6 +3084,30 @@ export async function createTeacherFeedbackInDb(input: {
     ''
   ).trim();
 
+  const matchedStudent = (dbObj.students || []).find(
+    (s) =>
+      s.id.toUpperCase() === studentIdentity.toUpperCase() ||
+      s.rollNumber.toUpperCase() === studentIdentity.toUpperCase()
+  );
+  let allowedTeacherIds: string[] | null = null;
+  if (matchedStudent) {
+    const reg = (dbObj.courseRegistrations || []).find((r) => r.studentId === matchedStudent.id);
+    const regSubIds = new Set((reg?.courses || []).map((c) => c.subjectId));
+    const ownSubjects = dbObj.subjects.filter(
+      (sub) =>
+        regSubIds.has(sub.id) ||
+        (sub.departmentId === matchedStudent.departmentId &&
+          sub.semester === matchedStudent.semester &&
+          ((sub.section || 'A').trim() || 'A') === matchedStudent.section)
+    );
+    const derivedTeachers = Array.from(
+      new Set(ownSubjects.map((s) => s.teacherId).filter(Boolean))
+    );
+    if (derivedTeachers.length > 0) {
+      allowedTeacherIds = derivedTeachers;
+    }
+  }
+
   const validation = validateTimeBoundUniqueFeedback({
     feedbackWindow,
     teacherId: teacher.id,
@@ -2966,6 +3115,7 @@ export async function createTeacherFeedbackInDb(input: {
     semester: input.semester ?? null,
     academicTerm: input.academicTerm || dbObj.settings.academicTerm || 'Fall 2026',
     studentIdentity,
+    allowedTeacherIds,
     existingFeedback: dbObj.teacherFeedback,
   });
 
@@ -3034,8 +3184,18 @@ export async function updateShiftSettingsInDb(
   regenerate = false
 ) {
   const dbObj = await getDb();
-  const { shiftConfig, dynamicTimeSlots } = normalizeShiftConfig(input);
+  const { shiftConfig, dynamicTimeSlots } = normalizeShiftConfig({
+    ...(dbObj.settings.shiftConfig || DEFAULT_SHIFT_CONFIG),
+    ...input,
+  });
   dbObj.settings.shiftConfig = shiftConfig;
+  if (input.maxSectionCapacity !== undefined) {
+    dbObj.settings.maxSectionCapacity = shiftConfig.maxSectionCapacity ?? 50;
+    dbObj.sections = dbObj.sections.map((sec) => ({
+      ...sec,
+      maxCapacity: shiftConfig.maxSectionCapacity ?? sec.maxCapacity ?? 50,
+    }));
+  }
 
   if (regenerate) {
     const current = buildPublicAppState(dbObj);
@@ -3107,6 +3267,9 @@ export async function submitAdmissionApplicationInDb(input: {
   minRequiredPercentage?: number;
 }): Promise<{ ok: true; application: AdmissionApplication } | { ok: false; status: number; error: string }> {
   const dbObj = await getDb();
+  if (dbObj.settings.admissionsOpen === false) {
+    return { ok: false, status: 403, error: 'Admissions are currently closed by Administration.' };
+  }
   if (!dbObj.departments.some((d) => d.id === input.departmentId)) {
     return { ok: false, status: 400, error: 'Selected department does not exist.' };
   }
@@ -3162,6 +3325,7 @@ export async function runMeritSelectionInDb(options?: {
     existingStudents: existingPublicStudents,
     minRequiredPercentage: options?.minRequiredPercentage,
     defaultFeeAmount: options?.defaultFeeAmount,
+    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 50,
   });
 
   const defaultPassHash = hashPasswordScrypt(DEFAULT_STUDENT_PASSWORD_HINT);
@@ -3260,6 +3424,11 @@ export async function getStudentPortalDataInDb(studentId: string): Promise<Stude
     notificationLogs: dbObj.notificationLogs,
     notices: dbObj.notices || [],
     academicTerm: dbObj.settings.academicTerm,
+    courseRegistrations: dbObj.courseRegistrations || [],
+    examSeatingPlan: dbObj.examSeatingPlan || [],
+    mobileAlerts: dbObj.mobileAlerts || [],
+    semesterStartDate: dbObj.settings.semesterStartDate,
+    semesterEndDate: dbObj.settings.semesterEndDate,
   });
 }
 
@@ -3280,8 +3449,24 @@ export async function updateStudentFeeStatusInDb(
   if (!stu) {
     return { ok: false, status: 404, error: 'Student account not found.' };
   }
+  const nowIso = new Date().toISOString();
   stu.feeStatus = feeStatus;
-  stu.feePaidAt = feeStatus === 'Paid' ? new Date().toISOString() : null;
+  stu.feePaidAt = feeStatus === 'Paid' ? nowIso : null;
+  if (feeStatus === 'Paid' && !stu.onboardedAt) stu.onboardedAt = nowIso;
+  if (stu.admissionApplicationId && Array.isArray(dbObj.admissions)) {
+    const app = dbObj.admissions.find((a) => a.id === stu.admissionApplicationId);
+    if (app) {
+      app.feeVoucher = {
+        challanNumber: app.feeVoucher?.challanNumber || stu.challanNumber,
+        amount: app.feeVoucher?.amount || stu.feeAmount,
+        dueDate: app.feeVoucher?.dueDate || stu.feeDueDate,
+        issuedAt: app.feeVoucher?.issuedAt || stu.createdAt,
+        status: feeStatus,
+        paidAt: feeStatus === 'Paid' ? nowIso : null,
+      };
+      if (feeStatus === 'Paid') app.onboardedAt = nowIso;
+    }
+  }
   bumpVersion(dbObj);
   await persistDatabase(dbObj);
   const { passwordHash: _ignored, ...safeStudent } = stu;
@@ -3744,6 +3929,485 @@ export async function createStudentInDb(payload: {
 
   const { passwordHash: _ignored, ...publicStudent } = record;
   return { ok: true, student: publicStudent, ...buildPublicAppState(dbObj) };
+}
+
+export async function saveCampusInDb(payload: {
+  id?: string;
+  code: string;
+  name: string;
+  city: string;
+  address?: string;
+  isActive?: boolean;
+}) {
+  const dbObj = await getDb();
+  const code = payload.code.trim().toUpperCase();
+  const name = payload.name.trim();
+  const city = payload.city.trim() || 'Main City';
+  const campuses = [...(dbObj.campuses || [])];
+  let savedCampus: Campus;
+  const idx = payload.id ? campuses.findIndex((c) => c.id === payload.id) : -1;
+  if (idx >= 0) {
+    savedCampus = {
+      ...campuses[idx],
+      code,
+      name,
+      city,
+      address: payload.address?.trim() || '',
+      isActive: payload.isActive !== false,
+    };
+    campuses[idx] = savedCampus;
+  } else {
+    savedCampus = {
+      id: `camp-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      code,
+      name,
+      city,
+      address: payload.address?.trim() || '',
+      isActive: true,
+    };
+    campuses.push(savedCampus);
+  }
+  dbObj.campuses = campuses;
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { campus: savedCampus, ...buildPublicAppState(dbObj) };
+}
+
+export async function deleteCampusInDb(campusId: string) {
+  const dbObj = await getDb();
+  if ((dbObj.campuses || []).length <= 1) {
+    return { ok: false as const, status: 400, error: 'At least one campus must remain active.' };
+  }
+  dbObj.campuses = (dbObj.campuses || []).filter((c) => c.id !== campusId);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, ...buildPublicAppState(dbObj) };
+}
+
+export async function importAdmissionsPayloadInDb(payload: {
+  rawTextOrJson: string | unknown;
+  url?: string;
+  defaultDepartmentId?: string;
+}) {
+  const dbObj = await getDb();
+  const fallbackDeptId = payload.defaultDepartmentId || dbObj.departments[0]?.id || 'dept-cs';
+  const parsedList = parseAdmissionsFromPayload(payload.rawTextOrJson, fallbackDeptId, dbObj.departments);
+  if (parsedList.length === 0) {
+    return { ok: false as const, status: 400, error: 'No valid admission applicant records found.' };
+  }
+  const nowIso = new Date().toISOString();
+  const existingCount = dbObj.admissions?.length || 0;
+  const created: AdmissionApplication[] = parsedList.map((item, idx) => {
+    const pct = item.totalMarks > 0 ? Math.round((item.marksObtained / item.totalMarks) * 10000) / 100 : 0;
+    return {
+      id: `adm-url-${Date.now()}-${idx}-${crypto.randomBytes(2).toString('hex')}`,
+      applicationCode: `ADM-2026-${String(existingCount + idx + 101).padStart(4, '0')}`,
+      fullName: item.fullName,
+      email: item.email,
+      phone: item.phone,
+      cnicOrId: item.cnicOrId,
+      departmentId: item.departmentId,
+      preferredShift: item.preferredShift,
+      marksObtained: item.marksObtained,
+      totalMarks: item.totalMarks,
+      percentage: pct,
+      minRequiredPercentage: item.minRequiredPercentage ?? 60,
+      documentsSubmitted: item.documentsSubmitted,
+      documentsVerified: false,
+      meritRank: null,
+      status: 'Pending',
+      createdAt: nowIso,
+    };
+  });
+  if (payload.url) dbObj.settings.admissionPortalUrl = payload.url;
+  dbObj.admissions = [...created, ...(dbObj.admissions || [])];
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, importedCount: created.length, ...buildPublicAppState(dbObj) };
+}
+
+export async function markAdmissionPaidAndOnboardInDb(applicationId: string, actorName: string) {
+  const dbObj = await getDb();
+  const targetApp = (dbObj.admissions || []).find((a) => a.id === applicationId);
+  if (!targetApp) {
+    return { ok: false as const, status: 404, error: 'Admission application not found.' };
+  }
+  const existingPublicStudents: StudentAccount[] = (dbObj.students || []).map(
+    ({ passwordHash: _ignored, ...rest }) => rest
+  );
+  const result = onboardPaidStudentFromApplication({
+    application: targetApp,
+    departments: dbObj.departments,
+    classes: dbObj.classes,
+    sections: dbObj.sections,
+    existingStudents: existingPublicStudents,
+    subjects: dbObj.subjects,
+    timetable: dbObj.timetable,
+    examNotifications: dbObj.examNotifications || [],
+    maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 50,
+    semesterStartDate: dbObj.settings.semesterStartDate,
+    semesterEndDate: dbObj.settings.semesterEndDate,
+    academicTerm: dbObj.settings.academicTerm,
+    actorName,
+  });
+
+  dbObj.classes = result.classes;
+  dbObj.sections = result.sections;
+  dbObj.admissions = (dbObj.admissions || []).map((a) =>
+    a.id === result.application.id ? result.application : a
+  );
+  const defaultPassHash = hashPasswordScrypt(DEFAULT_STUDENT_PASSWORD_HINT);
+  if (result.isNewStudent) {
+    dbObj.students = [{ ...result.student, passwordHash: defaultPassHash }, ...(dbObj.students || [])];
+  } else {
+    dbObj.students = (dbObj.students || []).map((s) =>
+      s.id === result.student.id ? { ...result.student, passwordHash: s.passwordHash } : s
+    );
+  }
+  dbObj.mobileAlerts = [result.mobileAlert, ...(dbObj.mobileAlerts || [])].slice(0, 200);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return {
+    ok: true as const,
+    application: result.application,
+    student: result.student,
+    semesterPackage: result.semesterPackage,
+    mobileAlert: result.mobileAlert,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function saveStudentCourseRegistrationInDb(payload: {
+  studentId: string;
+  selectedCourses: Array<{ subjectId: string; tag: CourseRegistrationTag }>;
+  maxCreditHours?: number;
+}) {
+  const dbObj = await getDb();
+  const stu = (dbObj.students || []).find(
+    (s) => s.id === payload.studentId || s.rollNumber === payload.studentId
+  );
+  if (!stu) return { ok: false as const, status: 404, error: 'Student account not found.' };
+  const check = validateAndBuildCourseRegistration({
+    studentId: stu.id,
+    academicTerm: dbObj.settings.academicTerm || 'Fall 2026',
+    subjects: dbObj.subjects,
+    selectedCourses: payload.selectedCourses,
+    maxCreditHours: payload.maxCreditHours ?? 21,
+  });
+  if (!check.ok) return { ok: false as const, status: 400, error: check.error };
+  dbObj.courseRegistrations = [
+    check.registration,
+    ...(dbObj.courseRegistrations || []).filter((r) => r.studentId !== stu.id),
+  ];
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  const portal = await getStudentPortalDataInDb(stu.id);
+  return { ok: true as const, registration: check.registration, portal, ...buildPublicAppState(dbObj) };
+}
+
+export async function createQrSessionInDb(payload: {
+  teacherId: string;
+  subjectId: string;
+  departmentId: string;
+  classId: string;
+  sectionId: string;
+  semester: number;
+  section: string;
+  slotIndex: number;
+  day: DayOfWeek;
+  date?: string;
+  roomId?: string;
+  rotationSeconds?: number;
+}) {
+  const dbObj = await getDb();
+  const teacher = dbObj.teachers.find((t) => t.id === payload.teacherId);
+  const sub = dbObj.subjects.find((s) => s.id === payload.subjectId);
+  if (!sub) return { ok: false as const, status: 400, error: 'Valid subject is required.' };
+  const rotationSeconds = Math.max(15, Math.min(60, Math.round(Number(payload.rotationSeconds) || 25)));
+  const now = Date.now();
+  const token = `CG-${sub.code.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 6)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const qrSession: QrAttendanceSession = {
+    id: `qr-${now}-${crypto.randomBytes(2).toString('hex')}`,
+    token,
+    teacherId: payload.teacherId,
+    teacherName: teacher?.name || 'Faculty',
+    subjectId: sub.id,
+    subjectCode: sub.code,
+    subjectName: sub.name,
+    departmentId: payload.departmentId || sub.departmentId,
+    classId: payload.classId || sub.classId || '',
+    sectionId: payload.sectionId || sub.sectionId || '',
+    semester: Number(payload.semester) || sub.semester || 1,
+    section: payload.section || sub.section || 'A',
+    slotIndex: Number(payload.slotIndex) || 0,
+    day: payload.day || 'Monday',
+    date: payload.date || new Date().toISOString().slice(0, 10),
+    roomId: payload.roomId || null,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + rotationSeconds * 1000).toISOString(),
+    rotationSeconds,
+    verifiedStudentIds: [],
+  };
+  dbObj.qrSessions = [
+    qrSession,
+    ...(dbObj.qrSessions || []).filter(
+      (q) =>
+        !(
+          q.teacherId === qrSession.teacherId &&
+          q.subjectId === qrSession.subjectId &&
+          q.section === qrSession.section
+        )
+    ),
+  ].slice(0, 30);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, qrSession, ...buildPublicAppState(dbObj) };
+}
+
+export async function scanQrAttendanceInDb(payload: {
+  token: string;
+  studentId?: string;
+  rollNumber?: string;
+}) {
+  const dbObj = await getDb();
+  const rawToken = (payload.token || '').trim().toUpperCase();
+  const qrSession = (dbObj.qrSessions || []).find(
+    (q) => q.token.toUpperCase() === rawToken || q.id.toUpperCase() === rawToken
+  );
+  if (!qrSession) return { ok: false as const, status: 404, error: 'Invalid QR attendance code.' };
+  if (Date.now() > Date.parse(qrSession.expiresAt)) {
+    return { ok: false as const, status: 410, error: 'Anti-Proxy Block: QR code has expired.' };
+  }
+  const stu = (dbObj.students || []).find(
+    (s) =>
+      (payload.studentId && s.id === payload.studentId) ||
+      (payload.rollNumber && s.rollNumber.toLowerCase() === payload.rollNumber.toLowerCase())
+  );
+  if (!stu) return { ok: false as const, status: 404, error: 'Student identity not found.' };
+  if (!qrSession.verifiedStudentIds.includes(stu.id)) {
+    qrSession.verifiedStudentIds = [...qrSession.verifiedStudentIds, stu.id];
+  }
+  const cohortStudents = (dbObj.students || []).filter(
+    (s) =>
+      (qrSession.sectionId && s.sectionId === qrSession.sectionId) ||
+      (s.departmentId === qrSession.departmentId &&
+        s.semester === qrSession.semester &&
+        s.section === qrSession.section)
+  );
+  const existingIdx = (dbObj.attendanceRecords || []).findIndex(
+    (r) =>
+      r.date === qrSession.date &&
+      r.subjectId === qrSession.subjectId &&
+      r.slotIndex === qrSession.slotIndex
+  );
+  let record: AttendanceRecord;
+  if (existingIdx >= 0) {
+    const existing = dbObj.attendanceRecords![existingIdx];
+    const hasStu = existing.entries.some((e) => e.studentId === stu.id || e.rollNumber === stu.rollNumber);
+    const updatedEntries: AttendanceEntryItem[] = hasStu
+      ? existing.entries.map((e) =>
+          e.studentId === stu.id || e.rollNumber === stu.rollNumber ? { ...e, status: 'Present' } : e
+        )
+      : [...existing.entries, { studentId: stu.id, rollNumber: stu.rollNumber, studentName: stu.name, status: 'Present' }];
+    record = { ...existing, entries: updatedEntries };
+    dbObj.attendanceRecords![existingIdx] = record;
+  } else {
+    record = {
+      id: `att-qr-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      date: qrSession.date,
+      departmentId: qrSession.departmentId,
+      classId: qrSession.classId,
+      sectionId: qrSession.sectionId,
+      semester: qrSession.semester,
+      section: qrSession.section,
+      subjectId: qrSession.subjectId,
+      subjectCode: qrSession.subjectCode,
+      subjectName: qrSession.subjectName,
+      teacherId: qrSession.teacherId,
+      slotIndex: qrSession.slotIndex,
+      entries:
+        cohortStudents.length > 0
+          ? cohortStudents.map((s) => ({
+              studentId: s.id,
+              rollNumber: s.rollNumber,
+              studentName: s.name,
+              status: s.id === stu.id ? 'Present' : 'Absent',
+            }))
+          : [{ studentId: stu.id, rollNumber: stu.rollNumber, studentName: stu.name, status: 'Present' }],
+      markedBy: `QR Verified (${qrSession.teacherName})`,
+      createdAt: new Date().toISOString(),
+    };
+    dbObj.attendanceRecords = [record, ...(dbObj.attendanceRecords || [])];
+  }
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, qrSession, record, ...buildPublicAppState(dbObj) };
+}
+
+export async function autoGenerateExamDatesheetInDb(
+  payload: {
+    examType: 'Midterm' | 'Final' | 'Practical';
+    startDate: string;
+    departmentId?: string;
+    replaceExisting?: boolean;
+  },
+  actorName: string
+) {
+  const dbObj = await getDb();
+  const publicStudents: StudentAccount[] = (dbObj.students || []).map(
+    ({ passwordHash: _ignored, ...rest }) => rest
+  );
+  const generated = generateClashFreeExamDatesheetAndSeating({
+    examType: payload.examType || 'Final',
+    startDate: payload.startDate || '2026-12-14',
+    departments: dbObj.departments,
+    subjects: dbObj.subjects,
+    rooms: dbObj.rooms,
+    students: publicStudents,
+    actorName,
+    departmentId: payload.departmentId,
+  });
+  dbObj.examNotifications = generated.exams;
+  dbObj.examSeatingPlan = generated.seatingPlan;
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return {
+    exams: generated.exams,
+    seatingPlan: generated.seatingPlan,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function performEmergencyActionInDb(
+  payload:
+    | { action: 'cancel_class'; entryId: string; reason?: string }
+    | { action: 'change_room'; entryId: string; newRoomId: string; reason?: string }
+    | { action: 'assign_substitute'; entryId: string; substituteTeacherId: string; reason?: string }
+    | {
+        action: 'extra_class';
+        departmentId: string;
+        subjectId: string;
+        teacherId: string;
+        roomId: string;
+        day: DayOfWeek;
+        slotIndex: number;
+        shift: ShiftType;
+        semester: number;
+        section: string;
+        reason?: string;
+      },
+  actorName: string
+) {
+  const dbObj = await getDb();
+  const nowIso = new Date().toISOString();
+  const slots = getEffectiveTimeSlots({ shiftConfig: dbObj.settings.shiftConfig });
+  const slotLabel = (idx: number) => slots.find((s) => s.index === idx)?.label || `Slot #${idx + 1}`;
+  let alert: MobilePushAlert;
+
+  if (payload.action === 'cancel_class') {
+    const entry = dbObj.timetable.find((e) => e.id === payload.entryId);
+    if (!entry) return { ok: false as const, status: 404, error: 'Class not found.' };
+    const sub = dbObj.subjects.find((s) => s.id === entry.subjectId);
+    dbObj.timetable = dbObj.timetable.filter((e) => e.id !== payload.entryId);
+    const msg = `CLASS CANCELED: ${sub?.code || 'Class'} (Sem ${entry.semester} Sec ${entry.section || 'A'}) on ${entry.day} (${slotLabel(entry.slotIndex)}).`;
+    alert = {
+      id: `mba-can-${Date.now()}`,
+      title: `Class Canceled · ${sub?.code || 'Lecture'}`,
+      message: msg,
+      category: 'cancel',
+      departmentId: entry.departmentId,
+      semester: entry.semester,
+      section: entry.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: actorName,
+      createdAt: nowIso,
+    };
+  } else if (payload.action === 'change_room') {
+    const entry = dbObj.timetable.find((e) => e.id === payload.entryId);
+    if (!entry) return { ok: false as const, status: 404, error: 'Class not found.' };
+    const newRoom = dbObj.rooms.find((r) => r.id === payload.newRoomId);
+    if (!newRoom) return { ok: false as const, status: 404, error: 'Room not found.' };
+    entry.roomId = newRoom.id;
+    const sub = dbObj.subjects.find((s) => s.id === entry.subjectId);
+    const msg = `ROOM CHANGED: ${sub?.code || 'Class'} on ${entry.day} (${slotLabel(entry.slotIndex)}) moved to ${newRoom.code}.`;
+    alert = {
+      id: `mba-rm-${Date.now()}`,
+      title: `Room Changed · ${newRoom.code}`,
+      message: msg,
+      category: 'room_change',
+      departmentId: entry.departmentId,
+      semester: entry.semester,
+      section: entry.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: actorName,
+      createdAt: nowIso,
+    };
+  } else if (payload.action === 'assign_substitute') {
+    const entry = dbObj.timetable.find((e) => e.id === payload.entryId);
+    if (!entry) return { ok: false as const, status: 404, error: 'Class not found.' };
+    const t = dbObj.teachers.find((x) => x.id === payload.substituteTeacherId);
+    if (!t) return { ok: false as const, status: 404, error: 'Substitute teacher not found.' };
+    entry.originalTeacherId = entry.originalTeacherId || entry.teacherId;
+    entry.teacherId = t.id;
+    entry.isSubstitute = true;
+    const sub = dbObj.subjects.find((s) => s.id === entry.subjectId);
+    const msg = `SUBSTITUTE ASSIGNED: ${t.name} for ${sub?.code || 'Class'} on ${entry.day} (${slotLabel(entry.slotIndex)}).`;
+    alert = {
+      id: `mba-sub-${Date.now()}`,
+      title: `Substitute · ${t.name}`,
+      message: msg,
+      category: 'schedule_change',
+      departmentId: entry.departmentId,
+      semester: entry.semester,
+      section: entry.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: actorName,
+      createdAt: nowIso,
+    };
+  } else {
+    const sub = dbObj.subjects.find((s) => s.id === payload.subjectId);
+    const t = dbObj.teachers.find((x) => x.id === payload.teacherId);
+    const r = dbObj.rooms.find((x) => x.id === payload.roomId);
+    if (!sub || !t || !r) return { ok: false as const, status: 400, error: 'Subject, teacher, and room required.' };
+    dbObj.timetable = [
+      ...dbObj.timetable,
+      {
+        id: `tt-extra-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        departmentId: payload.departmentId || sub.departmentId,
+        semester: Number(payload.semester) || sub.semester,
+        section: payload.section || sub.section || 'A',
+        shift: payload.shift || sub.shift,
+        day: payload.day,
+        slotIndex: Number(payload.slotIndex),
+        subjectId: sub.id,
+        teacherId: t.id,
+        roomId: r.id,
+        sessionType: sub.isLab ? 'Lab' : 'Theory',
+      },
+    ];
+    const msg = `EXTRA CLASS: ${sub.code} by ${t.name} in ${r.code} on ${payload.day} (${slotLabel(payload.slotIndex)}).`;
+    alert = {
+      id: `mba-ext-${Date.now()}`,
+      title: `Extra Class · ${sub.code}`,
+      message: msg,
+      category: 'extra_class',
+      departmentId: payload.departmentId || sub.departmentId,
+      semester: Number(payload.semester) || sub.semester,
+      section: payload.section || 'A',
+      targetRole: 'All',
+      whatsappText: msg,
+      createdBy: actorName,
+      createdAt: nowIso,
+    };
+  }
+
+  dbObj.mobileAlerts = [alert, ...(dbObj.mobileAlerts || [])].slice(0, 200);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, mobileAlert: alert, ...buildPublicAppState(dbObj) };
 }
 
 

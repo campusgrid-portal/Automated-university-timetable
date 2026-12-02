@@ -19,6 +19,7 @@ export interface ShiftConfig {
   eveningEnd: string;
   lectureDurationMinutes: number;
   breakMinutes?: number;
+  maxSectionCapacity?: number;
 }
 
 export const DEFAULT_SHIFT_CONFIG: ShiftConfig = {
@@ -66,7 +67,7 @@ export function computeDynamicTimeSlots(config?: Partial<ShiftConfig> | null): T
     eveningEnd: config?.eveningEnd || DEFAULT_SHIFT_CONFIG.eveningEnd,
     lectureDurationMinutes: Math.max(
       25,
-      Math.min(120, Math.round(Number(config?.lectureDurationMinutes) || 50))
+      Math.min(180, Math.round(Number(config?.lectureDurationMinutes) || 50))
     ),
     breakMinutes: Math.max(0, Math.min(30, Math.round(Number(config?.breakMinutes) || 0))),
   };
@@ -127,11 +128,31 @@ export const TIME_SLOTS: TimeSlot[] = computeDynamicTimeSlots(DEFAULT_SHIFT_CONF
 
 export type RoomType = 'Lecture Hall' | 'Lab' | 'Computer Lab' | 'Physics Lab';
 
+export interface Campus {
+  id: string;
+  code: string;
+  name: string;
+  city: string;
+  address?: string;
+  isActive?: boolean;
+}
+
+export interface SaasPlanConfig {
+  planTier: 'Starter' | 'Pro' | 'Enterprise';
+  status: 'Active' | 'Trial' | 'Suspended';
+  institutionCode: string;
+  maxCampuses: number;
+  maxDepartments: number;
+  maxStudents: number;
+  renewalDate: string;
+}
+
 export interface Department {
   id: string;
   code: string;
   name: string;
   faculty: 'Science' | 'Arts';
+  campusId?: string | null;
 }
 
 export interface Teacher {
@@ -159,6 +180,7 @@ export interface Room {
   type: RoomType;
   capacity: number;
   building: string;
+  campusId?: string | null;
   departmentId?: string | null;
   equipment?: string[];
   unavailableDays?: DayOfWeek[];
@@ -174,6 +196,7 @@ export interface SectionStudent {
 export interface AcademicClass {
   id: string;
   departmentId: string;
+  campusId?: string | null;
   name: string;
   program: string;
   semester: number;
@@ -185,6 +208,7 @@ export interface ClassSection {
   id: string;
   classId: string;
   departmentId: string;
+  campusId?: string | null;
   name: string;
   enrolledStudents: number;
   maxCapacity?: number;
@@ -349,6 +373,17 @@ export interface AdmissionDocumentStatus {
 
 export type AdmissionStatus = 'Pending' | 'Eligible' | 'Selected' | 'Rejected' | 'Waitlisted';
 
+export type FeeStatus = 'Paid' | 'Unpaid';
+
+export interface FeeVoucher {
+  challanNumber: string;
+  amount: number;
+  dueDate: string;
+  issuedAt: string;
+  status: FeeStatus;
+  paidAt?: string | null;
+}
+
 export interface AdmissionApplication {
   id: string;
   applicationCode: string;
@@ -357,6 +392,7 @@ export interface AdmissionApplication {
   phone: string;
   cnicOrId: string;
   departmentId: string;
+  campusId?: string | null;
   preferredShift: ShiftType;
   marksObtained: number;
   totalMarks: number;
@@ -369,12 +405,12 @@ export interface AdmissionApplication {
   assignedClassId?: string | null;
   assignedSectionId?: string | null;
   assignedRollNumber?: string | null;
+  feeVoucher?: FeeVoucher | null;
+  onboardedAt?: string | null;
   rejectionReason?: string | null;
   createdAt: string;
   processedAt?: string | null;
 }
-
-export type FeeStatus = 'Paid' | 'Unpaid';
 
 export interface StudentAccount {
   id: string;
@@ -382,6 +418,7 @@ export interface StudentAccount {
   name: string;
   email: string;
   departmentId: string;
+  campusId?: string | null;
   classId: string;
   sectionId: string;
   semester: number;
@@ -393,8 +430,101 @@ export interface StudentAccount {
   feeDueDate: string;
   feePaidAt?: string | null;
   challanNumber: string;
+  onboardedAt?: string | null;
   status: 'Active' | 'Inactive';
   createdAt: string;
+}
+
+export type CourseRegistrationTag = 'Regular' | 'Repeater' | 'Improver';
+
+export interface RegisteredCourseItem {
+  subjectId: string;
+  code: string;
+  name: string;
+  creditHours: number;
+  tag: CourseRegistrationTag;
+  semester: number;
+}
+
+export interface StudentCourseRegistration {
+  studentId: string;
+  academicTerm: string;
+  maxCreditHours: number;
+  totalCredits: number;
+  courses: RegisteredCourseItem[];
+  updatedAt: string;
+}
+
+export interface QrAttendanceSession {
+  id: string;
+  token: string;
+  teacherId: string;
+  teacherName: string;
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  departmentId: string;
+  classId: string;
+  sectionId: string;
+  semester: number;
+  section: string;
+  slotIndex: number;
+  day: DayOfWeek;
+  date: string;
+  roomId?: string | null;
+  createdAt: string;
+  expiresAt: string;
+  rotationSeconds: number;
+  verifiedStudentIds: string[];
+}
+
+export interface ExamSeatingEntry {
+  id: string;
+  examId: string;
+  examDate: string;
+  examTime: string;
+  subjectCode: string;
+  subjectName: string;
+  departmentId: string;
+  semester: number;
+  roomCode: string;
+  seatNumber: number;
+  studentId: string;
+  rollNumber: string;
+  studentName: string;
+}
+
+export interface MobilePushAlert {
+  id: string;
+  title: string;
+  message: string;
+  category:
+    | 'schedule_change'
+    | 'room_change'
+    | 'cancel'
+    | 'extra_class'
+    | 'onboarding'
+    | 'fee'
+    | 'exam';
+  departmentId?: string | null;
+  section?: string | null;
+  semester?: number | null;
+  targetRole: 'All' | 'Students' | 'Teachers';
+  whatsappText: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SemesterPackageSummary {
+  academicTerm: string;
+  startDate: string;
+  endDate: string;
+  subjectsCount: number;
+  timetableSessions: number;
+  examCount: number;
+  assignedRollNumber: string;
+  sectionName: string;
+  shift: ShiftType;
 }
 
 export interface ExamNotification {
@@ -505,6 +635,10 @@ export interface StudentPortalData {
   examAccessBlocked: boolean;
   examBlockReason: string | null;
   notices: NoticeItem[];
+  courseRegistration?: StudentCourseRegistration | null;
+  examSeatingPlan?: ExamSeatingEntry[];
+  mobileAlerts?: MobilePushAlert[];
+  semesterPackage?: SemesterPackageSummary | null;
 }
 
 export interface AppState {
@@ -517,6 +651,13 @@ export interface AppState {
   academicTerm?: string;
   shiftConfig?: ShiftConfig;
   dynamicTimeSlots?: TimeSlot[];
+  maxSectionCapacity?: number;
+  admissionsOpen?: boolean;
+  admissionPortalUrl?: string;
+  semesterStartDate?: string;
+  semesterEndDate?: string;
+  campuses?: Campus[];
+  saasPlan?: SaasPlanConfig;
   departments: Department[];
   classes?: AcademicClass[];
   sections?: ClassSection[];
@@ -532,6 +673,10 @@ export interface AppState {
   students?: StudentAccount[];
   admissions?: AdmissionApplication[];
   attendanceRecords?: AttendanceRecord[];
+  courseRegistrations?: StudentCourseRegistration[];
+  qrSessions?: QrAttendanceSession[];
+  examSeatingPlan?: ExamSeatingEntry[];
+  mobileAlerts?: MobilePushAlert[];
 }
 
 export type ActiveTab =
