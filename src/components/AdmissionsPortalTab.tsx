@@ -8,20 +8,30 @@ import {
   FileText,
   Globe,
   Link2,
+  Plus,
   Printer,
   Search,
   Send,
+  Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import type {
   AdmissionApplication,
   AppState,
+  CourseRegistrationTag,
+  FeeStatus,
   MobilePushAlert,
   SemesterPackageSummary,
   ShiftType,
   StudentAccount,
 } from '../types/timetable';
+import {
+  extractTextFromUploadedPdfOrImage,
+  parseContinuingStudentsFromText,
+  type StagedContinuingStudentRow,
+} from '../utils/clientDocumentParser';
 
 interface AdmissionsPortalTabProps {
   state: AppState;
@@ -59,6 +69,32 @@ interface AdmissionsPortalTabProps {
     mobileAlert?: MobilePushAlert;
     error?: string;
   }>;
+  onBulkOnboardContinuingStudents?: (payload: {
+    departmentId: string;
+    semester: number;
+    section: string;
+    shift: ShiftType;
+    defaultFeeStatus?: FeeStatus;
+    defaultFeeAmount?: number;
+    defaultAcademicTag?: CourseRegistrationTag;
+    students: Array<{
+      rollNumber: string;
+      name: string;
+      fatherName?: string;
+      email?: string;
+      section?: string;
+      feeStatus?: FeeStatus;
+      feeAmount?: number;
+      academicTag?: CourseRegistrationTag;
+    }>;
+  }) => Promise<{
+    ok: boolean;
+    addedCount?: number;
+    updatedCount?: number;
+    skippedCount?: number;
+    mobileAlert?: MobilePushAlert;
+    error?: string;
+  }>;
 }
 
 export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
@@ -69,6 +105,7 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
   onToggleAdmissionsPortal,
   onImportAdmissionsUrl,
   onMarkAdmissionPaidOnboard,
+  onBulkOnboardContinuingStudents,
 }) => {
   const { departments } = state;
   const classes = state.classes ?? [];
@@ -101,6 +138,23 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [runningMerit, setRunningMerit] = useState(false);
   const [meritBanner, setMeritBanner] = useState<string | null>(null);
+
+  // Continuing / Existing Students Bulk Onboarding (PDF / Image OCR / CSV)
+  const [showContinuingModal, setShowContinuingModal] = useState(false);
+  const [contDeptId, setContDeptId] = useState(departments[0]?.id || 'dept-cs');
+  const [contSemester, setContSemester] = useState<number>(3);
+  const [contSection, setContSection] = useState<string>('A');
+  const [contShift, setContShift] = useState<ShiftType>('Morning');
+  const [contDefaultFeeStatus, setContDefaultFeeStatus] = useState<FeeStatus>('Paid');
+  const [contDefaultFeeAmount, setContDefaultFeeAmount] = useState<number>(78500);
+  const [contDefaultTag, setContDefaultTag] = useState<CourseRegistrationTag>('Regular');
+  const [contRawText, setContRawText] = useState<string>('');
+  const [contExtractStatus, setContExtractStatus] = useState<string | null>(null);
+  const [contExtractError, setContExtractError] = useState<string | null>(null);
+  const [contPreviewImg, setContPreviewImg] = useState<string | null>(null);
+  const [contRows, setContRows] = useState<StagedContinuingStudentRow[]>([]);
+  const [submittingCont, setSubmittingCont] = useState(false);
+  const [contAlertResult, setContAlertResult] = useState<MobilePushAlert | null>(null);
 
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
   const sectionMap = useMemo(() => new Map(sections.map((s) => [s.id, s])), [sections]);
@@ -285,6 +339,123 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
     }
   };
 
+  const handleContinuingFileSelect = async (file: File) => {
+    setContExtractError(null);
+    setContExtractStatus(`Processing ${file.name}...`);
+    setContPreviewImg(null);
+    try {
+      const extracted = await extractTextFromUploadedPdfOrImage(file, (status) => {
+        setContExtractStatus(status);
+      });
+      if (extracted.previewDataUrl) {
+        setContPreviewImg(extracted.previewDataUrl);
+      }
+      if (extracted.text) {
+        setContRawText(extracted.text);
+        const parsed = parseContinuingStudentsFromText(extracted.text, {
+          section: contSection,
+          feeStatus: contDefaultFeeStatus,
+          feeAmount: contDefaultFeeAmount,
+          academicTag: contDefaultTag,
+        });
+        setContRows(parsed);
+        setContExtractStatus(
+          parsed.length > 0
+            ? `Extracted ${parsed.length} student record(s) from ${file.name} (${extracted.method.replace('_', ' ')}). Review or edit below.`
+            : `Read ${file.name}, but no formatted rows matched automatically. Edit or paste rows below and click Parse Text.`
+        );
+      } else {
+        setContExtractStatus(null);
+        setContExtractError(
+          extracted.errorNote ||
+            'No text detected automatically in this scan. You can view the preview on the left and enter or paste student rows below.'
+        );
+      }
+    } catch (err) {
+      setContExtractStatus(null);
+      setContExtractError(err instanceof Error ? err.message : 'Could not parse uploaded file.');
+    }
+  };
+
+  const handleParseContinuingText = () => {
+    setContExtractError(null);
+    const parsed = parseContinuingStudentsFromText(contRawText, {
+      section: contSection,
+      feeStatus: contDefaultFeeStatus,
+      feeAmount: contDefaultFeeAmount,
+      academicTag: contDefaultTag,
+    });
+    if (parsed.length === 0) {
+      setContExtractError('No student rows detected. Expected format: RollNo, Name, FatherName, FeeStatus or "BSCS-F24-001 Ali Raza Paid".');
+      return;
+    }
+    setContRows(parsed);
+    setContExtractStatus(`Parsed ${parsed.length} student row(s) ready for enrollment.`);
+  };
+
+  const handleAddBlankContRow = () => {
+    setContRows((prev) => [
+      ...prev,
+      {
+        tempId: `stg-man-${Date.now()}-${prev.length}`,
+        rollNumber: '',
+        name: '',
+        fatherName: '',
+        email: '',
+        section: contSection,
+        feeStatus: contDefaultFeeStatus,
+        feeAmount: contDefaultFeeAmount,
+        academicTag: contDefaultTag,
+        selected: true,
+      },
+    ]);
+  };
+
+  const handleSubmitContinuingOnboarding = async () => {
+    if (!onBulkOnboardContinuingStudents) return;
+    const valid = contRows.filter((r) => r.selected && r.rollNumber.trim() && r.name.trim());
+    if (valid.length === 0) {
+      setContExtractError('Select at least one valid row with Roll Number and Student Name.');
+      return;
+    }
+    setSubmittingCont(true);
+    setContExtractError(null);
+    const res = await onBulkOnboardContinuingStudents({
+      departmentId: contDeptId,
+      semester: contSemester,
+      section: contSection,
+      shift: contShift,
+      defaultFeeStatus: contDefaultFeeStatus,
+      defaultFeeAmount: contDefaultFeeAmount,
+      defaultAcademicTag: contDefaultTag,
+      students: valid.map((r) => ({
+        rollNumber: r.rollNumber.trim().toUpperCase(),
+        name: r.name.trim(),
+        fatherName: r.fatherName.trim() || undefined,
+        email: r.email.trim() || undefined,
+        section: r.section.trim() || contSection,
+        feeStatus: r.feeStatus,
+        feeAmount: r.feeAmount,
+        academicTag: r.academicTag,
+      })),
+    });
+    setSubmittingCont(false);
+    if (!res.ok) {
+      setContExtractError(res.error || 'Could not onboard continuing students.');
+      return;
+    }
+    setShowContinuingModal(false);
+    setContRows([]);
+    setContRawText('');
+    setContPreviewImg(null);
+    setContExtractStatus(null);
+    if (res.mobileAlert) setContAlertResult(res.mobileAlert);
+    const deptCode = deptMap.get(contDeptId)?.code || contDeptId;
+    setMeritBanner(
+      `Continuing Cohort Onboarded (${deptCode} Sem ${contSemester} Sec ${contSection}): ${res.addedCount ?? 0} added, ${res.updatedCount ?? 0} updated. Timetables & alerts synced.`
+    );
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -315,6 +486,21 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
                 className="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-extrabold text-[#0F294A] tabular-nums"
               />
             </div>
+
+            {onBulkOnboardContinuingStudents && (
+              <button
+                type="button"
+                onClick={() => {
+                  setContExtractError(null);
+                  setContExtractStatus(null);
+                  setShowContinuingModal(true);
+                }}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-2 text-xs font-extrabold text-indigo-900 hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
+              >
+                <Users className="h-4 w-4 text-indigo-700" aria-hidden="true" />
+                Bulk Onboard Existing Students (PDF / Image)
+              </button>
+            )}
 
             <button
               type="button"
@@ -499,6 +685,34 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
             </div>
           </div>
         </section>
+      )}
+
+      {/* WhatsApp Share Banner for Recent Continuing Cohort Onboarding */}
+      {contAlertResult && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs">
+          <div className="min-w-0">
+            <p className="font-extrabold text-indigo-950">{contAlertResult.title}</p>
+            <p className="text-indigo-800 truncate">{contAlertResult.message}</p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href={`https://wa.me/?text=${encodeURIComponent(contAlertResult.whatsappText)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-800"
+            >
+              <Send className="h-3 w-3" aria-hidden="true" />
+              Share via WhatsApp
+            </a>
+            <button
+              type="button"
+              onClick={() => setContAlertResult(null)}
+              className="rounded-lg p-1 text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Department Seat Capacity Strip */}
@@ -1008,6 +1222,384 @@ export const AdmissionsPortalTab: React.FC<AdmissionsPortalTabProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Continuing / Existing Students Bulk Onboarding Modal (PDF / Image OCR / CSV + Staging Editor) */}
+      {showContinuingModal && onBulkOnboardContinuingStudents && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
+                  Existing &amp; Continuing Semesters Onboarding
+                </p>
+                <h3 className="font-display text-lg font-extrabold text-[#0F294A]">
+                  Bulk Onboard Existing Students via PDF, Image (OCR), or CSV
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Upload a class roll-list PDF or photo/screenshot, review parsed records, and assign them directly to their existing semester and section so they receive timetables, exam date sheets, and push alerts.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowContinuingModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Target Cohort Assignment Bar */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-6 rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 text-xs">
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-[#0F294A] mb-1">Target Department</label>
+                <select
+                  value={contDeptId}
+                  onChange={(e) => setContDeptId(e.target.value)}
+                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 font-bold"
+                >
+                  {departments
+                    .filter((d) => !scopedDeptSet || scopedDeptSet.has(d.id))
+                    .map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.code})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Semester</label>
+                <select
+                  value={contSemester}
+                  onChange={(e) => setContSemester(Number(e.target.value))}
+                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 font-bold tabular-nums"
+                >
+                  {Array.from({ length: state.semestersCount || 8 }, (_, idx) => idx + 1).map((s) => (
+                    <option key={s} value={s}>
+                      Semester {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Section</label>
+                <input
+                  type="text"
+                  maxLength={3}
+                  value={contSection}
+                  onChange={(e) => setContSection(e.target.value.toUpperCase() || 'A')}
+                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 font-bold uppercase"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Shift</label>
+                <select
+                  value={contShift}
+                  onChange={(e) => setContShift(e.target.value as ShiftType)}
+                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 font-bold"
+                >
+                  <option value="Morning">Morning</option>
+                  <option value="Evening">Evening</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Default Fee</label>
+                <select
+                  value={contDefaultFeeStatus}
+                  onChange={(e) => setContDefaultFeeStatus(e.target.value as FeeStatus)}
+                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 font-bold"
+                >
+                  <option value="Paid">Paid (Exams Unlocked)</option>
+                  <option value="Unpaid">Unpaid (Restricted)</option>
+                </select>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block font-bold text-[#0F294A] mb-1">Default HEC Academic Tag</label>
+                <select
+                  value={contDefaultTag}
+                  onChange={(e) => setContDefaultTag(e.target.value as CourseRegistrationTag)}
+                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 font-bold"
+                >
+                  <option value="Regular">Regular</option>
+                  <option value="Repeater">Repeater</option>
+                  <option value="Improver">Improver</option>
+                </select>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block font-bold text-[#0F294A] mb-1">Semester Fee (PKR)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={contDefaultFeeAmount}
+                  onChange={(e) => setContDefaultFeeAmount(Number(e.target.value) || 0)}
+                  className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 font-mono font-bold tabular-nums"
+                />
+              </div>
+            </div>
+
+            {/* File Upload + Paste Zone */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="rounded-xl border border-dashed border-indigo-300 bg-indigo-50/40 p-4 space-y-2.5 text-xs">
+                <p className="font-extrabold text-[#0F294A]">
+                  1. Upload Student List (PDF, PNG/JPG Image, CSV, JSON)
+                </p>
+                <input
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.txt,.json,application/pdf,image/*"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleContinuingFileSelect(f);
+                  }}
+                  className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-[#0F294A] file:px-3 py-1.5 file:text-xs file:font-bold file:text-white hover:file:bg-[#1D4ED8] cursor-pointer"
+                />
+                {contExtractStatus && (
+                  <p className="rounded-lg bg-white border border-indigo-200 px-3 py-2 text-[11px] font-bold text-indigo-900">
+                    {contExtractStatus}
+                  </p>
+                )}
+                {contPreviewImg && (
+                  <div className="mt-2 rounded-lg border border-slate-200 bg-white p-2">
+                    <p className="text-[10px] font-bold text-slate-500 mb-1">Uploaded Document Preview</p>
+                    <img
+                      src={contPreviewImg}
+                      alt="Uploaded student list preview"
+                      className="max-h-44 w-full object-contain rounded"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <label className="font-extrabold text-[#0F294A]">
+                    2. Extracted / Pasted Text or CSV Rows
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleParseContinuingText}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0F294A] hover:bg-slate-50 cursor-pointer"
+                  >
+                    Parse Text to Table
+                  </button>
+                </div>
+                <textarea
+                  rows={5}
+                  value={contRawText}
+                  onChange={(e) => setContRawText(e.target.value)}
+                  placeholder={'rollNumber,name,fatherName,feeStatus\nBSCS-F24-001,Ali Raza,Muhammad Tariq,Paid\nBSCS-F24-002,Sana Khan,Aslam Khan,Unpaid'}
+                  className="w-full rounded-xl border border-slate-300 p-2.5 font-mono text-[11px]"
+                />
+              </div>
+            </div>
+
+            {contExtractError && (
+              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
+                {contExtractError}
+              </p>
+            )}
+
+            {/* Editable Staging Table */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-extrabold text-[#0F294A]">
+                  3. Review &amp; Edit Staging Table ({contRows.filter((r) => r.selected).length} selected)
+                </p>
+                <button
+                  type="button"
+                  onClick={handleAddBlankContRow}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0F294A] hover:bg-slate-50 cursor-pointer"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  Add Row Manually
+                </button>
+              </div>
+
+              <div className="max-h-60 overflow-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-[#F1F5F9] font-extrabold text-[#0F294A] sticky top-0">
+                    <tr>
+                      <th className="px-2.5 py-2">Keep</th>
+                      <th className="px-2.5 py-2">Roll Number</th>
+                      <th className="px-2.5 py-2">Student Name</th>
+                      <th className="px-2.5 py-2">Father Name</th>
+                      <th className="px-2.5 py-2">Sec</th>
+                      <th className="px-2.5 py-2">Fee</th>
+                      <th className="px-2.5 py-2">Tag</th>
+                      <th className="px-2.5 py-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {contRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-3 py-5 text-center text-slate-500">
+                          Upload a PDF/Image/CSV above or click &ldquo;Add Row Manually&rdquo; to stage continuing students.
+                        </td>
+                      </tr>
+                    ) : (
+                      contRows.map((row) => (
+                        <tr key={row.tempId} className="hover:bg-slate-50">
+                          <td className="px-2.5 py-1.5">
+                            <input
+                              type="checkbox"
+                              checked={row.selected}
+                              onChange={(e) =>
+                                setContRows((prev) =>
+                                  prev.map((x) =>
+                                    x.tempId === row.tempId ? { ...x, selected: e.target.checked } : x
+                                  )
+                                )
+                              }
+                            />
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="text"
+                              value={row.rollNumber}
+                              onChange={(e) =>
+                                setContRows((prev) =>
+                                  prev.map((x) =>
+                                    x.tempId === row.tempId ? { ...x, rollNumber: e.target.value } : x
+                                  )
+                                )
+                              }
+                              placeholder="BSCS-F24-001"
+                              className="w-28 rounded border border-slate-300 px-1.5 py-1 font-mono font-bold uppercase"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="text"
+                              value={row.name}
+                              onChange={(e) =>
+                                setContRows((prev) =>
+                                  prev.map((x) =>
+                                    x.tempId === row.tempId ? { ...x, name: e.target.value } : x
+                                  )
+                                )
+                              }
+                              placeholder="Student Name"
+                              className="w-36 rounded border border-slate-300 px-1.5 py-1 font-semibold"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="text"
+                              value={row.fatherName}
+                              onChange={(e) =>
+                                setContRows((prev) =>
+                                  prev.map((x) =>
+                                    x.tempId === row.tempId ? { ...x, fatherName: e.target.value } : x
+                                  )
+                                )
+                              }
+                              placeholder="Father Name"
+                              className="w-32 rounded border border-slate-300 px-1.5 py-1"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="text"
+                              maxLength={3}
+                              value={row.section}
+                              onChange={(e) =>
+                                setContRows((prev) =>
+                                  prev.map((x) =>
+                                    x.tempId === row.tempId
+                                      ? { ...x, section: e.target.value.toUpperCase() }
+                                      : x
+                                  )
+                                )
+                              }
+                              className="w-10 rounded border border-slate-300 px-1.5 py-1 font-bold uppercase text-center"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <select
+                              value={row.feeStatus}
+                              onChange={(e) =>
+                                setContRows((prev) =>
+                                  prev.map((x) =>
+                                    x.tempId === row.tempId
+                                      ? { ...x, feeStatus: e.target.value as FeeStatus }
+                                      : x
+                                  )
+                                )
+                              }
+                              className="rounded border border-slate-300 px-1.5 py-1 font-bold"
+                            >
+                              <option value="Paid">Paid</option>
+                              <option value="Unpaid">Unpaid</option>
+                            </select>
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <select
+                              value={row.academicTag}
+                              onChange={(e) =>
+                                setContRows((prev) =>
+                                  prev.map((x) =>
+                                    x.tempId === row.tempId
+                                      ? { ...x, academicTag: e.target.value as CourseRegistrationTag }
+                                      : x
+                                  )
+                                )
+                              }
+                              className="rounded border border-slate-300 px-1.5 py-1 font-semibold"
+                            >
+                              <option value="Regular">Regular</option>
+                              <option value="Repeater">Repeater</option>
+                              <option value="Improver">Improver</option>
+                            </select>
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setContRows((prev) => prev.filter((x) => x.tempId !== row.tempId))
+                              }
+                              className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+              <p className="text-[11px] text-slate-500">
+                Default Student Portal Password: <strong className="font-mono text-[#0F294A]">Student@123</strong>. Enrolled students receive their class timetable, alerts, and Paid-only exam date sheets.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowContinuingModal(false)}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={submittingCont || contRows.filter((r) => r.selected).length === 0}
+                  onClick={handleSubmitContinuingOnboarding}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
+                >
+                  <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                  {submittingCont
+                    ? 'Enrolling Cohort...'
+                    : `Onboard ${contRows.filter((r) => r.selected).length} Student(s)`}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

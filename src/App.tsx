@@ -37,6 +37,7 @@ import type {
   ExamNotification,
   FeeStatus,
   FeedbackWindowConfig,
+  MobilePushAlert,
   NoticeAudience,
   NoticeCategory,
   NotificationDirectoryRecipient,
@@ -54,6 +55,7 @@ import type {
   Teacher,
   TeacherFeedbackEntry,
   TeacherRatingSummary,
+  TimetableEntry,
 } from './types/timetable';
 import {
   addClassApi,
@@ -66,6 +68,7 @@ import {
   autoGenerateExamDatesheetApi,
   bulkImportSubjectsApi,
   bulkImportTeachersApi,
+  bulkOnboardContinuingStudentsApi,
   changeAdminPasswordApi,
   clearUniversityWorkspaceApi,
   createAdminUserApi,
@@ -77,6 +80,7 @@ import {
   deleteBackupApi,
   deleteCampusApi,
   deleteClassApi,
+  deleteClassMediaDocumentApi,
   deleteDepartmentApi,
   deleteExamNotificationApi,
   deleteNoticeApi,
@@ -97,6 +101,7 @@ import {
   fetchTeacherFeedbackApi,
   generateTimetableApi,
   importAdmissionsFromUrlOrTextApi,
+  importTimetableEntriesApi,
   importUniversityDatasetApi,
   linkCrossDepartmentSubjectApi,
   LOCAL_DB_STORAGE_KEY,
@@ -120,6 +125,7 @@ import {
   saveAuthSession,
   saveCachedState,
   saveCampusApi,
+  saveClassMediaDocumentApi,
   scanQrAttendanceTokenApi,
   sendEmailNotificationApi,
   sendUnpaidFeeAlertsApi,
@@ -1339,6 +1345,7 @@ export default function App() {
     examType: 'Midterm' | 'Final' | 'Practical';
     departmentId: string;
     semester: number;
+    section?: string;
     subjectCode: string;
     subjectName: string;
     examDate: string;
@@ -1350,16 +1357,196 @@ export default function App() {
     if (!token) return { ok: false, error: 'Admin sign-in is required.' };
     try {
       const res = await createExamNotificationApi(token, input);
+      if (res.state) {
+        setState(res.state);
+        saveCachedState(res.state);
+      }
       await loadAdminSecurityData(sessionRef.current);
       return {
         ok: true,
         notifiedPaidCount: res.notifiedPaidCount,
         skippedUnpaidCount: res.skippedUnpaidCount,
+        mobileAlert: res.mobileAlert,
       };
     } catch (err) {
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to publish exam notification.',
+      };
+    }
+  };
+
+  const handleBulkOnboardContinuingStudents = async (payload: {
+    departmentId: string;
+    semester: number;
+    section: string;
+    shift: ShiftType;
+    defaultFeeStatus?: FeeStatus;
+    defaultFeeAmount?: number;
+    defaultAcademicTag?: CourseRegistrationTag;
+    students: Array<{
+      rollNumber: string;
+      name: string;
+      fatherName?: string;
+      email?: string;
+      section?: string;
+      feeStatus?: FeeStatus;
+      feeAmount?: number;
+      academicTag?: CourseRegistrationTag;
+    }>;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await bulkOnboardContinuingStudentsApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      void loadAdminSecurityData(sessionRef.current);
+      return {
+        ok: true,
+        addedCount: res.addedCount,
+        updatedCount: res.updatedCount,
+        skippedCount: res.skippedCount,
+        mobileAlert: res.mobileAlert,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to bulk-onboard continuing students.',
+      };
+    }
+  };
+
+  const handleUploadTimetableMedia = async (payload: {
+    title: string;
+    departmentId: string;
+    classId?: string;
+    semester: number;
+    section: string;
+    shift: ShiftType | 'All';
+    fileType: 'image' | 'pdf';
+    mimeType: string;
+    dataUrl: string;
+    fileSizeBytes: number;
+    notes?: string;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await saveClassMediaDocumentApi(token, {
+        ...payload,
+        kind: 'timetable',
+      });
+      setState(res.state);
+      saveCachedState(res.state);
+      void loadAdminSecurityData(sessionRef.current);
+      return {
+        ok: true,
+        mobileAlert: res.mobileAlert,
+        notifiedCount: res.notifiedCount,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to upload timetable media.',
+      };
+    }
+  };
+
+  const handleDeleteTimetableMedia = async (mediaId: string) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await deleteClassMediaDocumentApi(token, mediaId, 'timetable');
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to delete timetable media.',
+      };
+    }
+  };
+
+  const handleImportTimetableEntries = async (payload: {
+    entries: TimetableEntry[];
+    replaceMode: 'all' | 'scope';
+    departmentId?: string;
+    semester?: number;
+    section?: string;
+    sourceLabel?: string;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await importTimetableEntriesApi(token, payload);
+      setState(res.state);
+      saveCachedState(res.state);
+      setNeedsRegeneration(false);
+      void loadAdminSecurityData(sessionRef.current);
+      return {
+        ok: true,
+        importedCount: res.importedCount,
+        mobileAlert: res.mobileAlert,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to import timetable entries.',
+      };
+    }
+  };
+
+  const handleUploadExamMedia = async (payload: {
+    title: string;
+    departmentId: string;
+    classId?: string;
+    semester: number;
+    section: string;
+    shift: ShiftType | 'All';
+    examType?: 'Midterm' | 'Final' | 'Practical';
+    fileType: 'image' | 'pdf';
+    mimeType: string;
+    dataUrl: string;
+    fileSizeBytes: number;
+    notes?: string;
+  }) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await saveClassMediaDocumentApi(token, {
+        ...payload,
+        kind: 'exam_datesheet',
+      });
+      setState(res.state);
+      saveCachedState(res.state);
+      void loadAdminSecurityData(sessionRef.current);
+      return {
+        ok: true,
+        mobileAlert: res.mobileAlert,
+        notifiedCount: res.notifiedCount,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to upload exam date sheet.',
+      };
+    }
+  };
+
+  const handleDeleteExamMedia = async (mediaId: string) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await deleteClassMediaDocumentApi(token, mediaId, 'exam_datesheet');
+      setState(res.state);
+      saveCachedState(res.state);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to delete exam date sheet.',
       };
     }
   };
@@ -2467,6 +2654,7 @@ export default function App() {
               onToggleAdmissionsPortal={handleToggleAdmissionsPortal}
               onImportAdmissionsUrl={handleImportAdmissionsUrl}
               onMarkAdmissionPaidOnboard={handleMarkAdmissionPaidOnboard}
+              onBulkOnboardContinuingStudents={handleBulkOnboardContinuingStudents}
             />
           )}
 
@@ -2483,6 +2671,9 @@ export default function App() {
               onDeleteExamNotification={handleDeleteExamNotification}
               onCreateStudent={handleCreateStudent}
               onAutoGenerateExamDatesheet={handleAutoGenerateExamDatesheet}
+              onUploadExamMedia={handleUploadExamMedia}
+              onDeleteExamMedia={handleDeleteExamMedia}
+              onOpenBulkContinuingStudents={() => navigateToAppTab('admissions')}
             />
           )}
 
@@ -2594,6 +2785,15 @@ export default function App() {
               onGenerateScopedTimetable={handleGenerateTimetable}
               onUpdateTeacherSelfProfile={
                 session.role === 'teacher' ? handleUpdateTeacherSelfProfile : undefined
+              }
+              onUploadTimetableMedia={
+                session.role === 'admin' ? handleUploadTimetableMedia : undefined
+              }
+              onDeleteTimetableMedia={
+                session.role === 'admin' ? handleDeleteTimetableMedia : undefined
+              }
+              onImportTimetableEntries={
+                session.role === 'admin' ? handleImportTimetableEntries : undefined
               }
             />
           )}

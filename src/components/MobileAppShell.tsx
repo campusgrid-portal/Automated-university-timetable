@@ -10,7 +10,9 @@ import {
   Clock,
   Copy,
   Download,
+  Eye,
   GraduationCap,
+  Image as ImageIcon,
   Laptop,
   Lock,
   LogOut,
@@ -26,12 +28,14 @@ import {
   Star,
   User,
   Users,
+  X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
 import type {
   AppState,
   AuthSession,
+  ClassMediaDocument,
   DayOfWeek,
   MobilePushAlert,
   QrAttendanceSession,
@@ -44,6 +48,11 @@ import type {
 import { getBrandTheme, getSafeExportPrefix } from '../utils/branding';
 import { MOBILE_ADMIN_RESTRICTION_MESSAGE } from '../utils/device';
 import { isEntryLabSession } from '../utils/scheduler';
+import {
+  downloadExamDatesheetAsPdf,
+  downloadTimetableAsImagePng,
+  downloadTimetableAsPdf,
+} from '../utils/timetableExportMedia';
 import { CloudSyncLinkButton } from './CloudSyncLinkButton';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UniversityBrandMark } from './UniversityBrandMark';
@@ -710,6 +719,8 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   const [selfNotes, setSelfNotes] = useState<string>('');
   const [selfSaving, setSelfSaving] = useState<boolean>(false);
   const [selfStatus, setSelfStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [mobPreviewMedia, setMobPreviewMedia] = useState<ClassMediaDocument | null>(null);
+  const [mobExportingPng, setMobExportingPng] = useState<boolean>(false);
 
   const [studentPrefs, setStudentPrefs] = useState<StudentClassPrefs>(() => {
     const fallback: StudentClassPrefs = {
@@ -782,13 +793,36 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
     [isTeacher, session.teacherId, teachers]
   );
 
-  const effectiveDeptId = useMemo(
-    () =>
-      departments.some((d) => d.id === studentPrefs.deptId)
-        ? studentPrefs.deptId
-        : departments[0]?.id || studentPrefs.deptId,
-    [departments, studentPrefs.deptId]
-  );
+  const loggedStudentAccount = useMemo(() => {
+    if (isTeacher) return undefined;
+    if (portalData?.student) return portalData.student;
+    const roll = (session.rollNumber || '').trim().toLowerCase();
+    return (state.students ?? []).find(
+      (s) =>
+        (session.studentId && s.id === session.studentId) ||
+        (roll && s.rollNumber.toLowerCase() === roll)
+    );
+  }, [isTeacher, portalData?.student, state.students, session.studentId, session.rollNumber]);
+
+  const isLockedStudentClass =
+    !isTeacher && Boolean(loggedStudentAccount || (session.studentId && session.departmentId));
+
+  const effectiveDeptId = useMemo(() => {
+    if (isLockedStudentClass) {
+      return loggedStudentAccount?.departmentId || session.departmentId || departments[0]?.id || studentPrefs.deptId;
+    }
+    return departments.some((d) => d.id === studentPrefs.deptId)
+      ? studentPrefs.deptId
+      : departments[0]?.id || studentPrefs.deptId;
+  }, [isLockedStudentClass, loggedStudentAccount, session.departmentId, departments, studentPrefs.deptId]);
+
+  const effectiveSemester = isLockedStudentClass
+    ? loggedStudentAccount?.semester ?? session.semester ?? studentPrefs.semester
+    : studentPrefs.semester;
+
+  const effectiveShift: ShiftType = isLockedStudentClass
+    ? ((loggedStudentAccount?.shift || session.shift || studentPrefs.shift) === 'Evening' ? 'Evening' : 'Morning')
+    : studentPrefs.shift;
 
   const classesForDept = useMemo(
     () =>
@@ -799,16 +833,19 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   );
 
   const activeClassObj = useMemo(() => {
-    if (studentPrefs.classId) {
-      const exact = classesForDept.find((c) => c.id === studentPrefs.classId);
+    const targetClassId = isLockedStudentClass
+      ? loggedStudentAccount?.classId || session.classId
+      : studentPrefs.classId;
+    if (targetClassId) {
+      const exact = classesForDept.find((c) => c.id === targetClassId);
       if (exact) return exact;
     }
     return (
       classesForDept.find(
-        (c) => c.semester === studentPrefs.semester && c.shift === studentPrefs.shift
+        (c) => c.semester === effectiveSemester && c.shift === effectiveShift
       ) || classesForDept[0]
     );
-  }, [classesForDept, studentPrefs.classId, studentPrefs.semester, studentPrefs.shift]);
+  }, [isLockedStudentClass, loggedStudentAccount, session.classId, classesForDept, studentPrefs.classId, effectiveSemester, effectiveShift]);
 
   const sectionsForActiveClass = useMemo(
     () =>
@@ -829,17 +866,19 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
       } else if (
         !activeClassObj &&
         s.departmentId === effectiveDeptId &&
-        s.semester === studentPrefs.semester &&
-        s.shift === studentPrefs.shift
+        s.semester === effectiveSemester &&
+        s.shift === effectiveShift
       ) {
         secs.add((s.section || 'A').trim() || 'A');
       }
     }
     if (secs.size === 0) secs.add('A');
     return Array.from(secs).sort();
-  }, [sectionsForActiveClass, subjects, activeClassObj, effectiveDeptId, studentPrefs.semester, studentPrefs.shift]);
+  }, [sectionsForActiveClass, subjects, activeClassObj, effectiveDeptId, effectiveSemester, effectiveShift]);
 
-  const effectiveSection = availableSections.includes(studentPrefs.section)
+  const effectiveSection = isLockedStudentClass
+    ? (loggedStudentAccount?.section || session.section || 'A').trim() || 'A'
+    : availableSections.includes(studentPrefs.section)
     ? studentPrefs.section
     : availableSections[0] || 'A';
 
@@ -847,6 +886,22 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
     () => sectionsForActiveClass.find((s) => s.name === effectiveSection),
     [sectionsForActiveClass, effectiveSection]
   );
+
+  const myTimetableMedia = useMemo(() => {
+    if (portalData?.timetableMedia) return portalData.timetableMedia;
+    if (isTeacher) {
+      return (state.timetableMedia ?? []).filter(
+        (m) => !currentTeacher || m.departmentId === currentTeacher.departmentId
+      );
+    }
+    return (state.timetableMedia ?? []).filter(
+      (m) =>
+        m.departmentId === effectiveDeptId &&
+        m.semester === effectiveSemester &&
+        (m.section === 'All' || m.section === effectiveSection) &&
+        (m.shift === 'All' || !m.shift || m.shift === effectiveShift)
+    );
+  }, [portalData?.timetableMedia, isTeacher, currentTeacher, state.timetableMedia, effectiveDeptId, effectiveSemester, effectiveSection, effectiveShift]);
 
   const myEntries = useMemo(() => {
     const list = isTeacher
@@ -859,13 +914,13 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
           if (activeClassObj && e.classId) {
             return e.classId === activeClassObj.id && entrySec === effectiveSection;
           }
-          return (
-            e.departmentId === effectiveDeptId &&
-            e.semester === studentPrefs.semester &&
-            entrySec === effectiveSection &&
-            e.shift === studentPrefs.shift
-          );
-        });
+        return (
+          e.departmentId === effectiveDeptId &&
+          e.semester === effectiveSemester &&
+          entrySec === effectiveSection &&
+          e.shift === effectiveShift
+        );
+      });
     return [...list].sort((a, b) => a.slotIndex - b.slotIndex);
   }, [
     isTeacher,
@@ -874,8 +929,8 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
     activeSectionObj,
     activeClassObj,
     effectiveDeptId,
-    studentPrefs.semester,
-    studentPrefs.shift,
+    effectiveSemester,
+    effectiveShift,
     effectiveSection,
   ]);
 
@@ -988,18 +1043,22 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
   const mobFeedbackSubjects = useMemo(() => {
     if (portalData?.subjects && portalData.subjects.length > 0) return portalData.subjects;
     const targetSec = effectiveSection;
-    return subjects.filter((s) => {
+    const strict = subjects.filter((s) => {
       const subSec = (s.section || 'A').trim() || 'A';
       if (activeSectionObj && s.sectionId) return s.sectionId === activeSectionObj.id;
       if (activeClassObj && s.classId) return s.classId === activeClassObj.id && subSec === targetSec;
       return (
         s.departmentId === effectiveDeptId &&
-        s.semester === studentPrefs.semester &&
+        s.semester === effectiveSemester &&
         subSec === targetSec &&
-        s.shift === studentPrefs.shift
+        s.shift === effectiveShift
       );
     });
-  }, [portalData, subjects, activeSectionObj, activeClassObj, effectiveDeptId, studentPrefs.semester, studentPrefs.shift, effectiveSection]);
+    if (strict.length > 0) return strict;
+    return subjects.filter(
+      (s) => s.departmentId === effectiveDeptId && s.semester === effectiveSemester
+    );
+  }, [portalData, subjects, activeSectionObj, activeClassObj, effectiveDeptId, effectiveSemester, effectiveShift, effectiveSection]);
 
   const eligibleFeedbackTeachers = useMemo(() => {
     const ids = new Set(mobFeedbackSubjects.map((s) => s.teacherId).filter(Boolean));
@@ -1378,6 +1437,21 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                   </div>
                 </div>
               </div>
+            ) : isLockedStudentClass ? (
+              <section className="rounded-2xl border border-blue-200 bg-[#EFF6FF]/90 p-3.5 shadow-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0F294A]">
+                    <Lock className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                    My Assigned Class (Locked)
+                  </span>
+                  <span className="font-mono text-[11px] font-extrabold text-[#1D4ED8]">
+                    {loggedStudentAccount?.rollNumber || session.rollNumber || `Sec ${effectiveSection}`}
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-slate-700">
+                  {deptMap.get(effectiveDeptId)?.code || effectiveDeptId} · {activeClassObj ? activeClassObj.name : `Semester ${effectiveSemester}`} · Section {effectiveSection} · {effectiveShift} Shift ({myEntries.length} classes)
+                </p>
+              </section>
             ) : (
               <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-3">
                 <div className="flex items-center justify-between gap-2">
@@ -1718,27 +1792,111 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                   {myEntries.length} total weekly classes · Mon–Fri
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={myEntries.length === 0 || mobExportingPng}
+                  onClick={async () => {
+                    setMobExportingPng(true);
+                    try {
+                      await downloadTimetableAsImagePng({
+                        state,
+                        entries: myEntries,
+                        title: isTeacher
+                          ? `${session.teacherName || 'Teacher'} Timetable`
+                          : `${deptMap.get(effectiveDeptId)?.code || 'Class'} Sem ${effectiveSemester} Sec ${effectiveSection}`,
+                        subtitle: `${academicTerm || 'Fall 2026'} · ${effectiveShift} Shift`,
+                        filename: `${getSafeExportPrefix(state)}_Timetable.png`,
+                      });
+                    } finally {
+                      setMobExportingPng(false);
+                    }
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#0F294A] disabled:opacity-50"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                  {mobExportingPng ? '...' : 'PNG'}
+                </button>
+                <button
+                  type="button"
+                  disabled={myEntries.length === 0}
+                  onClick={() =>
+                    downloadTimetableAsPdf({
+                      state,
+                      entries: myEntries,
+                      title: isTeacher
+                        ? `${session.teacherName || 'Teacher'} Timetable`
+                        : `${deptMap.get(effectiveDeptId)?.code || 'Class'} Sem ${effectiveSemester} Sec ${effectiveSection}`,
+                      subtitle: `${academicTerm || 'Fall 2026'} · ${effectiveShift} Shift`,
+                      filename: `${getSafeExportPrefix(state)}_Timetable.pdf`,
+                    })
+                  }
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#0F294A] disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5 text-rose-700" aria-hidden="true" />
+                  PDF
+                </button>
                 <button
                   type="button"
                   onClick={handleExportCsv}
                   disabled={myEntries.length === 0}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-[#0F294A] disabled:opacity-50"
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-extrabold text-[#0F294A] disabled:opacity-50"
                 >
-                  <Download className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
                   CSV
                 </button>
                 <button
                   type="button"
                   onClick={() => window.print()}
                   disabled={myEntries.length === 0}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#0F294A] px-3.5 py-2 text-xs font-extrabold text-white disabled:opacity-50"
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-[#0F294A] px-3 py-1.5 text-xs font-extrabold text-white disabled:opacity-50"
                 >
                   <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                  Print / PDF
+                  Print
                 </button>
               </div>
             </div>
+
+            {myTimetableMedia.length > 0 && (
+              <div className="no-print rounded-2xl border border-blue-200 bg-[#EFF6FF]/70 p-3.5 space-y-2">
+                <p className="text-xs font-extrabold text-[#0F294A]">
+                  Uploaded Official Class Timetable Files ({myTimetableMedia.length})
+                </p>
+                <div className="space-y-2">
+                  {myTimetableMedia.map((doc) => (
+                    <div
+                      key={doc.id}
+                      className="rounded-xl border border-slate-200 bg-white p-2.5 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-extrabold text-[#0F294A] truncate">{doc.title}</p>
+                        <p className="text-[10px] font-semibold text-slate-500">
+                          Sem {doc.semester} Sec {doc.section} · {doc.fileType.toUpperCase()}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {doc.fileType === 'image' && (
+                          <button
+                            type="button"
+                            onClick={() => setMobPreviewMedia(doc)}
+                            className="rounded-lg border border-slate-300 px-2 py-1 text-[10px] font-bold text-[#0F294A]"
+                          >
+                            <Eye className="h-3 w-3 inline mr-0.5" />
+                            View
+                          </button>
+                        )}
+                        <a
+                          href={doc.dataUrl}
+                          download={`${doc.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${doc.fileType === 'pdf' ? 'pdf' : 'png'}`}
+                          className="rounded-lg bg-[#0F294A] px-2 py-1 text-[10px] font-bold text-white"
+                        >
+                          Save
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {DAYS.map((day) => {
               const entries = myEntries.filter((e) => e.day === day);
@@ -2305,27 +2463,86 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
                   <p className="text-xs font-semibold text-amber-900">
                     Exam Date Sheet and Roll Number Slip are restricted until your fee status is Paid.
                   </p>
-                ) : portalData.examNotifications.length > 0 ? (
-                  <div className="space-y-1.5 pt-1">
-                    <p className="text-[11px] font-extrabold text-emerald-800">
-                      Exam Notifications ({portalData.examNotifications.length})
-                    </p>
-                    {portalData.examNotifications.map((ex) => {
-                      const seat = portalData.examSeatingPlan?.find((sp) => sp.examId === ex.id);
-                      return (
-                        <div key={ex.id} className="rounded-xl border border-emerald-200 bg-white p-2.5 text-xs">
-                          <p className="font-extrabold text-[#0F294A]">
-                            {ex.subjectCode} · {ex.subjectName}
+                ) : (
+                  <>
+                    {portalData.examNotifications.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[11px] font-extrabold text-emerald-800">
+                            Exam Notifications ({portalData.examNotifications.length})
                           </p>
-                          <p className="text-[11px] text-slate-600">
-                            {ex.examDate} · {ex.examTime} ·{' '}
-                            {seat ? `${seat.roomCode} · Seat #${seat.seatNumber}` : ex.roomOrHall}
-                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadExamDatesheetAsPdf({
+                                state,
+                                exams: portalData.examNotifications,
+                                title: `${deptMap.get(effectiveDeptId)?.code || 'Class'} Sem ${effectiveSemester} Sec ${effectiveSection} Date Sheet`,
+                                filename: `${getSafeExportPrefix(state)}_${portalData.student.rollNumber}_Datesheet.pdf`,
+                              })
+                            }
+                            className="rounded-lg bg-emerald-700 px-2 py-0.5 text-[10px] font-bold text-white"
+                          >
+                            PDF Date Sheet
+                          </button>
                         </div>
-                      );
-                    })}
-                  </div>
-                ) : null}
+                        {portalData.examNotifications.map((ex) => {
+                          const seat = portalData.examSeatingPlan?.find((sp) => sp.examId === ex.id);
+                          return (
+                            <div key={ex.id} className="rounded-xl border border-emerald-200 bg-white p-2.5 text-xs">
+                              <p className="font-extrabold text-[#0F294A]">
+                                {ex.subjectCode} · {ex.subjectName}
+                              </p>
+                              <p className="text-[11px] text-slate-600">
+                                {ex.examDate} · {ex.examTime} ·{' '}
+                                {seat ? `${seat.roomCode} · Seat #${seat.seatNumber}` : ex.roomOrHall}
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {(portalData.examMedia ?? []).length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <p className="text-[11px] font-extrabold text-emerald-800">
+                          Official Exam Date Sheet Files ({portalData.examMedia?.length})
+                        </p>
+                        {(portalData.examMedia ?? []).map((doc) => (
+                          <div
+                            key={doc.id}
+                            className="rounded-xl border border-emerald-200 bg-white p-2.5 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-extrabold text-[#0F294A] truncate">{doc.title}</p>
+                              <p className="text-[10px] text-slate-500">
+                                {doc.examType || 'Exam'} · Sec {doc.section} · {doc.fileType.toUpperCase()}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {doc.fileType === 'image' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setMobPreviewMedia(doc)}
+                                  className="rounded-lg border border-slate-300 px-2 py-1 text-[10px] font-bold text-[#0F294A]"
+                                >
+                                  View
+                                </button>
+                              )}
+                              <a
+                                href={doc.dataUrl}
+                                download={`${doc.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${doc.fileType === 'pdf' ? 'pdf' : 'png'}`}
+                                className="rounded-lg bg-[#0F294A] px-2 py-1 text-[10px] font-bold text-white"
+                              >
+                                Save
+                              </a>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
                 {(portalData.mobileAlerts ?? []).slice(0, 3).map((al) => (
                   <div key={al.id} className="rounded-xl border border-blue-200 bg-white p-2.5 text-xs">
                     <p className="font-extrabold text-[#0F294A]">{al.title}</p>
@@ -2802,6 +3019,33 @@ export const MobileAppShell: React.FC<MobileAppShellProps> = ({
           );
         })}
       </nav>
+      {mobPreviewMedia && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/80 p-3"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-3.5 shadow-2xl space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-extrabold text-[#0F294A] truncate">
+                {mobPreviewMedia.title}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMobPreviewMedia(null)}
+                className="rounded-lg p-1 text-slate-500"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={mobPreviewMedia.dataUrl}
+              alt={mobPreviewMedia.title}
+              className="w-full rounded-xl border border-slate-200 object-contain max-h-[75vh]"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

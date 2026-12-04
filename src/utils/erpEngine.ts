@@ -4,6 +4,7 @@ import {
   type AcademicClass,
   type AdmissionApplication,
   type AttendanceRecord,
+  type ClassMediaDocument,
   type ClassSection,
   type CourseRegistrationTag,
   type Department,
@@ -1056,6 +1057,8 @@ export function buildStudentPortalSnapshot(params: {
   mobileAlerts?: MobilePushAlert[];
   semesterStartDate?: string;
   semesterEndDate?: string;
+  timetableMedia?: ClassMediaDocument[];
+  examMedia?: ClassMediaDocument[];
 }): StudentPortalData {
   const { student } = params;
   const department = params.departments.find((d) => d.id === student.departmentId) || null;
@@ -1187,12 +1190,22 @@ export function buildStudentPortalSnapshot(params: {
     )
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-  // STRICT BUSINESS RULE: Exam Notifications, Seating Plan & Roll Number Slip ONLY visible when feeStatus === 'Paid'
+  // STRICT BUSINESS RULE: Exam Notifications, Seating Plan, Exam Media & Roll Number Slip ONLY visible when feeStatus === 'Paid'
+  // AND strictly scoped to the student's own department, semester, and section.
   const isFeePaid = student.feeStatus === 'Paid';
+  const studentSecUpper = (student.section || 'A').trim().toUpperCase();
+  const matchesStudentSection = (sec?: string | null) => {
+    const clean = (sec || '').trim().toUpperCase();
+    return !clean || clean === 'ALL' || clean === studentSecUpper;
+  };
+
   const eligibleExams = isFeePaid
     ? params.examNotifications
         .filter(
-          (ex) => ex.departmentId === student.departmentId && ex.semester === student.semester
+          (ex) =>
+            ex.departmentId === student.departmentId &&
+            ex.semester === student.semester &&
+            matchesStudentSection(ex.section)
         )
         .sort((a, b) => a.examDate.localeCompare(b.examDate))
     : [];
@@ -1201,10 +1214,32 @@ export function buildStudentPortalSnapshot(params: {
     ? (params.examSeatingPlan || [])
         .filter(
           (seat) =>
-            seat.studentId === student.id ||
-            seat.rollNumber.toLowerCase() === student.rollNumber.toLowerCase()
+            (seat.studentId === student.id ||
+              seat.rollNumber.toLowerCase() === student.rollNumber.toLowerCase()) &&
+            matchesStudentSection(seat.section)
         )
         .sort((a, b) => a.examDate.localeCompare(b.examDate))
+    : [];
+
+  const timetableMedia = (params.timetableMedia || [])
+    .filter(
+      (m) =>
+        m.departmentId === student.departmentId &&
+        m.semester === student.semester &&
+        matchesStudentSection(m.section) &&
+        (!m.shift || m.shift === 'All' || m.shift === student.shift)
+    )
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const examMedia = isFeePaid
+    ? (params.examMedia || [])
+        .filter(
+          (m) =>
+            m.departmentId === student.departmentId &&
+            m.semester === student.semester &&
+            matchesStudentSection(m.section)
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     : [];
 
   const rollNumberSlip = isFeePaid
@@ -1237,9 +1272,10 @@ export function buildStudentPortalSnapshot(params: {
   const visibleMobileAlerts = (params.mobileAlerts || [])
     .filter((a) => {
       if (a.targetRole === 'Teachers') return false;
+      if (!isFeePaid && a.category === 'exam') return false;
       if (a.departmentId && a.departmentId !== student.departmentId) return false;
-      if (a.semester && a.semester !== student.semester) return false;
-      if (a.section && a.section !== student.section) return false;
+      if (a.semester != null && a.semester !== student.semester) return false;
+      if (!matchesStudentSection(a.section)) return false;
       return true;
     })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -1292,6 +1328,8 @@ export function buildStudentPortalSnapshot(params: {
     examSeatingPlan,
     mobileAlerts: visibleMobileAlerts,
     semesterPackage,
+    timetableMedia,
+    examMedia,
   };
 }
 

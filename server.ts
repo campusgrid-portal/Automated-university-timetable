@@ -8,6 +8,7 @@ import {
   bootstrapSuperAdminInDb,
   bulkCreateSubjectsInDb,
   bulkCreateTeachersInDb,
+  bulkOnboardContinuingStudentsInDb,
   changeDepartmentPasswordInDb,
   clearUniversityWorkspaceInDb,
   createBackupInDb,
@@ -27,6 +28,7 @@ import {
   deleteBackupInDb,
   deleteCampusInDb,
   deleteClassInDb,
+  deleteClassMediaDocumentInDb,
   deleteDepartmentInDb,
   deleteExamNotificationInDb,
   deleteNoticeInDb,
@@ -39,6 +41,7 @@ import {
   getStudentPortalDataInDb,
   getSuperAdminStatusInDb,
   importAdmissionsPayloadInDb,
+  importTimetableEntriesInDb,
   importUniversityDatasetInDb,
   listAdminUsersInDb,
   listAdmissionsInDb,
@@ -72,6 +75,7 @@ import {
   runMeritSelectionInDb,
   saveAttendanceRecordInDb,
   saveCampusInDb,
+  saveClassMediaDocumentInDb,
   saveStudentCourseRegistrationInDb,
   scanQrAttendanceInDb,
   sendUnpaidFeeAlertsInDb,
@@ -109,6 +113,8 @@ import {
   type AbsentRecord,
   type AppState,
   type AttendanceEntryItem,
+  type Campus,
+  type ClassMediaDocument,
   type CourseRegistrationTag,
   type DayOfWeek,
   type DepartmentAdminPermissions,
@@ -128,6 +134,7 @@ import {
   type Subject,
   type SubjectCategory,
   type Teacher,
+  type TimetableEntry,
 } from './src/types/timetable.ts';
 import type { DatasetEntityCategory } from './src/utils/datasetImporter.ts';
 
@@ -308,7 +315,7 @@ function sanitizeSectionStudents(raw: unknown): SectionStudent[] {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '16mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'campusgrid', smtp: getSmtpStatus() });
@@ -4323,6 +4330,100 @@ async function startServer() {
       res.json(result);
     } catch (err) {
       handleRouteError(res, err, 'Could not apply emergency schedule action.');
+    }
+  });
+
+  app.post('/api/students/bulk-onboard', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as Parameters<typeof bulkOnboardContinuingStudentsInDb>[0];
+      if (!canAccessDepartment(admin, body.departmentId)) {
+        res.status(403).json({ error: 'Unauthorized department access.' });
+        return;
+      }
+      const result = await bulkOnboardContinuingStudentsInDb(body, admin.fullName);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(
+        admin,
+        'BULK_ONBOARD_CONTINUING_STUDENTS',
+        'students',
+        `Bulk-onboarded ${result.addedCount} continuing students (+${result.updatedCount} updated).`,
+        null,
+        body.departmentId
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not bulk-onboard continuing students.');
+    }
+  });
+
+  app.post('/api/media/schedule', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as Omit<ClassMediaDocument, 'id' | 'uploadedBy' | 'createdAt'>;
+      if (!canAccessDepartment(admin, body.departmentId)) {
+        res.status(403).json({ error: 'Unauthorized department access.' });
+        return;
+      }
+      const result = await saveClassMediaDocumentInDb(body, admin.fullName);
+      await logAdminAction(
+        admin,
+        body.kind === 'timetable' ? 'UPLOAD_TIMETABLE_MEDIA' : 'UPLOAD_EXAM_DATESHEET_MEDIA',
+        body.kind === 'timetable' ? 'timetable' : 'exams',
+        `Uploaded ${body.fileType} "${body.title}" for Sem ${body.semester} Sec ${body.section || 'All'}.`,
+        result.media.id,
+        body.departmentId
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not upload class schedule media.');
+    }
+  });
+
+  app.delete('/api/media/schedule/:id', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const kind = req.query.kind === 'exam_datesheet' ? 'exam_datesheet' : 'timetable';
+      const result = await deleteClassMediaDocumentInDb(req.params.id, kind);
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not remove class schedule media.');
+    }
+  });
+
+  app.post('/api/timetable/import', requirePermission('generateTimetable'), async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = req.body as {
+        entries: TimetableEntry[];
+        replaceMode: 'all' | 'scope';
+        departmentId?: string;
+        semester?: number;
+        section?: string;
+        sourceLabel?: string;
+      };
+      const result = await importTimetableEntriesInDb(body, admin.fullName);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      await logAdminAction(
+        admin,
+        'IMPORT_TIMETABLE',
+        'timetable',
+        `Imported ${result.importedCount} timetable sessions.`,
+        null,
+        body.departmentId || null
+      );
+      broadcastState(result.version, result.state);
+      res.json(result);
+    } catch (err) {
+      handleRouteError(res, err, 'Could not import timetable entries.');
     }
   });
 

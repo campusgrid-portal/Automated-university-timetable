@@ -499,12 +499,34 @@ export interface ExamSeatingEntry {
   subjectCode: string;
   subjectName: string;
   departmentId: string;
+  classId?: string | null;
   semester: number;
+  section?: string | null;
   roomCode: string;
   seatNumber: number;
   studentId: string;
   rollNumber: string;
   studentName: string;
+}
+
+export interface ClassMediaDocument {
+  id: string;
+  kind: 'timetable' | 'exam_datesheet';
+  fileType: 'image' | 'pdf';
+  title: string;
+  departmentId: string;
+  classId?: string | null;
+  semester: number;
+  /** Target section letter ('A', 'B', etc.) or 'All' for all sections of that cohort */
+  section: string;
+  shift?: ShiftType | 'All';
+  examType?: 'Midterm' | 'Final' | 'Practical';
+  mimeType: string;
+  dataUrl: string;
+  fileSizeBytes: number;
+  notes?: string;
+  uploadedBy: string;
+  createdAt: string;
 }
 
 export interface MobilePushAlert {
@@ -547,7 +569,10 @@ export interface ExamNotification {
   title: string;
   examType: 'Midterm' | 'Final' | 'Practical';
   departmentId: string;
+  classId?: string | null;
   semester: number;
+  /** Target section letter ('A', 'B', ...) or 'All'/undefined for all cohort sections */
+  section?: string | null;
   subjectId?: string | null;
   subjectCode: string;
   subjectName: string;
@@ -654,6 +679,10 @@ export interface StudentPortalData {
   examSeatingPlan?: ExamSeatingEntry[];
   mobileAlerts?: MobilePushAlert[];
   semesterPackage?: SemesterPackageSummary | null;
+  /** Admin-uploaded timetable images/PDFs strictly matching this student's class/section */
+  timetableMedia?: ClassMediaDocument[];
+  /** Admin-uploaded exam date sheet images/PDFs strictly matching this student's class/section (empty if Unpaid) */
+  examMedia?: ClassMediaDocument[];
 }
 
 export interface AppState {
@@ -693,6 +722,8 @@ export interface AppState {
   qrSessions?: QrAttendanceSession[];
   examSeatingPlan?: ExamSeatingEntry[];
   mobileAlerts?: MobilePushAlert[];
+  timetableMedia?: ClassMediaDocument[];
+  examMedia?: ClassMediaDocument[];
 }
 
 export type ActiveTab =

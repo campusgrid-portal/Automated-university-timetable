@@ -16,6 +16,7 @@ import {
   type AuditLogEntry,
   type BackupSnapshotMeta,
   type Campus,
+  type ClassMediaDocument,
   type ClassSection,
   type CourseRegistrationTag,
   type DayOfWeek,
@@ -237,6 +238,8 @@ interface CampusGridDatabase {
   qrSessions?: QrAttendanceSession[];
   examSeatingPlan?: ExamSeatingEntry[];
   mobileAlerts?: MobilePushAlert[];
+  timetableMedia?: ClassMediaDocument[];
+  examMedia?: ClassMediaDocument[];
 }
 
 export function hashPasswordScrypt(password: string): string {
@@ -641,6 +644,15 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
     dirty = true;
   }
 
+  if (!Array.isArray(dbObj.timetableMedia)) {
+    dbObj.timetableMedia = [];
+    dirty = true;
+  }
+  if (!Array.isArray(dbObj.examMedia)) {
+    dbObj.examMedia = [];
+    dirty = true;
+  }
+
   return dirty;
 }
 
@@ -709,6 +721,8 @@ async function getDb(): Promise<CampusGridDatabase> {
             qrSessions: Array.isArray(parsed.qrSessions) ? parsed.qrSessions : [],
             examSeatingPlan: Array.isArray(parsed.examSeatingPlan) ? parsed.examSeatingPlan : [],
             mobileAlerts: Array.isArray(parsed.mobileAlerts) ? parsed.mobileAlerts : [],
+            timetableMedia: Array.isArray(parsed.timetableMedia) ? parsed.timetableMedia : [],
+            examMedia: Array.isArray(parsed.examMedia) ? parsed.examMedia : [],
           };
           const migrated = syncAdminAndCohortMigrations(normalizedDb);
           loadedDb = normalizedDb;
@@ -939,6 +953,8 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       qrSessions: [...(dbObj.qrSessions || [])],
       examSeatingPlan: [...(dbObj.examSeatingPlan || [])],
       mobileAlerts: [...(dbObj.mobileAlerts || [])],
+      timetableMedia: [...(dbObj.timetableMedia || [])],
+      examMedia: [...(dbObj.examMedia || [])],
     },
   };
 }
@@ -2697,7 +2713,8 @@ export async function moveTimetableEntryInDb(
   entryId: string,
   day: DayOfWeek,
   slotIndex: number,
-  roomId: string
+  roomId: string,
+  actorName = 'Administration'
 ) {
   const dbObj = await getDb();
   const entry = dbObj.timetable.find((e) => e.id === entryId);
@@ -2705,6 +2722,25 @@ export async function moveTimetableEntryInDb(
     entry.day = day;
     entry.slotIndex = slotIndex;
     entry.roomId = roomId;
+    const sub = dbObj.subjects.find((s) => s.id === entry.subjectId);
+    const room = dbObj.rooms.find((r) => r.id === roomId);
+    const msg = `CLASS MOVED: ${sub?.code || 'Lecture'} (Sem ${entry.semester} Sec ${entry.section || 'A'}) rescheduled to ${day} (Slot #${slotIndex + 1}) in ${room?.code || roomId}.`;
+    dbObj.mobileAlerts = [
+      {
+        id: `mba-mov-${Date.now()}`,
+        title: `Class Rescheduled · ${sub?.code || 'Timetable'}`,
+        message: msg,
+        category: 'schedule_change' as const,
+        departmentId: entry.departmentId,
+        semester: entry.semester,
+        section: entry.section || 'A',
+        targetRole: 'All' as const,
+        whatsappText: msg,
+        createdBy: actorName,
+        createdAt: new Date().toISOString(),
+      },
+      ...(dbObj.mobileAlerts || []),
+    ].slice(0, 200);
     bumpVersion(dbObj);
     await persistDatabase(dbObj);
   }
@@ -3530,6 +3566,8 @@ export async function getStudentPortalDataInDb(studentId: string): Promise<Stude
     mobileAlerts: dbObj.mobileAlerts || [],
     semesterStartDate: dbObj.settings.semesterStartDate,
     semesterEndDate: dbObj.settings.semesterEndDate,
+    timetableMedia: dbObj.timetableMedia || [],
+    examMedia: dbObj.examMedia || [],
   });
 }
 
@@ -3633,6 +3671,7 @@ export async function createExamNotificationInDb(
     examType: 'Midterm' | 'Final' | 'Practical';
     departmentId: string;
     semester: number;
+    section?: string;
     subjectCode: string;
     subjectName: string;
     examDate: string;
@@ -3648,12 +3687,19 @@ export async function createExamNotificationInDb(
 }> {
   const dbObj = await getDb();
   const nowIso = new Date().toISOString();
+  const normalizedSection = input.section?.trim()
+    ? input.section.trim().toLowerCase() === 'all'
+      ? 'All'
+      : normalizeSectionName(input.section)
+    : 'All';
+
   const exam: ExamNotification = {
     id: `exm-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
     title: input.title.trim(),
     examType: input.examType || 'Midterm',
     departmentId: input.departmentId,
     semester: Math.max(1, Math.min(12, Number(input.semester) || 1)),
+    section: normalizedSection,
     subjectCode: input.subjectCode.trim().toUpperCase(),
     subjectName: input.subjectName.trim(),
     examDate: input.examDate,
@@ -3666,9 +3712,12 @@ export async function createExamNotificationInDb(
 
   dbObj.examNotifications = [exam, ...(dbObj.examNotifications || [])];
 
-  // STRICT BUSINESS RULE: Exam notifications are ONLY sent to Paid students
+  // STRICT BUSINESS RULE: Exam notifications are ONLY sent to Paid students of that class/section
   const cohortStudents = (dbObj.students || []).filter(
-    (s) => s.departmentId === exam.departmentId && s.semester === exam.semester
+    (s) =>
+      s.departmentId === exam.departmentId &&
+      s.semester === exam.semester &&
+      (normalizedSection === 'All' || s.section.toUpperCase() === normalizedSection.toUpperCase())
   );
   const paidStudents = cohortStudents.filter((s) => s.feeStatus === 'Paid');
   const skippedUnpaidCount = cohortStudents.length - paidStudents.length;
@@ -3693,6 +3742,25 @@ export async function createExamNotificationInDb(
   if (logs.length > 0) {
     dbObj.notificationLogs = [...logs, ...dbObj.notificationLogs].slice(0, 600);
   }
+
+  const secLabel = normalizedSection === 'All' ? 'All Sections' : `Sec ${normalizedSection}`;
+  const examMsg = `EXAM SCHEDULE (${exam.examType}): ${exam.subjectCode} ${exam.subjectName} for Sem ${exam.semester} (${secLabel}) on ${exam.examDate} · ${exam.examTime} at ${exam.roomOrHall}.`;
+  dbObj.mobileAlerts = [
+    {
+      id: `mba-exm-${Date.now()}`,
+      title: `Exam Schedule Published · ${exam.subjectCode}`,
+      message: examMsg,
+      category: 'exam' as const,
+      departmentId: exam.departmentId,
+      semester: exam.semester,
+      section: normalizedSection,
+      targetRole: 'Students' as const,
+      whatsappText: examMsg,
+      createdBy: actorName,
+      createdAt: nowIso,
+    },
+    ...(dbObj.mobileAlerts || []),
+  ].slice(0, 200);
 
   bumpVersion(dbObj);
   await persistDatabase(dbObj);
@@ -4628,5 +4696,352 @@ export async function performEmergencyActionInDb(
   await persistDatabase(dbObj);
   return { ok: true as const, mobileAlert: alert, ...buildPublicAppState(dbObj) };
 }
+
+export async function bulkOnboardContinuingStudentsInDb(
+  payload: {
+    departmentId: string;
+    semester: number;
+    section: string;
+    shift: ShiftType;
+    defaultFeeStatus?: FeeStatus;
+    defaultFeeAmount?: number;
+    defaultAcademicTag?: CourseRegistrationTag;
+    students: Array<{
+      rollNumber: string;
+      name: string;
+      fatherName?: string;
+      email?: string;
+      section?: string;
+      feeStatus?: FeeStatus;
+      feeAmount?: number;
+      academicTag?: CourseRegistrationTag;
+    }>;
+  },
+  actorName: string
+) {
+  const dbObj = await getDb();
+  const dept = dbObj.departments.find((d) => d.id === payload.departmentId);
+  if (!dept) return { ok: false as const, status: 400, error: 'Valid target department is required.' };
+  const sem = Math.max(1, Math.min(12, Number(payload.semester) || 1));
+  const shift: ShiftType = payload.shift === 'Evening' ? 'Evening' : 'Morning';
+  const defaultSec = normalizeSectionName(payload.section || 'A');
+  const defaultFeeStatus: FeeStatus = payload.defaultFeeStatus === 'Unpaid' ? 'Unpaid' : 'Paid';
+  const defaultFeeAmount = Math.max(0, Number(payload.defaultFeeAmount) || 78500);
+  const defaultTag: CourseRegistrationTag = payload.defaultAcademicTag || 'Regular';
+  const defaultPassHash = hashPasswordScrypt(DEFAULT_STUDENT_PASSWORD_HINT);
+  const nowIso = new Date().toISOString();
+  const term = dbObj.settings.academicTerm || 'Fall 2026';
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  let skippedCount = 0;
+  const studentsList = [...(dbObj.students || [])];
+  const existingRegs = [...(dbObj.courseRegistrations || [])];
+
+  const ensureCohortSection = (secName: string) => {
+    let clsRow = dbObj.classes.find(
+      (c) => c.departmentId === dept.id && c.semester === sem && c.shift === shift
+    );
+    if (!clsRow) {
+      clsRow = {
+        id: `cls-${dept.id}-sem${sem}-${shift === 'Evening' ? 'e' : 'm'}-${crypto.randomBytes(2).toString('hex')}`,
+        departmentId: dept.id,
+        name: `BS ${dept.code} ${formatSemesterOrdinal(sem)} Semester${shift === 'Evening' ? ' (Evening)' : ''}`,
+        program: `BS ${dept.code}`,
+        semester: sem,
+        shift,
+        createdAt: nowIso,
+      };
+      dbObj.classes.push(clsRow);
+    }
+    let secRow = dbObj.sections.find(
+      (s) => s.classId === clsRow!.id && s.name.trim().toLowerCase() === secName.toLowerCase()
+    );
+    if (!secRow) {
+      secRow = {
+        id: `sec-${clsRow.id}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        classId: clsRow.id,
+        departmentId: dept.id,
+        name: secName,
+        enrolledStudents: 0,
+        maxCapacity: dbObj.settings.maxSectionCapacity ?? 40,
+        students: [],
+        createdAt: nowIso,
+      };
+      dbObj.sections.push(secRow);
+    }
+    return { classId: clsRow.id, sectionId: secRow.id };
+  };
+
+  for (const row of payload.students || []) {
+    const roll = (row.rollNumber || '').trim().toUpperCase();
+    const name = (row.name || '').trim();
+    if (!roll || !name) {
+      skippedCount += 1;
+      continue;
+    }
+    const secName = normalizeSectionName(row.section || defaultSec);
+    const feeStatus: FeeStatus = row.feeStatus === 'Unpaid' ? 'Unpaid' : row.feeStatus === 'Paid' ? 'Paid' : defaultFeeStatus;
+    const feeAmount = Math.max(0, Number(row.feeAmount) || defaultFeeAmount);
+    const academicTag: CourseRegistrationTag = row.academicTag || defaultTag;
+    const link = ensureCohortSection(secName);
+
+    const existingIdx = studentsList.findIndex(
+      (s) => s.rollNumber.toLowerCase() === roll.toLowerCase()
+    );
+    let studentId = '';
+    if (existingIdx >= 0) {
+      const prev = studentsList[existingIdx];
+      studentId = prev.id;
+      studentsList[existingIdx] = {
+        ...prev,
+        name,
+        fatherName: row.fatherName?.trim() || prev.fatherName,
+        email: row.email?.trim().toLowerCase() || prev.email,
+        departmentId: dept.id,
+        classId: link.classId,
+        sectionId: link.sectionId,
+        semester: sem,
+        section: secName,
+        shift,
+        feeStatus,
+        feeAmount,
+        feePaidAt: feeStatus === 'Paid' ? prev.feePaidAt || nowIso : null,
+        academicTag,
+        onboardedAt: prev.onboardedAt || nowIso,
+      };
+      updatedCount += 1;
+    } else {
+      studentId = `stu-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      studentsList.unshift({
+        id: studentId,
+        rollNumber: roll,
+        name,
+        fatherName: row.fatherName?.trim() || undefined,
+        email: (
+          row.email?.trim() || `${roll.toLowerCase().replace(/[^a-z0-9]/g, '')}@student.campusgrid.edu`
+        ).toLowerCase(),
+        departmentId: dept.id,
+        classId: link.classId,
+        sectionId: link.sectionId,
+        semester: sem,
+        section: secName,
+        shift,
+        feeStatus,
+        feeAmount,
+        feeDueDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+        feePaidAt: feeStatus === 'Paid' ? nowIso : null,
+        challanNumber: `CH-${new Date().getFullYear()}-${3500 + studentsList.length + 1}`,
+        onboardedAt: nowIso,
+        academicTag,
+        status: 'Active',
+        createdAt: nowIso,
+        passwordHash: defaultPassHash,
+      });
+      addedCount += 1;
+    }
+
+    const secIdx = dbObj.sections.findIndex((s) => s.id === link.sectionId);
+    if (secIdx >= 0) {
+      const roster = dbObj.sections[secIdx].students || [];
+      if (!roster.some((x) => x.id === studentId || x.rollNumber.toLowerCase() === roll.toLowerCase())) {
+        const nextRoster = [...roster, { id: studentId, rollNumber: roll, name }];
+        dbObj.sections[secIdx] = {
+          ...dbObj.sections[secIdx],
+          students: nextRoster,
+          enrolledStudents: Math.max(dbObj.sections[secIdx].enrolledStudents, nextRoster.length),
+        };
+      }
+    }
+
+    if (!existingRegs.some((r) => r.studentId === studentId)) {
+      const cohortSubs = dbObj.subjects.filter(
+        (s) => s.departmentId === dept.id && s.semester === sem
+      );
+      if (cohortSubs.length > 0) {
+        const courses = cohortSubs.map((s) => ({
+          subjectId: s.id,
+          code: s.code,
+          name: s.name,
+          creditHours: getSubjectCreditBreakdown(s).creditHours,
+          tag: academicTag,
+          semester: s.semester,
+        }));
+        existingRegs.push({
+          studentId,
+          academicTerm: term,
+          maxCreditHours: 21,
+          totalCredits: courses.reduce((acc, c) => acc + c.creditHours, 0),
+          courses,
+          updatedAt: nowIso,
+        });
+      }
+    }
+  }
+
+  dbObj.students = studentsList;
+  dbObj.courseRegistrations = existingRegs;
+  const alertText = `CONTINUING STUDENTS ONBOARDED (${dept.code} Sem ${sem} Sec ${defaultSec}): ${addedCount} added, ${updatedCount} updated.`;
+  const mobileAlert: MobilePushAlert = {
+    id: `mba-cont-${Date.now()}`,
+    title: `Bulk Cohort Enrolled · ${dept.code} Sem ${sem} Sec ${defaultSec}`,
+    message: alertText,
+    category: 'onboarding',
+    departmentId: dept.id,
+    semester: sem,
+    section: defaultSec,
+    targetRole: 'Students',
+    whatsappText: alertText,
+    createdBy: actorName,
+    createdAt: nowIso,
+  };
+  dbObj.mobileAlerts = [mobileAlert, ...(dbObj.mobileAlerts || [])].slice(0, 200);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return {
+    ok: true as const,
+    addedCount,
+    updatedCount,
+    skippedCount,
+    mobileAlert,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function saveClassMediaDocumentInDb(
+  payload: Omit<ClassMediaDocument, 'id' | 'uploadedBy' | 'createdAt'>,
+  actorName: string
+) {
+  const dbObj = await getDb();
+  const nowIso = new Date().toISOString();
+  const normalizedSec =
+    !payload.section || payload.section.trim().toLowerCase() === 'all'
+      ? 'All'
+      : normalizeSectionName(payload.section);
+  const media: ClassMediaDocument = {
+    id: `cmd-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    ...payload,
+    section: normalizedSec,
+    uploadedBy: actorName,
+    createdAt: nowIso,
+  };
+  if (payload.kind === 'timetable') {
+    dbObj.timetableMedia = [media, ...(dbObj.timetableMedia || [])].slice(0, 60);
+  } else {
+    dbObj.examMedia = [media, ...(dbObj.examMedia || [])].slice(0, 60);
+  }
+  const deptCode = dbObj.departments.find((d) => d.id === media.departmentId)?.code || media.departmentId;
+  const secLabel = normalizedSec === 'All' ? 'All Sections' : `Sec ${normalizedSec}`;
+  const msg =
+    media.kind === 'timetable'
+      ? `TIMETABLE ${media.fileType.toUpperCase()} SHARED (${deptCode} Sem ${media.semester} ${secLabel}): "${media.title}".`
+      : `EXAM DATE SHEET ${media.fileType.toUpperCase()} SHARED (${deptCode} Sem ${media.semester} ${secLabel}): "${media.title}" (Fee-Paid students only).`;
+  const mobileAlert: MobilePushAlert = {
+    id: `mba-med-${Date.now()}`,
+    title:
+      media.kind === 'timetable'
+        ? `Timetable Uploaded · ${deptCode} S${media.semester} ${secLabel}`
+        : `Exam Date Sheet Uploaded · ${deptCode} S${media.semester} ${secLabel}`,
+    message: msg,
+    category: media.kind === 'timetable' ? 'schedule_change' : 'exam',
+    departmentId: media.departmentId,
+    semester: media.semester,
+    section: normalizedSec,
+    targetRole: media.kind === 'exam_datesheet' ? 'Students' : 'All',
+    whatsappText: msg,
+    createdBy: actorName,
+    createdAt: nowIso,
+  };
+  dbObj.mobileAlerts = [mobileAlert, ...(dbObj.mobileAlerts || [])].slice(0, 200);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, media, mobileAlert, ...buildPublicAppState(dbObj) };
+}
+
+export async function deleteClassMediaDocumentInDb(
+  mediaId: string,
+  kind: 'timetable' | 'exam_datesheet'
+) {
+  const dbObj = await getDb();
+  if (kind === 'timetable') {
+    dbObj.timetableMedia = (dbObj.timetableMedia || []).filter((m) => m.id !== mediaId);
+  } else {
+    dbObj.examMedia = (dbObj.examMedia || []).filter((m) => m.id !== mediaId);
+  }
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, ...buildPublicAppState(dbObj) };
+}
+
+export async function importTimetableEntriesInDb(
+  payload: {
+    entries: TimetableEntry[];
+    replaceMode: 'all' | 'scope';
+    departmentId?: string;
+    semester?: number;
+    section?: string;
+    sourceLabel?: string;
+  },
+  actorName: string
+) {
+  const dbObj = await getDb();
+  const scopedKeySet = new Set(
+    (payload.entries || []).map(
+      (e) => `${e.departmentId}|${e.semester}|${(e.section || 'A').toUpperCase()}|${e.shift}`
+    )
+  );
+  const retained =
+    payload.replaceMode === 'all'
+      ? []
+      : dbObj.timetable.filter((existing) => {
+          if (payload.departmentId && payload.semester) {
+            return !(
+              existing.departmentId === payload.departmentId &&
+              existing.semester === payload.semester &&
+              (!payload.section ||
+                payload.section === 'All' ||
+                (existing.section || 'A').toUpperCase() === payload.section.toUpperCase())
+            );
+          }
+          const k = `${existing.departmentId}|${existing.semester}|${(existing.section || 'A').toUpperCase()}|${existing.shift}`;
+          return !scopedKeySet.has(k);
+        });
+  const merged = [...retained, ...(payload.entries || [])];
+  const slots = getEffectiveTimeSlots({ shiftConfig: dbObj.settings.shiftConfig });
+  const check = verifyTimetable({
+    timetable: merged,
+    teachers: dbObj.teachers,
+    rooms: dbObj.rooms,
+    subjects: dbObj.subjects,
+    timeSlots: slots,
+  });
+  if (check.teacherClashes > 0 || check.roomClashes > 0 || check.studentClashes > 0) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: `Imported schedule has clashes (Teacher: ${check.teacherClashes}, Room: ${check.roomClashes}, Section: ${check.studentClashes}).`,
+    };
+  }
+  dbObj.timetable = merged;
+  const msg = `TIMETABLE IMPORTED: ${payload.entries.length} clash-free sessions imported by ${actorName}.`;
+  const mobileAlert: MobilePushAlert = {
+    id: `mba-ttimp-${Date.now()}`,
+    title: 'Timetable Imported',
+    message: msg,
+    category: 'schedule_change',
+    departmentId: payload.departmentId || null,
+    semester: payload.semester ?? null,
+    section: payload.section ?? null,
+    targetRole: 'All',
+    whatsappText: msg,
+    createdBy: actorName,
+    createdAt: new Date().toISOString(),
+  };
+  dbObj.mobileAlerts = [mobileAlert, ...(dbObj.mobileAlerts || [])].slice(0, 200);
+  bumpVersion(dbObj);
+  await persistDatabase(dbObj);
+  return { ok: true as const, importedCount: payload.entries.length, mobileAlert, ...buildPublicAppState(dbObj) };
+}
+
 
 

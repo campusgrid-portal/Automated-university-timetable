@@ -6,8 +6,11 @@ import {
   CalendarDays,
   CheckCircle2,
   CreditCard,
+  Download,
+  Eye,
   FileText,
   GraduationCap,
+  Image as ImageIcon,
   Lock,
   MapPin,
   Printer,
@@ -19,8 +22,15 @@ import {
   getEffectiveTimeSlots,
   type ActiveTab,
   type AppState,
+  type ClassMediaDocument,
   type StudentPortalData,
 } from '../types/timetable';
+import { getSafeExportPrefix } from '../utils/branding';
+import {
+  downloadExamDatesheetAsPdf,
+  downloadTimetableAsImagePng,
+  downloadTimetableAsPdf,
+} from '../utils/timetableExportMedia';
 
 interface StudentPortalDashboardProps {
   state: AppState;
@@ -47,6 +57,8 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
   const subjectMap = useMemo(() => new Map(state.subjects.map((s) => [s.id, s])), [state.subjects]);
   const roomMap = useMemo(() => new Map(state.rooms.map((r) => [r.id, r])), [state.rooms]);
   const [showRollSlipModal, setShowRollSlipModal] = useState(false);
+  const [previewMedia, setPreviewMedia] = useState<ClassMediaDocument | null>(null);
+  const [exportingPng, setExportingPng] = useState(false);
   const [qrTokenInput, setQrTokenInput] = useState('');
   const [qrBusy, setQrBusy] = useState(false);
   const [qrStatus, setQrStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -84,6 +96,8 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
     courseRegistration,
     examSeatingPlan = [],
     mobileAlerts = [],
+    timetableMedia = [],
+    examMedia = [],
     semesterPackage,
   } = portalData;
   const isPaid = student.feeStatus === 'Paid' && !examAccessBlocked;
@@ -140,23 +154,62 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onNavigateTab('timetable')}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F294A] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
             >
               <CalendarDays className="h-4 w-4" aria-hidden="true" />
-              Full Class Timetable
+              My Class Timetable
+            </button>
+            <button
+              type="button"
+              disabled={timetable.length === 0 || exportingPng}
+              onClick={async () => {
+                setExportingPng(true);
+                try {
+                  await downloadTimetableAsImagePng({
+                    state,
+                    entries: timetable,
+                    title: `${department?.code || 'Class'} · Sem ${student.semester} · Section ${section?.name || student.section}`,
+                    subtitle: `${academicClass?.name || `Semester ${student.semester}`} · ${student.shift} Shift · ${student.rollNumber}`,
+                    filename: `${getSafeExportPrefix(state)}_${student.rollNumber}_Timetable.png`,
+                  });
+                } finally {
+                  setExportingPng(false);
+                }
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <ImageIcon className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+              {exportingPng ? 'Saving PNG...' : 'PNG Timetable'}
+            </button>
+            <button
+              type="button"
+              disabled={timetable.length === 0}
+              onClick={() =>
+                downloadTimetableAsPdf({
+                  state,
+                  entries: timetable,
+                  title: `${department?.code || 'Class'} · Sem ${student.semester} · Section ${section?.name || student.section}`,
+                  subtitle: `${academicClass?.name || `Semester ${student.semester}`} · ${student.shift} Shift · ${student.rollNumber}`,
+                  filename: `${getSafeExportPrefix(state)}_${student.rollNumber}_Timetable.pdf`,
+                })
+              }
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="h-4 w-4 text-rose-700" aria-hidden="true" />
+              PDF Timetable
             </button>
             {isPaid && rollNumberSlip && (
               <button
                 type="button"
                 onClick={() => setShowRollSlipModal(true)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
               >
                 <FileText className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                View Roll Number Slip
+                Roll Number Slip
               </button>
             )}
           </div>
@@ -348,19 +401,38 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
 
         {/* Exam Notifications & Roll Slip Panel (STRICT PAID-ONLY) */}
         <section className="lg:col-span-7 rounded-2xl border border-[#CBD5E1] bg-white shadow-sm overflow-hidden">
-          <div className="border-b border-[#1E3F72] bg-[#0F294A] px-5 py-3.5 flex items-center justify-between">
+          <div className="border-b border-[#1E3F72] bg-[#0F294A] px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-display text-sm font-extrabold text-white">
               Exam Notifications &amp; Date Sheet
             </h3>
-            {isPaid && rollNumberSlip && (
-              <button
-                type="button"
-                onClick={() => setShowRollSlipModal(true)}
-                className="rounded-lg bg-white/15 px-3 py-1 text-[11px] font-bold text-white hover:bg-white/25 cursor-pointer whitespace-nowrap"
-              >
-                Open Roll Slip
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {isPaid && examNotifications.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadExamDatesheetAsPdf({
+                      state,
+                      exams: examNotifications,
+                      title: `${department?.code || 'Class'} Sem ${student.semester} Sec ${section?.name || student.section} Date Sheet`,
+                      filename: `${getSafeExportPrefix(state)}_${student.rollNumber}_Exam_Datesheet.pdf`,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/25 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="h-3 w-3" aria-hidden="true" />
+                  Date Sheet PDF
+                </button>
+              )}
+              {isPaid && rollNumberSlip && (
+                <button
+                  type="button"
+                  onClick={() => setShowRollSlipModal(true)}
+                  className="rounded-lg bg-white/15 px-3 py-1 text-[11px] font-bold text-white hover:bg-white/25 cursor-pointer whitespace-nowrap"
+                >
+                  Open Roll Slip
+                </button>
+              )}
+            </div>
           </div>
 
           {!isPaid ? (
@@ -369,15 +441,15 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
                 <Lock className="h-5 w-5" aria-hidden="true" />
               </div>
               <h4 className="font-display text-base font-extrabold text-[#0F294A]">
-                Exam Notifications Restricted (Fee Unpaid)
+                Exam Notifications &amp; Date Sheets Restricted (Fee Unpaid)
               </h4>
               <p className="mx-auto max-w-md text-xs leading-relaxed text-slate-600">
-                University policy restricts Exam Date Sheets, hall allocations, and Roll Number Slips exclusively to students whose Fee Status is <strong>Paid</strong>.
+                University policy restricts Exam Date Sheets, hall allocations, uploaded exam files, and Roll Number Slips exclusively to students whose Fee Status is <strong>Paid</strong>.
               </p>
             </div>
-          ) : examNotifications.length === 0 ? (
+          ) : examNotifications.length === 0 && examMedia.length === 0 ? (
             <div className="p-8 text-center text-xs font-medium text-slate-500">
-              Your fee is Paid. No upcoming exams are posted for your semester yet.
+              Your fee is Paid. No upcoming exams are posted for your class &amp; section yet.
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
@@ -400,6 +472,48 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
                   </div>
                 );
               })}
+
+              {examMedia.length > 0 && (
+                <div className="bg-emerald-50/40 px-4 py-3 space-y-2">
+                  <p className="text-[11px] font-extrabold text-emerald-900">
+                    Uploaded Class Exam Date Sheets ({examMedia.length})
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {examMedia.map((doc) => (
+                      <div
+                        key={doc.id}
+                        className="rounded-xl border border-emerald-200 bg-white p-2.5 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-extrabold text-[#0F294A] truncate">{doc.title}</p>
+                          <p className="text-[10px] font-semibold text-slate-500">
+                            {doc.examType || 'Exam'} · Sec {doc.section} · {doc.fileType.toUpperCase()}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {doc.fileType === 'image' && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewMedia(doc)}
+                              className="rounded-lg border border-slate-300 px-2 py-1 text-[10px] font-bold text-[#0F294A] cursor-pointer"
+                            >
+                              <Eye className="h-3 w-3 inline mr-0.5" />
+                              View
+                            </button>
+                          )}
+                          <a
+                            href={doc.dataUrl}
+                            download={`${doc.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${doc.fileType === 'pdf' ? 'pdf' : 'png'}`}
+                            className="rounded-lg bg-[#0F294A] px-2 py-1 text-[10px] font-bold text-white"
+                          >
+                            Download
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {examSeatingPlan.length > 0 && (
                 <div className="bg-[#F8FAFC] px-4 py-3 space-y-1.5">
@@ -428,6 +542,71 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
           )}
         </section>
       </div>
+
+      {/* Admin-Uploaded Class Timetable Documents (Strictly Scoped to Student Class/Section) */}
+      {timetableMedia.length > 0 && (
+        <section className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+                Uploaded Class Timetable Documents ({timetableMedia.length})
+              </h3>
+              <p className="text-[11px] text-slate-600">
+                Official timetable files uploaded specifically for {department?.code || student.departmentId} Sem {student.semester} Sec {section?.name || student.section}.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {timetableMedia.map((doc) => (
+              <div
+                key={doc.id}
+                className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-[#0F294A]">{doc.title}</p>
+                    <p className="text-[11px] font-semibold text-[#1D4ED8]">
+                      Sem {doc.semester} · Sec {doc.section} · {doc.shift || student.shift}
+                    </p>
+                  </div>
+                  <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] font-extrabold uppercase">
+                    {doc.fileType}
+                  </span>
+                </div>
+                {doc.fileType === 'image' && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMedia(doc)}
+                    className="block w-full overflow-hidden rounded-lg border border-slate-200 bg-white cursor-pointer"
+                  >
+                    <img src={doc.dataUrl} alt={doc.title} className="h-28 w-full object-cover" />
+                  </button>
+                )}
+                <div className="flex items-center gap-2 pt-1">
+                  {doc.fileType === 'image' && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMedia(doc)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0F294A] cursor-pointer"
+                    >
+                      <Eye className="h-3 w-3 inline mr-1" />
+                      Preview
+                    </button>
+                  )}
+                  <a
+                    href={doc.dataUrl}
+                    download={`${doc.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${doc.fileType === 'pdf' ? 'pdf' : 'png'}`}
+                    className="rounded-lg bg-[#0F294A] px-2.5 py-1 text-[11px] font-bold text-white"
+                  >
+                    <Download className="h-3 w-3 inline mr-1" />
+                    Download
+                  </a>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Subjects & Faculty + Upcoming Timetable Preview + Notices */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -665,6 +844,33 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
                 Print Roll Slip
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {previewMedia && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/75 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-extrabold text-[#0F294A]">
+                {previewMedia.title}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPreviewMedia(null)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={previewMedia.dataUrl}
+              alt={previewMedia.title}
+              className="w-full rounded-xl border border-slate-200 object-contain max-h-[75vh]"
+            />
           </div>
         </div>
       )}

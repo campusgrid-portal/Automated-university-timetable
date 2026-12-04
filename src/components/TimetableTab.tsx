@@ -4,10 +4,17 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   CheckCircle2,
+  Download,
+  Eye,
   FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  Lock,
   Printer,
   RefreshCw,
   Search,
+  Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -16,8 +23,10 @@ import type {
   AcademicClass,
   AppState,
   AuthSession,
+  ClassMediaDocument,
   ClassSection,
   DayOfWeek,
+  MobilePushAlert,
   ShiftType,
   Teacher,
   TimeSlot,
@@ -33,6 +42,15 @@ import {
   isTeacherAvailableAt,
 } from '../utils/scheduler';
 import { getBrandTheme, getSafeExportPrefix } from '../utils/branding';
+import {
+  compressImageFileToDataUrl,
+  parseTimetableEntriesFromFile,
+  readFileAsDataUrl,
+} from '../utils/clientDocumentParser';
+import {
+  downloadTimetableAsImagePng,
+  downloadTimetableAsPdf,
+} from '../utils/timetableExportMedia';
 import { UniversityBrandMark } from './UniversityBrandMark';
 
 export interface TimetableJumpRequest {
@@ -79,6 +97,28 @@ interface TimetableTabProps {
     unavailableSlots?: number[];
     preferenceNotes?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onUploadTimetableMedia?: (payload: {
+    title: string;
+    departmentId: string;
+    classId?: string;
+    semester: number;
+    section: string;
+    shift: ShiftType | 'All';
+    fileType: 'image' | 'pdf';
+    mimeType: string;
+    dataUrl: string;
+    fileSizeBytes: number;
+    notes?: string;
+  }) => Promise<{ ok: boolean; mobileAlert?: MobilePushAlert; notifiedCount?: number; error?: string }>;
+  onDeleteTimetableMedia?: (mediaId: string) => Promise<{ ok: boolean; error?: string }>;
+  onImportTimetableEntries?: (payload: {
+    entries: TimetableEntry[];
+    replaceMode: 'all' | 'scope';
+    departmentId?: string;
+    semester?: number;
+    section?: string;
+    sourceLabel?: string;
+  }) => Promise<{ ok: boolean; importedCount?: number; mobileAlert?: MobilePushAlert; error?: string }>;
 }
 
 type ViewMode = 'student' | 'teacher' | 'room';
@@ -106,6 +146,9 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
   onReassignClassTeacher,
   onGenerateScopedTimetable,
   onUpdateTeacherSelfProfile,
+  onUploadTimetableMedia,
+  onDeleteTimetableMedia,
+  onImportTimetableEntries,
 }) => {
   const { departments, semestersCount, teachers, rooms, subjects, timetable } = state;
   const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
@@ -114,6 +157,17 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
 
   const isTeacherOnly = session.role === 'teacher';
   const isStudentOnly = session.role === 'student';
+  const loggedStudentAccount = useMemo(() => {
+    if (!isStudentOnly) return undefined;
+    const roll = (session.rollNumber || '').trim().toLowerCase();
+    return (state.students ?? []).find(
+      (s) =>
+        (session.studentId && s.id === session.studentId) ||
+        (roll && s.rollNumber.toLowerCase() === roll)
+    );
+  }, [isStudentOnly, state.students, session.studentId, session.rollNumber]);
+  const isLockedStudentClass =
+    isStudentOnly && Boolean(loggedStudentAccount || (session.studentId && session.departmentId));
   const isScopedDeptAdmin =
     session.role === 'admin' && !isSuperAdmin && !session.isRegistrar;
 
@@ -197,17 +251,78 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
   const [ttReassignSaving, setTtReassignSaving] = useState<boolean>(false);
   const [ttReassignError, setTtReassignError] = useState<string | null>(null);
 
+  // Class Timetable Image/PDF Upload, Smart Re-Import, and Zoom Preview State
+  const [mediaNotice, setMediaNotice] = useState<{ text: string; whatsappText?: string } | null>(null);
+  const [showMediaUploadModal, setShowMediaUploadModal] = useState(false);
+  const [upTitle, setUpTitle] = useState('');
+  const [upDeptId, setUpDeptId] = useState(session.departmentId || departments[0]?.id || '');
+  const [upSemester, setUpSemester] = useState<number>(1);
+  const [upSection, setUpSection] = useState<string>('A');
+  const [upShift, setUpShift] = useState<ShiftType | 'All'>('Morning');
+  const [upNotes, setUpNotes] = useState('');
+  const [upFileMeta, setUpFileMeta] = useState<{
+    fileType: 'image' | 'pdf';
+    mimeType: string;
+    dataUrl: string;
+    fileSizeBytes: number;
+    fileName: string;
+  } | null>(null);
+  const [upBusy, setUpBusy] = useState(false);
+  const [upError, setUpError] = useState<string | null>(null);
+  const [previewMediaDoc, setPreviewMediaDoc] = useState<ClassMediaDocument | null>(null);
+
+  // Smart Timetable Import Modal (.pdf / .png / .csv / .json)
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [impBusy, setImpBusy] = useState(false);
+  const [impScopeOnly, setImpScopeOnly] = useState(true);
+  const [impReplaceMode, setImpReplaceMode] = useState<'scope' | 'all'>('scope');
+  const [impResult, setImpResult] = useState<{
+    fileName: string;
+    method: string;
+    entries: TimetableEntry[];
+    clashesCount: number;
+    warnings: string[];
+    unmappedLines: string[];
+  } | null>(null);
+  const [impSaving, setImpSaving] = useState(false);
+  const [impError, setImpError] = useState<string | null>(null);
+  const [exportingMedia, setExportingMedia] = useState(false);
+
   useEffect(() => {
     if (isTeacherOnly) {
       setViewMode('teacher');
       if (session.teacherId) setSelectedTeacherId(session.teacherId);
     } else if (isStudentOnly) {
       setViewMode('student');
+      if (loggedStudentAccount) {
+        setSelectedDeptId(loggedStudentAccount.departmentId);
+        setSelectedSemester(loggedStudentAccount.semester);
+        setSelectedClassId(loggedStudentAccount.classId || '');
+        setSelectedSection(loggedStudentAccount.section || 'A');
+        setSelectedShift(loggedStudentAccount.shift || 'Morning');
+      } else if (isLockedStudentClass && session.departmentId) {
+        setSelectedDeptId(session.departmentId);
+        if (session.semester) setSelectedSemester(session.semester);
+        if (session.classId) setSelectedClassId(session.classId);
+        if (session.section) setSelectedSection(session.section);
+        if (session.shift) setSelectedShift(session.shift);
+      }
     }
-  }, [isTeacherOnly, isStudentOnly, session.teacherId]);
+  }, [
+    isTeacherOnly,
+    isStudentOnly,
+    isLockedStudentClass,
+    loggedStudentAccount,
+    session.teacherId,
+    session.departmentId,
+    session.semester,
+    session.classId,
+    session.section,
+    session.shift,
+  ]);
 
   useEffect(() => {
-    if (!jumpRequest || isTeacherOnly) return;
+    if (!jumpRequest || isTeacherOnly || isLockedStudentClass) return;
     if (isStudentOnly && jumpRequest.mode === 'teacher') return;
     setViewMode(jumpRequest.mode);
     if (jumpRequest.mode === 'student') {
@@ -230,12 +345,15 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
         setSelectedTeacherId(jumpRequest.teacherId);
       }
     }
-  }, [jumpRequest, isTeacherOnly, isStudentOnly, isScopedDeptAdmin, authorizedDeptIds, teachers, visibleTeachers]);
+  }, [jumpRequest, isTeacherOnly, isStudentOnly, isLockedStudentClass, isScopedDeptAdmin, authorizedDeptIds, teachers, visibleTeachers]);
 
   const effectiveDeptId = useMemo(() => {
+    if (isLockedStudentClass) {
+      return loggedStudentAccount?.departmentId || session.departmentId || visibleDepartments[0]?.id || selectedDeptId;
+    }
     if (visibleDepartments.some((d) => d.id === selectedDeptId)) return selectedDeptId;
     return visibleDepartments[0]?.id || selectedDeptId;
-  }, [visibleDepartments, selectedDeptId]);
+  }, [isLockedStudentClass, loggedStudentAccount, session.departmentId, visibleDepartments, selectedDeptId]);
 
   const departmentMap = useMemo(
     () => new Map(departments.map((d) => [d.id, d])),
@@ -262,19 +380,29 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     [classes, effectiveDeptId]
   );
 
+  const lockedSem = isLockedStudentClass
+    ? loggedStudentAccount?.semester ?? session.semester ?? selectedSemester
+    : selectedSemester;
+  const lockedShift: ShiftType = isLockedStudentClass
+    ? ((loggedStudentAccount?.shift || session.shift || selectedShift) === 'Evening' ? 'Evening' : 'Morning')
+    : selectedShift;
+  const lockedClassId = isLockedStudentClass
+    ? loggedStudentAccount?.classId || session.classId || ''
+    : selectedClassId;
+
   const activeClass = useMemo<AcademicClass | undefined>(() => {
-    if (selectedClassId) {
-      const exact = classesForDept.find((c) => c.id === selectedClassId);
+    if (lockedClassId) {
+      const exact = classesForDept.find((c) => c.id === lockedClassId);
       if (exact) return exact;
     }
     return (
       classesForDept.find(
-        (c) => c.semester === selectedSemester && c.shift === selectedShift
+        (c) => c.semester === lockedSem && c.shift === lockedShift
       ) ||
-      classesForDept.find((c) => c.shift === selectedShift) ||
+      classesForDept.find((c) => c.shift === lockedShift) ||
       classesForDept[0]
     );
-  }, [classesForDept, selectedClassId, selectedSemester, selectedShift]);
+  }, [classesForDept, lockedClassId, lockedSem, lockedShift]);
 
   const sectionsForActiveClass = useMemo<ClassSection[]>(() => {
     if (!activeClass) return [];
@@ -288,8 +416,8 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     for (const sec of sectionsForActiveClass) {
       secs.add(sec.name);
     }
-    const targetSem = activeClass?.semester ?? selectedSemester;
-    const targetShift = activeClass?.shift ?? selectedShift;
+    const targetSem = activeClass?.semester ?? lockedSem;
+    const targetShift = activeClass?.shift ?? lockedShift;
     for (const sub of subjects) {
       if (activeClass && sub.classId === activeClass.id) {
         secs.add((sub.section || 'A').trim() || 'A');
@@ -303,9 +431,11 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     }
     if (secs.size === 0) secs.add('A');
     return Array.from(secs).sort();
-  }, [sectionsForActiveClass, subjects, activeClass, effectiveDeptId, selectedSemester, selectedShift]);
+  }, [sectionsForActiveClass, subjects, activeClass, effectiveDeptId, lockedSem, lockedShift]);
 
-  const effectiveSection = availableSections.includes(selectedSection)
+  const effectiveSection = isLockedStudentClass
+    ? (loggedStudentAccount?.section || session.section || 'A').trim() || 'A'
+    : availableSections.includes(selectedSection)
     ? selectedSection
     : availableSections[0] || 'A';
 
@@ -358,8 +488,8 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
   const visibleEntries = useMemo(() => {
     if (effectiveMode === 'student') {
       const targetDept = activeClass?.departmentId ?? effectiveDeptId;
-      const targetSem = activeClass?.semester ?? selectedSemester;
-      const targetShift = activeClass?.shift ?? selectedShift;
+      const targetSem = activeClass?.semester ?? lockedSem;
+      const targetShift = activeClass?.shift ?? lockedShift;
       return timetable.filter((e) => {
         const entrySec = (e.section || 'A').trim() || 'A';
         if (activeSectionObj && e.sectionId) {
@@ -386,9 +516,9 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     activeSectionObj,
     activeClass,
     effectiveDeptId,
-    selectedSemester,
+    lockedSem,
     effectiveSection,
-    selectedShift,
+    lockedShift,
     activeTeacherId,
     activeRoomId,
   ]);
@@ -406,6 +536,34 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
   const activeTeacherDept = activeTeacher ? departmentMap.get(activeTeacher.departmentId) : undefined;
   const activeRoom = roomMap.get(activeRoomId);
   const brand = useMemo(() => getBrandTheme(state), [state]);
+
+  const filteredTimetableMedia = useMemo(() => {
+    const docs = state.timetableMedia ?? [];
+    if (effectiveMode === 'student') {
+      const targetSem = activeClass?.semester ?? lockedSem;
+      const targetShift = activeClass?.shift ?? lockedShift;
+      return docs.filter(
+        (m) =>
+          m.departmentId === effectiveDeptId &&
+          m.semester === targetSem &&
+          (m.section === 'All' || m.section === effectiveSection) &&
+          (m.shift === 'All' || !m.shift || m.shift === targetShift)
+      );
+    }
+    if (effectiveMode === 'teacher') {
+      return docs.filter((m) => !activeTeacherDept || m.departmentId === activeTeacherDept.id);
+    }
+    return docs;
+  }, [
+    state.timetableMedia,
+    effectiveMode,
+    activeClass,
+    lockedSem,
+    lockedShift,
+    effectiveDeptId,
+    effectiveSection,
+    activeTeacherDept,
+  ]);
 
   const skippedWarnings = useMemo(() => {
     const warnings: Array<{
@@ -711,6 +869,56 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const buildMediaExportBaseName = (suffix = '') => {
+    const safeTag =
+      effectiveMode === 'student'
+        ? `${activeDepartment?.code || 'DEPT'}_Sem${activeClass?.semester ?? lockedSem}_${effectiveSection}_${activeClass?.shift ?? lockedShift}`
+        : effectiveMode === 'room'
+        ? `Room_${activeRoom?.code || 'Hall'}`
+        : `${activeTeacher?.employeeCode || 'Teacher'}`;
+    return `${getSafeExportPrefix(state)}_Timetable_${safeTag}${suffix}`;
+  };
+
+  const handleDownloadPng = async () => {
+    if (visibleEntries.length === 0) return;
+    setExportingMedia(true);
+    try {
+      await downloadTimetableAsImagePng({
+        state,
+        entries: visibleEntries,
+        title:
+          effectiveMode === 'student'
+            ? `${activeDepartment?.code || 'Class'} · Sem ${activeClass?.semester ?? lockedSem} · Section ${effectiveSection}`
+            : scheduleSummary,
+        subtitle: scheduleSummary,
+        filename: `${buildMediaExportBaseName()}.png`,
+      });
+    } finally {
+      setExportingMedia(false);
+    }
+  };
+
+  const handleDownloadPdf = (allClasses = false) => {
+    const targetEntries = allClasses ? timetable : visibleEntries;
+    if (targetEntries.length === 0) return;
+    downloadTimetableAsPdf({
+      state,
+      entries: targetEntries,
+      title: allClasses
+        ? 'Master University Timetable (All Classes)'
+        : effectiveMode === 'student'
+        ? `${activeDepartment?.code || 'Class'} · Sem ${activeClass?.semester ?? lockedSem} · Section ${effectiveSection}`
+        : scheduleSummary,
+      subtitle: allClasses
+        ? `${departments.length} Departments · ${classes.length} Classes · Zero-Clash Verified`
+        : scheduleSummary,
+      filename: allClasses
+        ? `${getSafeExportPrefix(state)}_Master_Timetable.pdf`
+        : `${buildMediaExportBaseName()}.pdf`,
+      allClassesMode: allClasses,
+    });
+  };
+
   return (
     <div className="space-y-6">
       {/* Screen Header & Export / Print Actions */}
@@ -727,14 +935,22 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
             </button>
           )}
           <h2 className="font-display text-xl font-extrabold tracking-tight text-[#0F294A]">
-            {isTeacherOnly ? 'My Weekly Teaching Timetable' : 'Weekly Timetable'}
+            {isTeacherOnly
+              ? 'My Weekly Teaching Timetable'
+              : isLockedStudentClass
+              ? 'My Assigned Class Timetable'
+              : 'Weekly Timetable'}
           </h2>
           <p className="mt-0.5 text-sm text-slate-600">
             {isTeacherOnly
               ? 'View your personal Monday–Friday Morning & Evening classes, Labs, and assigned rooms (Read-Only).'
+              : isLockedStudentClass
+              ? `Strictly scoped to your enrolled class: ${activeDepartment?.code || effectiveDeptId} · ${
+                  activeClass?.name || `Semester ${lockedSem}`
+                } · Section ${effectiveSection} (${lockedShift} Shift).`
               : isStudentOnly
               ? `Browse Morning & Evening timetables across all ${departments.length} departments, ${classes.length} classes, sections, and Practical Labs.`
-              : 'Inspect continuous Monday–Friday schedules, section rosters, or click any class to view clash-free alternative slots.'}
+              : 'Inspect Monday–Friday schedules, download PNG/PDF, upload official timetable files, or re-import timetables.'}
           </p>
         </div>
 
@@ -755,9 +971,9 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                       : { departmentId: effectiveDeptId }
                   )
                 }
-                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-[#1D4ED8] bg-[#EFF6FF] px-4 py-2 text-sm font-extrabold text-[#0F294A] shadow-xs transition-colors hover:bg-[#1D4ED8] hover:text-white disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#1D4ED8] bg-[#EFF6FF] px-3.5 py-2 text-xs font-extrabold text-[#0F294A] shadow-xs transition-colors hover:bg-[#1D4ED8] hover:text-white disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
-                <RefreshCw className={`h-4 w-4 ${isGenerating ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <RefreshCw className={`h-3.5 w-3.5 ${isGenerating ? 'animate-spin' : ''}`} aria-hidden="true" />
                 {isGenerating
                   ? 'Generating...'
                   : activeSectionObj
@@ -766,26 +982,127 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
               </button>
             )}
 
+          {session.role === 'admin' && onUploadTimetableMedia && (
+            <button
+              type="button"
+              onClick={() => {
+                const targetSem = activeClass?.semester ?? lockedSem;
+                const targetShift = activeClass?.shift ?? lockedShift;
+                setUpDeptId(effectiveDeptId);
+                setUpSemester(targetSem);
+                setUpSection(effectiveSection);
+                setUpShift(targetShift);
+                setUpTitle(`${activeDepartment?.code || 'Dept'} Sem ${targetSem} Sec ${effectiveSection} Official Timetable`);
+                setUpNotes('');
+                setUpFileMeta(null);
+                setUpError(null);
+                setShowMediaUploadModal(true);
+              }}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-2 text-xs font-extrabold text-[#1D4ED8] shadow-xs hover:bg-blue-100 whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              Upload Image / PDF
+            </button>
+          )}
+
+          {session.role === 'admin' && onImportTimetableEntries && (
+            <button
+              type="button"
+              onClick={() => {
+                setImpResult(null);
+                setImpError(null);
+                setShowImportModal(true);
+              }}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-900 shadow-xs hover:bg-amber-100 whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              Import Timetable
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void handleDownloadPng()}
+            disabled={visibleEntries.length === 0 || exportingMedia}
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0F294A] shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+          >
+            <ImageIcon className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+            {exportingMedia ? 'Exporting...' : 'Download PNG'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDownloadPdf(false)}
+            disabled={visibleEntries.length === 0}
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0F294A] shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5 text-rose-700" aria-hidden="true" />
+            Download PDF
+          </button>
+
+          {session.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => handleDownloadPdf(true)}
+              disabled={timetable.length === 0}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0F294A] shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            >
+              <FileText className="h-3.5 w-3.5 text-[#0F294A]" aria-hidden="true" />
+              Master PDF
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleExportCsv}
             disabled={visibleEntries.length === 0}
-            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-[#0F294A] shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-[#0F294A] shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
           >
-            <FileSpreadsheet className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-            Export CSV
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+            CSV
           </button>
 
           <button
             type="button"
             onClick={handlePrint}
-            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2 text-sm font-extrabold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] whitespace-nowrap cursor-pointer"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-[#0F294A] px-3.5 py-2 text-xs font-extrabold text-white shadow-sm transition-colors hover:bg-[#1D4ED8] whitespace-nowrap cursor-pointer"
           >
-            <Printer className="h-4 w-4" aria-hidden="true" />
-            Print / Save PDF
+            <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+            Print
           </button>
         </div>
       </div>
+
+      {mediaNotice && (
+        <div
+          role="status"
+          className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-950"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
+            <span>{mediaNotice.text}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {mediaNotice.whatsappText && (
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(mediaNotice.whatsappText)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-800"
+              >
+                Share Alert on WhatsApp
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setMediaNotice(null)}
+              className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Print-only Official Branded Header */}
       <div className="hidden print-only mb-4 border-b-2 border-[#0F294A] pb-3">
@@ -858,8 +1175,25 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
               </div>
             )}
 
-            {/* Contextual Filters (Non-collapsing responsive 12-col grid) */}
-            {effectiveMode === 'student' ? (
+            {/* Contextual Filters (Non-collapsing responsive 12-col grid, locked for enrolled students) */}
+            {effectiveMode === 'student' && isLockedStudentClass ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 w-full rounded-xl border border-blue-200 bg-[#EFF6FF]/80 px-4 py-3 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <Lock className="h-4 w-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="font-extrabold text-[#0F294A]">
+                      Assigned Class Timetable Only (Enrolled Cohort Locked)
+                    </p>
+                    <p className="text-slate-600">
+                      {activeDepartment?.name || effectiveDeptId} · {activeClass?.name || `Semester ${lockedSem}`} · Section {effectiveSection} · {lockedShift} Shift
+                    </p>
+                  </div>
+                </div>
+                <span className="rounded-lg bg-white border border-blue-200 px-3 py-1 font-mono font-extrabold text-[#1D4ED8]">
+                  {loggedStudentAccount?.rollNumber || session.rollNumber || `Sec ${effectiveSection}`}
+                </span>
+              </div>
+            ) : effectiveMode === 'student' ? (
               <div className="grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-12 xl:flex-1">
                 <div className="min-w-0 lg:col-span-3">
                   <span className="block text-xs font-bold text-[#0F294A] mb-1.5">
@@ -1724,6 +2058,494 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                 </>
               )
             )}
+          </div>
+        </div>
+      )}
+      {/* Uploaded Official Class Timetable Image / PDF Documents */}
+      {filteredTimetableMedia.length > 0 && (
+        <section className="no-print rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-md shadow-slate-900/5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+                Official Class Timetable Documents ({filteredTimetableMedia.length})
+              </h3>
+              <p className="text-[11px] text-slate-600">
+                Admin-uploaded timetable images &amp; PDFs scoped to {activeDepartment?.code || effectiveDeptId} · Sem {activeClass?.semester ?? lockedSem} · Section {effectiveSection}
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredTimetableMedia.map((doc) => (
+              <article
+                key={doc.id}
+                className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-extrabold text-[#0F294A]">{doc.title}</p>
+                      <p className="text-[11px] font-semibold text-[#1D4ED8]">
+                        {departmentMap.get(doc.departmentId)?.code || doc.departmentId} · Sem {doc.semester} · Sec {doc.section} · {doc.shift || 'All'}
+                      </p>
+                    </div>
+                    <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-[#0F294A]">
+                      {doc.fileType}
+                    </span>
+                  </div>
+                  {doc.fileType === 'image' ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMediaDoc(doc)}
+                      className="block w-full overflow-hidden rounded-lg border border-slate-200 bg-white cursor-pointer"
+                    >
+                      <img
+                        src={doc.dataUrl}
+                        alt={doc.title}
+                        className="h-32 w-full object-cover"
+                      />
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-3 text-xs">
+                      <FileText className="h-6 w-6 text-rose-600 shrink-0" aria-hidden="true" />
+                      <span className="font-semibold text-slate-700">
+                        PDF Timetable ({Math.max(1, Math.round(doc.fileSizeBytes / 1024))} KB)
+                      </span>
+                    </div>
+                  )}
+                  {doc.notes && <p className="text-[11px] text-slate-600">{doc.notes}</p>}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
+                  <div className="flex items-center gap-1.5">
+                    {doc.fileType === 'image' && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMediaDoc(doc)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0F294A] hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Eye className="h-3 w-3" aria-hidden="true" />
+                        View
+                      </button>
+                    )}
+                    <a
+                      href={doc.dataUrl}
+                      download={`${doc.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${doc.fileType === 'pdf' ? 'pdf' : 'png'}`}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#0F294A] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#1D4ED8]"
+                    >
+                      <Download className="h-3 w-3" aria-hidden="true" />
+                      Download
+                    </a>
+                  </div>
+                  {session.role === 'admin' && onDeleteTimetableMedia && (
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteTimetableMedia(doc.id)}
+                      className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      aria-label={`Delete ${doc.title}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Upload Class Timetable Image/PDF Modal */}
+      {showMediaUploadModal && onUploadTimetableMedia && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-lg font-extrabold text-[#0F294A]">
+                  Upload Class Timetable (Image / PDF)
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Tag a class/section so ONLY students of that class view &amp; receive instant update alerts.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMediaUploadModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!upFileMeta) {
+                  setUpError('Please select a PNG, JPG, or PDF timetable file.');
+                  return;
+                }
+                setUpBusy(true);
+                setUpError(null);
+                const res = await onUploadTimetableMedia({
+                  title: upTitle.trim() || `${departmentMap.get(upDeptId)?.code || 'Class'} Sem ${upSemester} Sec ${upSection} Timetable`,
+                  departmentId: upDeptId,
+                  semester: upSemester,
+                  section: upSection,
+                  shift: upShift,
+                  fileType: upFileMeta.fileType,
+                  mimeType: upFileMeta.mimeType,
+                  dataUrl: upFileMeta.dataUrl,
+                  fileSizeBytes: upFileMeta.fileSizeBytes,
+                  notes: upNotes.trim() || undefined,
+                });
+                setUpBusy(false);
+                if (!res.ok) {
+                  setUpError(res.error || 'Could not upload timetable media.');
+                  return;
+                }
+                setShowMediaUploadModal(false);
+                setMediaNotice({
+                  text: `Published timetable ${upFileMeta.fileType.toUpperCase()} for ${departmentMap.get(upDeptId)?.code || upDeptId} Sem ${upSemester} Sec ${upSection}. Dispatched push notification to ${res.notifiedCount ?? 0} student(s).`,
+                  whatsappText: res.mobileAlert?.whatsappText,
+                });
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Title *</label>
+                <input
+                  type="text"
+                  required
+                  value={upTitle}
+                  onChange={(e) => setUpTitle(e.target.value)}
+                  className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 font-semibold"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-[#0F294A] mb-1">Department</label>
+                  <select
+                    value={upDeptId}
+                    onChange={(e) => setUpDeptId(e.target.value)}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 font-bold"
+                  >
+                    {visibleDepartments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} · {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-[#0F294A] mb-1">Semester</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={12}
+                    value={upSemester}
+                    onChange={(e) => setUpSemester(Number(e.target.value))}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-2.5 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#0F294A] mb-1">Section</label>
+                  <select
+                    value={upSection}
+                    onChange={(e) => setUpSection(e.target.value)}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 font-bold"
+                  >
+                    <option value="All">All Sections</option>
+                    {['A', 'B', 'C', 'D', 'E'].map((s) => (
+                      <option key={s} value={s}>
+                        Section {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-[#0F294A] mb-1">Shift</label>
+                  <select
+                    value={upShift}
+                    onChange={(e) => setUpShift(e.target.value as ShiftType | 'All')}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 font-bold"
+                  >
+                    <option value="All">Both / All</option>
+                    <option value="Morning">Morning</option>
+                    <option value="Evening">Evening</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Timetable File (PNG / JPG / PDF) *</label>
+                <input
+                  type="file"
+                  accept="image/*,application/pdf,.pdf,.png,.jpg,.jpeg"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setUpError(null);
+                    try {
+                      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+                        const dataUrl = await readFileAsDataUrl(file, 3 * 1024 * 1024);
+                        setUpFileMeta({
+                          fileType: 'pdf',
+                          mimeType: 'application/pdf',
+                          dataUrl,
+                          fileSizeBytes: file.size,
+                          fileName: file.name,
+                        });
+                      } else {
+                        const compressed = await compressImageFileToDataUrl(file, 1400, 0.82);
+                        setUpFileMeta({
+                          fileType: 'image',
+                          mimeType: compressed.mimeType,
+                          dataUrl: compressed.dataUrl,
+                          fileSizeBytes: compressed.fileSizeBytes,
+                          fileName: file.name,
+                        });
+                      }
+                    } catch (err) {
+                      setUpError(err instanceof Error ? err.message : 'Could not read selected file.');
+                    }
+                  }}
+                  className="w-full rounded-xl border border-dashed border-slate-300 bg-[#F8FAFC] p-3 text-xs"
+                />
+                {upFileMeta && (
+                  <p className="mt-1 text-[11px] font-bold text-emerald-700">
+                    Ready: {upFileMeta.fileName} ({Math.max(1, Math.round(upFileMeta.fileSizeBytes / 1024))} KB)
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Note / Circular Remark (Optional)</label>
+                <input
+                  type="text"
+                  value={upNotes}
+                  onChange={(e) => setUpNotes(e.target.value)}
+                  placeholder="e.g. Updated lab room assignments effective Monday"
+                  className="w-full min-h-[36px] rounded-xl border border-slate-300 px-3"
+                />
+              </div>
+
+              {upError && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-700">
+                  {upError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMediaUploadModal(false)}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={upBusy || !upFileMeta}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
+                >
+                  {upBusy ? 'Publishing...' : 'Publish & Notify Students'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Smart Timetable File Import Modal (PDF / PNG / CSV / JSON) */}
+      {showImportModal && onImportTimetableEntries && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-lg font-extrabold text-[#0F294A]">
+                  Import Timetable File (PDF / PNG / CSV / JSON)
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Imports CampusGrid exported PDF/PNG/CSV/JSON or OCR/PDF timetables, checks for 0 clashes, and alerts affected students.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-2.5 font-bold text-[#0F294A] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={impScopeOnly}
+                    onChange={(e) => setImpScopeOnly(e.target.checked)}
+                    className="h-4 w-4 accent-[#0F294A]"
+                  />
+                  Scope to active class ({activeDepartment?.code} Sem {activeClass?.semester ?? lockedSem} Sec {effectiveSection})
+                </label>
+                <select
+                  value={impReplaceMode}
+                  onChange={(e) => setImpReplaceMode(e.target.value as 'scope' | 'all')}
+                  className="rounded-xl border border-slate-300 bg-white px-2.5 font-bold text-[#0F294A]"
+                >
+                  <option value="scope">Replace Selected Class Only</option>
+                  <option value="all">Replace Full University Schedule</option>
+                </select>
+              </div>
+
+              <input
+                type="file"
+                accept=".json,.csv,.pdf,.png,.jpg,.jpeg,application/pdf,image/*,text/csv,application/json"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  setImpBusy(true);
+                  setImpError(null);
+                  setImpResult(null);
+                  try {
+                    const parsed = await parseTimetableEntriesFromFile(
+                      file,
+                      state,
+                      impScopeOnly
+                        ? {
+                            departmentId: effectiveDeptId,
+                            semester: activeClass?.semester ?? lockedSem,
+                            section: effectiveSection,
+                            shift: activeClass?.shift ?? lockedShift,
+                          }
+                        : undefined
+                    );
+                    setImpResult({ fileName: file.name, ...parsed });
+                  } catch (err) {
+                    setImpError(err instanceof Error ? err.message : 'Failed to read timetable file.');
+                  } finally {
+                    setImpBusy(false);
+                  }
+                }}
+                className="w-full rounded-xl border border-dashed border-slate-300 bg-[#F8FAFC] p-3 text-xs"
+              />
+
+              {impBusy && (
+                <p className="font-bold text-[#1D4ED8]">
+                  Scanning file (JSON / PNG metadata / PDF text / OCR)...
+                </p>
+              )}
+
+              {impResult && (
+                <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-[#0F294A]">{impResult.fileName}</span>
+                    <span className="font-mono text-[11px] font-bold text-[#1D4ED8]">
+                      via {impResult.method}
+                    </span>
+                  </div>
+                  <p className="font-bold text-slate-700">
+                    Matched Sessions: <span className="text-emerald-700">{impResult.entries.length}</span> · Clashes Detected:{' '}
+                    <span className={impResult.clashesCount > 0 ? 'text-rose-700' : 'text-emerald-700'}>
+                      {impResult.clashesCount}
+                    </span>
+                  </p>
+                  {impResult.warnings.map((w, i) => (
+                    <p key={i} className="text-[11px] font-semibold text-amber-800">
+                      · {w}
+                    </p>
+                  ))}
+                  {impResult.unmappedLines.length > 0 && (
+                    <p className="text-[11px] text-slate-500">
+                      Skipped {impResult.unmappedLines.length} unmatched line(s).
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {impError && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-700">
+                  {impError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 font-bold text-slate-700 cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  disabled={impSaving || !impResult || impResult.entries.length === 0 || impResult.clashesCount > 0}
+                  onClick={async () => {
+                    if (!impResult) return;
+                    setImpSaving(true);
+                    setImpError(null);
+                    const res = await onImportTimetableEntries({
+                      entries: impResult.entries,
+                      replaceMode: impReplaceMode,
+                      departmentId: impReplaceMode === 'scope' ? effectiveDeptId : undefined,
+                      semester: impReplaceMode === 'scope' ? activeClass?.semester ?? lockedSem : undefined,
+                      section: impReplaceMode === 'scope' ? effectiveSection : undefined,
+                      sourceLabel: impResult.fileName,
+                    });
+                    setImpSaving(false);
+                    if (!res.ok) {
+                      setImpError(res.error || 'Import rejected due to clash or validation error.');
+                      return;
+                    }
+                    setShowImportModal(false);
+                    setMediaNotice({
+                      text: `Imported ${res.importedCount ?? impResult.entries.length} clash-free lecture(s) from ${impResult.fileName} and sent mobile update alerts.`,
+                      whatsappText: res.mobileAlert?.whatsappText,
+                    });
+                  }}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
+                >
+                  {impSaving ? 'Importing...' : 'Apply Imported Timetable'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Image Lightbox Modal */}
+      {previewMediaDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/75 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-extrabold text-[#0F294A]">
+                {previewMediaDoc.title}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPreviewMediaDoc(null)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={previewMediaDoc.dataUrl}
+              alt={previewMediaDoc.title}
+              className="w-full rounded-xl border border-slate-200 object-contain max-h-[75vh]"
+            />
           </div>
         </div>
       )}

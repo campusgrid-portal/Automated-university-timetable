@@ -208,7 +208,7 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
     const targetSectionId = studentAccount?.sectionId;
     const targetClassId = studentAccount?.classId || session.classId;
 
-    return subjects.filter((s) => {
+    const strict = subjects.filter((s) => {
       if (registeredIds.has(s.id)) return true;
       if (targetSectionId && s.sectionId === targetSectionId) return true;
       if (targetClassId && s.classId === targetClassId && (!targetSec || (s.section || 'A') === targetSec)) {
@@ -219,6 +219,11 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
       }
       return false;
     });
+    if (strict.length > 0) return strict;
+    if (targetDeptId && targetSem) {
+      return subjects.filter((s) => s.departmentId === targetDeptId && s.semester === targetSem);
+    }
+    return strict;
   }, [isStudent, subjects, studentCourseReg, studentAccount, session.departmentId, session.semester, session.section, session.classId]);
 
   const formEligibleTeachers = useMemo(() => {

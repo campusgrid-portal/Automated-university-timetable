@@ -5,23 +5,33 @@ import {
   CalendarDays,
   CheckCircle2,
   CreditCard,
+  Download,
+  Eye,
+  FileText,
   Plus,
   Search,
   Send,
   Sparkles,
   Trash2,
+  Upload,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import type {
   AppState,
+  ClassMediaDocument,
   CourseRegistrationTag,
   ExamNotification,
   ExamSeatingEntry,
   FeeStatus,
+  MobilePushAlert,
   ShiftType,
   StudentAccount,
 } from '../types/timetable';
+import { getSafeExportPrefix } from '../utils/branding';
+import { compressImageFileToDataUrl, readFileAsDataUrl } from '../utils/clientDocumentParser';
+import { downloadExamDatesheetAsPdf } from '../utils/timetableExportMedia';
 
 interface FeesAndExamsTabProps {
   state: AppState;
@@ -38,6 +48,7 @@ interface FeesAndExamsTabProps {
     examType: 'Midterm' | 'Final' | 'Practical';
     departmentId: string;
     semester: number;
+    section?: string;
     subjectCode: string;
     subjectName: string;
     examDate: string;
@@ -48,6 +59,7 @@ interface FeesAndExamsTabProps {
     ok: boolean;
     notifiedPaidCount?: number;
     skippedUnpaidCount?: number;
+    mobileAlert?: MobilePushAlert;
     error?: string;
   }>;
   onDeleteExamNotification: (examId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -81,6 +93,22 @@ interface FeesAndExamsTabProps {
     academicTag: CourseRegistrationTag;
     retakeSubjectIds?: string[];
   }) => Promise<{ ok: boolean; error?: string }>;
+  onUploadExamMedia?: (payload: {
+    title: string;
+    departmentId: string;
+    classId?: string;
+    semester: number;
+    section: string;
+    shift: ShiftType | 'All';
+    examType?: 'Midterm' | 'Final' | 'Practical';
+    fileType: 'image' | 'pdf';
+    mimeType: string;
+    dataUrl: string;
+    fileSizeBytes: number;
+    notes?: string;
+  }) => Promise<{ ok: boolean; mobileAlert?: MobilePushAlert; notifiedCount?: number; error?: string }>;
+  onDeleteExamMedia?: (mediaId: string) => Promise<{ ok: boolean; error?: string }>;
+  onOpenBulkContinuingStudents?: () => void;
 }
 
 export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
@@ -95,10 +123,14 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
   onCreateStudent,
   onAutoGenerateExamDatesheet,
   onUpdateStudentAcademicTag,
+  onUploadExamMedia,
+  onDeleteExamMedia,
+  onOpenBulkContinuingStudents,
 }) => {
   const { departments } = state;
   const students = state.students ?? [];
   const seatingPlan = state.examSeatingPlan ?? [];
+  const examMedia = state.examMedia ?? [];
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
   const scopedDeptSet = useMemo(() => {
     if (isSuperAdmin || !allowedDepartmentIds || allowedDepartmentIds.includes('*')) return null;
@@ -110,6 +142,7 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [sendingAlerts, setSendingAlerts] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [whatsappBannerText, setWhatsappBannerText] = useState<string | null>(null);
 
   // Exam notification modal state
   const [showExamModal, setShowExamModal] = useState(false);
@@ -119,6 +152,7 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
     departments.find((d) => !scopedDeptSet || scopedDeptSet.has(d.id))?.id || departments[0]?.id || 'dept-cs'
   );
   const [exSemester, setExSemester] = useState(1);
+  const [exSection, setExSection] = useState('All');
   const [exSubCode, setExSubCode] = useState('CS-101');
   const [exSubName, setExSubName] = useState('Programming Fundamentals');
   const [exDate, setExDate] = useState(() => new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10));
@@ -126,6 +160,28 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
   const [exHall, setExHall] = useState('Main Exam Hall A');
   const [exInstructions, setExInstructions] = useState('Bring official Student ID & Roll Number Slip.');
   const [savingExam, setSavingExam] = useState(false);
+
+  // Exam Date Sheet Image/PDF Upload Modal state
+  const [showExamMediaModal, setShowExamMediaModal] = useState(false);
+  const [emTitle, setEmTitle] = useState('');
+  const [emDept, setEmDept] = useState(
+    departments.find((d) => !scopedDeptSet || scopedDeptSet.has(d.id))?.id || departments[0]?.id || ''
+  );
+  const [emSemester, setEmSemester] = useState(1);
+  const [emSection, setEmSection] = useState('A');
+  const [emShift, setEmShift] = useState<ShiftType | 'All'>('All');
+  const [emType, setEmType] = useState<'Midterm' | 'Final' | 'Practical'>('Final');
+  const [emNotes, setEmNotes] = useState('');
+  const [emFileMeta, setEmFileMeta] = useState<{
+    fileType: 'image' | 'pdf';
+    mimeType: string;
+    dataUrl: string;
+    fileSizeBytes: number;
+    fileName: string;
+  } | null>(null);
+  const [emSaving, setEmSaving] = useState(false);
+  const [emError, setEmError] = useState<string | null>(null);
+  const [previewExamMediaDoc, setPreviewExamMediaDoc] = useState<ClassMediaDocument | null>(null);
 
   // Manual student enrollment modal state
   const [showStudentModal, setShowStudentModal] = useState(false);
@@ -217,6 +273,7 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
       examType: exType,
       departmentId: exDept,
       semester: exSemester,
+      section: exSection,
       subjectCode: exSubCode,
       subjectName: exSubName,
       examDate: exDate,
@@ -230,8 +287,9 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
       return;
     }
     setShowExamModal(false);
+    setWhatsappBannerText(res.mobileAlert?.whatsappText || null);
     setStatusBanner(
-      `Exam Notification published (${exSubCode}): Sent to ${res.notifiedPaidCount ?? 0} Paid student(s); ${res.skippedUnpaidCount ?? 0} Unpaid student(s) excluded.`
+      `Exam Notification published (${exSubCode}, Sec ${exSection}): Sent to ${res.notifiedPaidCount ?? 0} Paid student(s); ${res.skippedUnpaidCount ?? 0} Unpaid student(s) excluded.`
     );
   };
 
@@ -253,18 +311,29 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleSendAlerts}
               disabled={sendingAlerts || feeSummary.unpaidCount === 0}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-extrabold text-amber-950 hover:bg-amber-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-950 hover:bg-amber-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <Bell className="h-4 w-4 text-[#D97706]" aria-hidden="true" />
               {sendingAlerts
                 ? 'Sending...'
-                : `Send Fee Alerts (${feeSummary.unpaidCount} Unpaid)`}
+                : `Fee Alerts (${feeSummary.unpaidCount})`}
             </button>
+
+            {onOpenBulkContinuingStudents && (
+              <button
+                type="button"
+                onClick={onOpenBulkContinuingStudents}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-2 text-xs font-extrabold text-[#1D4ED8] hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+              >
+                <Users className="h-4 w-4" aria-hidden="true" />
+                Bulk Existing Students
+              </button>
+            )}
 
             {onCreateStudent && (
               <button
@@ -274,20 +343,41 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
                   setShowStudentModal(true);
                 }}
                 disabled={departments.length === 0}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-extrabold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-extrabold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
                 <UserPlus className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
                 Add Student
               </button>
             )}
 
+            {onUploadExamMedia && (
+              <button
+                type="button"
+                onClick={() => {
+                  const defaultDept =
+                    departments.find((d) => !scopedDeptSet || scopedDeptSet.has(d.id))?.id ||
+                    departments[0]?.id ||
+                    '';
+                  setEmDept(defaultDept);
+                  setEmTitle(`${deptMap.get(defaultDept)?.code || 'Class'} Sem ${emSemester} Sec ${emSection} ${emType} Date Sheet`);
+                  setEmFileMeta(null);
+                  setEmError(null);
+                  setShowExamMediaModal(true);
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                Upload Date Sheet (Image/PDF)
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowExamModal(true)}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F294A] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              Publish Exam Notification
+              Publish Exam
             </button>
           </div>
         </div>
@@ -323,19 +413,34 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
       {statusBanner && (
         <div
           role="status"
-          className="flex items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-5 py-3 text-xs font-bold text-[#0F294A]"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-5 py-3 text-xs font-bold text-[#0F294A]"
         >
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-[#1D4ED8]" aria-hidden="true" />
             <span>{statusBanner}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setStatusBanner(null)}
-            className="rounded-lg p-1 text-[#1D4ED8] hover:bg-blue-100 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {whatsappBannerText && (
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(whatsappBannerText)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-lg bg-emerald-700 px-3 py-1 text-[11px] font-extrabold text-white hover:bg-emerald-800"
+              >
+                Share on WhatsApp
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setStatusBanner(null);
+                setWhatsappBannerText(null);
+              }}
+              className="rounded-lg p-1 text-[#1D4ED8] hover:bg-blue-100 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -541,13 +646,32 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
 
         {/* Published Exam Notifications (Paid-Only Visibility) */}
         <section className="lg:col-span-5 rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
-          <div className="border-b border-[#1E3F72] bg-[#0F294A] px-5 py-3.5 flex items-center justify-between">
+          <div className="border-b border-[#1E3F72] bg-[#0F294A] px-5 py-3.5 flex items-center justify-between gap-2">
             <h3 className="font-display text-sm font-extrabold text-white">
               Published Exam Date Sheet ({examNotifications.length})
             </h3>
-            <span className="text-[11px] font-semibold text-amber-200">
-              Paid Students Only
-            </span>
+            <div className="flex items-center gap-2">
+              {examNotifications.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadExamDatesheetAsPdf({
+                      state,
+                      exams: examNotifications,
+                      title: 'Official University Exam Date Sheet',
+                      filename: `${getSafeExportPrefix(state)}_Exam_Datesheet.pdf`,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/25 cursor-pointer"
+                >
+                  <Download className="h-3 w-3" aria-hidden="true" />
+                  PDF
+                </button>
+              )}
+              <span className="text-[11px] font-semibold text-amber-200">
+                Paid Students Only
+              </span>
+            </div>
           </div>
 
           <div className="divide-y divide-slate-200 max-h-[540px] overflow-y-auto">
@@ -558,7 +682,10 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
             ) : (
               examNotifications.map((ex) => {
                 const cohort = students.filter(
-                  (s) => s.departmentId === ex.departmentId && s.semester === ex.semester
+                  (s) =>
+                    s.departmentId === ex.departmentId &&
+                    s.semester === ex.semester &&
+                    (!ex.section || ex.section === 'All' || (s.section || 'A') === ex.section)
                 );
                 const paidCnt = cohort.filter((s) => s.feeStatus === 'Paid').length;
                 const unpaidCnt = cohort.length - paidCnt;
@@ -571,6 +698,7 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
                         </p>
                         <p className="text-[11px] font-semibold text-[#1D4ED8]">
                           {ex.examType} · {deptMap.get(ex.departmentId)?.code} · Sem {ex.semester}
+                          {ex.section && ex.section !== 'All' ? ` · Sec ${ex.section}` : ''}
                         </p>
                       </div>
                       <button
@@ -596,6 +724,112 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Uploaded Class-Scoped Exam Date Sheet Media (Image / PDF — Paid Students Only) */}
+      {(examMedia.length > 0 || onUploadExamMedia) && (
+        <section className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-md shadow-slate-900/5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+                Class-Specific Exam Date Sheet Media ({examMedia.length})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Uploaded exam date sheet images &amp; PDFs are visible strictly to Paid students of that exact class &amp; section.
+              </p>
+            </div>
+          </div>
+          {examMedia.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              No exam date sheet files uploaded yet. Click &quot;Upload Date Sheet (Image/PDF)&quot; above to attach an official date sheet for any class/section.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {examMedia.map((doc) => {
+                const cohort = students.filter(
+                  (s) =>
+                    s.departmentId === doc.departmentId &&
+                    s.semester === doc.semester &&
+                    (doc.section === 'All' || (s.section || 'A') === doc.section)
+                );
+                const paidCnt = cohort.filter((s) => s.feeStatus === 'Paid').length;
+                const unpaidCnt = cohort.length - paidCnt;
+                return (
+                  <article
+                    key={doc.id}
+                    className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 flex flex-col justify-between gap-2.5"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-extrabold text-[#0F294A]">{doc.title}</p>
+                          <p className="text-[11px] font-semibold text-[#1D4ED8]">
+                            {doc.examType || 'Exam'} · {deptMap.get(doc.departmentId)?.code || doc.departmentId} · Sem {doc.semester} · Sec {doc.section}
+                          </p>
+                        </div>
+                        <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-[#0F294A]">
+                          {doc.fileType}
+                        </span>
+                      </div>
+                      {doc.fileType === 'image' ? (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewExamMediaDoc(doc)}
+                          className="block w-full overflow-hidden rounded-lg border border-slate-200 bg-white cursor-pointer"
+                        >
+                          <img src={doc.dataUrl} alt={doc.title} className="h-28 w-full object-cover" />
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
+                          <FileText className="h-5 w-5 text-rose-600 shrink-0" aria-hidden="true" />
+                          <span className="font-semibold text-slate-700">
+                            PDF Date Sheet ({Math.max(1, Math.round(doc.fileSizeBytes / 1024))} KB)
+                          </span>
+                        </div>
+                      )}
+                      <p className="text-[11px] font-bold text-slate-600">
+                        Unlocked for <span className="text-emerald-700">{paidCnt} Paid</span> · Blocked for{' '}
+                        <span className="text-rose-700">{unpaidCnt} Unpaid</span>
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
+                      <div className="flex items-center gap-1.5">
+                        {doc.fileType === 'image' && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewExamMediaDoc(doc)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0F294A] cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3" />
+                            View
+                          </button>
+                        )}
+                        <a
+                          href={doc.dataUrl}
+                          download={`${doc.title.replace(/[^a-zA-Z0-9_-]+/g, '_')}.${doc.fileType === 'pdf' ? 'pdf' : 'png'}`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#0F294A] px-2.5 py-1 text-[11px] font-bold text-white"
+                        >
+                          <Download className="h-3 w-3" />
+                          Save
+                        </a>
+                      </div>
+                      {onDeleteExamMedia && (
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteExamMedia(doc.id)}
+                          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          aria-label={`Delete ${doc.title}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Paid-Only Roll-Number-Wise Exam Room Seating Plan */}
       <section className="rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
@@ -726,6 +960,21 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
                     onChange={(e) => setExSemester(Number(e.target.value))}
                     className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 text-xs font-bold tabular-nums"
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[#0F294A] mb-1">Target Section</label>
+                  <select
+                    value={exSection}
+                    onChange={(e) => setExSection(e.target.value)}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold"
+                  >
+                    <option value="All">All Sections</option>
+                    {['A', 'B', 'C', 'D', 'E'].map((s) => (
+                      <option key={s} value={s}>
+                        Section {s} Only
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-[#0F294A] mb-1">Subject Code *</label>
@@ -1116,6 +1365,255 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Upload Class Exam Date Sheet Image / PDF Modal (Paid-Only Gate) */}
+      {showExamMediaModal && onUploadExamMedia && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[#CBD5E1] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-lg font-extrabold text-[#0F294A]">
+                  Upload Exam Date Sheet (Image / PDF)
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Only <strong>Paid</strong> students of the tagged Department, Semester, and Section receive this file &amp; alert.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExamMediaModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!emFileMeta) {
+                  setEmError('Please select a PNG, JPG, or PDF date sheet file.');
+                  return;
+                }
+                setEmSaving(true);
+                setEmError(null);
+                const res = await onUploadExamMedia({
+                  title: emTitle.trim() || `${deptMap.get(emDept)?.code || 'Class'} Sem ${emSemester} Sec ${emSection} ${emType} Date Sheet`,
+                  departmentId: emDept,
+                  semester: emSemester,
+                  section: emSection,
+                  shift: emShift,
+                  examType: emType,
+                  fileType: emFileMeta.fileType,
+                  mimeType: emFileMeta.mimeType,
+                  dataUrl: emFileMeta.dataUrl,
+                  fileSizeBytes: emFileMeta.fileSizeBytes,
+                  notes: emNotes.trim() || undefined,
+                });
+                setEmSaving(false);
+                if (!res.ok) {
+                  setEmError(res.error || 'Could not upload exam date sheet.');
+                  return;
+                }
+                setShowExamMediaModal(false);
+                setWhatsappBannerText(res.mobileAlert?.whatsappText || null);
+                setStatusBanner(
+                  `Uploaded ${emType} Date Sheet for ${deptMap.get(emDept)?.code || emDept} Sem ${emSemester} Sec ${emSection}. Notified ${res.notifiedCount ?? 0} Paid student(s); Unpaid students remain blocked.`
+                );
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Date Sheet Title *</label>
+                <input
+                  type="text"
+                  required
+                  value={emTitle}
+                  onChange={(e) => setEmTitle(e.target.value)}
+                  className="w-full min-h-[38px] rounded-xl border border-slate-300 px-3 font-semibold"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-[#0F294A] mb-1">Department</label>
+                  <select
+                    value={emDept}
+                    onChange={(e) => setEmDept(e.target.value)}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 font-bold"
+                  >
+                    {departments
+                      .filter((d) => !scopedDeptSet || scopedDeptSet.has(d.id))
+                      .map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} · {d.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-[#0F294A] mb-1">Exam Type</label>
+                  <select
+                    value={emType}
+                    onChange={(e) => setEmType(e.target.value as 'Midterm' | 'Final' | 'Practical')}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 font-bold"
+                  >
+                    <option value="Midterm">Midterm</option>
+                    <option value="Final">Final</option>
+                    <option value="Practical">Practical</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-[#0F294A] mb-1">Semester</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={12}
+                    value={emSemester}
+                    onChange={(e) => setEmSemester(Number(e.target.value))}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 px-2.5 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#0F294A] mb-1">Section</label>
+                  <select
+                    value={emSection}
+                    onChange={(e) => setEmSection(e.target.value)}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 font-bold"
+                  >
+                    <option value="All">All Sections</option>
+                    {['A', 'B', 'C', 'D', 'E'].map((s) => (
+                      <option key={s} value={s}>
+                        Section {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-[#0F294A] mb-1">Shift</label>
+                  <select
+                    value={emShift}
+                    onChange={(e) => setEmShift(e.target.value as ShiftType | 'All')}
+                    className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 font-bold"
+                  >
+                    <option value="All">All Shifts</option>
+                    <option value="Morning">Morning</option>
+                    <option value="Evening">Evening</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Date Sheet File (PNG / JPG / PDF) *</label>
+                <input
+                  type="file"
+                  accept="image/*,application/pdf,.pdf,.png,.jpg,.jpeg"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setEmError(null);
+                    try {
+                      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+                        const dataUrl = await readFileAsDataUrl(file, 3 * 1024 * 1024);
+                        setEmFileMeta({
+                          fileType: 'pdf',
+                          mimeType: 'application/pdf',
+                          dataUrl,
+                          fileSizeBytes: file.size,
+                          fileName: file.name,
+                        });
+                      } else {
+                        const compressed = await compressImageFileToDataUrl(file, 1400, 0.82);
+                        setEmFileMeta({
+                          fileType: 'image',
+                          mimeType: compressed.mimeType,
+                          dataUrl: compressed.dataUrl,
+                          fileSizeBytes: compressed.fileSizeBytes,
+                          fileName: file.name,
+                        });
+                      }
+                    } catch (err) {
+                      setEmError(err instanceof Error ? err.message : 'Could not read selected file.');
+                    }
+                  }}
+                  className="w-full rounded-xl border border-dashed border-slate-300 bg-[#F8FAFC] p-3 text-xs"
+                />
+                {emFileMeta && (
+                  <p className="mt-1 text-[11px] font-bold text-emerald-700">
+                    Ready: {emFileMeta.fileName} ({Math.max(1, Math.round(emFileMeta.fileSizeBytes / 1024))} KB)
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#0F294A] mb-1">Instructions / Remarks (Optional)</label>
+                <input
+                  type="text"
+                  value={emNotes}
+                  onChange={(e) => setEmNotes(e.target.value)}
+                  placeholder="e.g. Reporting time 08:30 AM with verified fee slip"
+                  className="w-full min-h-[36px] rounded-xl border border-slate-300 px-3"
+                />
+              </div>
+
+              {emError && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-700">
+                  {emError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowExamMediaModal(false)}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={emSaving || !emFileMeta}
+                  className="rounded-xl bg-[#0F294A] px-4 py-2 font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-50 cursor-pointer"
+                >
+                  {emSaving ? 'Publishing...' : 'Publish Paid-Only Date Sheet'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {previewExamMediaDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/75 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-extrabold text-[#0F294A]">
+                {previewExamMediaDoc.title}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPreviewExamMediaDoc(null)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={previewExamMediaDoc.dataUrl}
+              alt={previewExamMediaDoc.title}
+              className="w-full rounded-xl border border-slate-200 object-contain max-h-[75vh]"
+            />
           </div>
         </div>
       )}
