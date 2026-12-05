@@ -125,6 +125,31 @@ export function getEffectiveTimeSlots(
   return TIME_SLOTS;
 }
 
+export function getShiftTimeWindowLabel(
+  shift: ShiftType,
+  timeSlots?: TimeSlot[] | null,
+  shiftConfig?: Partial<ShiftConfig> | null
+): string {
+  const slots = (timeSlots && timeSlots.length > 0
+    ? timeSlots
+    : computeDynamicTimeSlots(shiftConfig)
+  ).filter((s) => s.shift === shift);
+  if (slots.length > 0) {
+    return `${slots[0].startTime} – ${slots[slots.length - 1].endTime}`;
+  }
+  const startHm =
+    shift === 'Evening'
+      ? shiftConfig?.eveningStart || DEFAULT_SHIFT_CONFIG.eveningStart
+      : shiftConfig?.morningStart || DEFAULT_SHIFT_CONFIG.morningStart;
+  const endHm =
+    shift === 'Evening'
+      ? shiftConfig?.eveningEnd || DEFAULT_SHIFT_CONFIG.eveningEnd
+      : shiftConfig?.morningEnd || DEFAULT_SHIFT_CONFIG.morningEnd;
+  const fallbackStart = shift === 'Evening' ? 13 * 60 : 8 * 60 + 30;
+  const fallbackEnd = shift === 'Evening' ? 16 * 60 + 30 : 12 * 60;
+  return `${formatMinutes12h(parseHmToMinutes(startHm, fallbackStart))} – ${formatMinutes12h(parseHmToMinutes(endHm, fallbackEnd))}`;
+}
+
 export const TIME_SLOTS: TimeSlot[] = computeDynamicTimeSlots(DEFAULT_SHIFT_CONFIG);
 
 export type RoomType = 'Lecture Hall' | 'Lab' | 'Computer Lab' | 'Physics Lab';

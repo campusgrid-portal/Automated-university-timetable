@@ -266,8 +266,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={
                     session.role === 'admin'
-                      ? 'Search teachers, subjects, shifts, or rooms...'
-                      : 'Search subjects, course codes, or labs...'
+                      ? 'Search subjects, teachers, codes...'
+                      : 'Search subjects, codes, labs...'
                   }
                   aria-label="Search timetable"
                   className="ml-3 w-full bg-transparent text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:outline-none"

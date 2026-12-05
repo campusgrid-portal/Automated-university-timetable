@@ -523,14 +523,14 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-6 2xl:grid-cols-12">
         {/* Student Fee Ledger */}
-        <section className="lg:col-span-7 rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
+        <section className="2xl:col-span-7 rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
           <div className="border-b border-slate-200 bg-[#F8FAFC] p-4 flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
               Student Tuition Ledger ({scopedStudents.length})
             </h3>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
                 <Search
                   className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
@@ -541,7 +541,7 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Roll # or Name..."
-                  className="min-h-[34px] w-40 rounded-lg border border-slate-300 bg-white pl-8 pr-2.5 text-xs font-medium text-[#0F172A]"
+                  className="min-h-[34px] w-36 sm:w-44 rounded-lg border border-slate-300 bg-white pl-8 pr-2.5 text-xs font-medium text-[#0F172A]"
                 />
               </div>
               <select
@@ -560,85 +560,93 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-[#F1F5F9] font-extrabold text-[#0F294A]">
-                  <th className="px-4 py-2.5">Student</th>
-                  <th className="px-4 py-2.5">Challan #</th>
-                  <th className="px-4 py-2.5 text-right">Amount</th>
-                  <th className="px-4 py-2.5">Status · Exam Access</th>
-                  <th className="px-4 py-2.5 text-right">Action</th>
+                  <th className="px-3 py-2.5">Student</th>
+                  <th className="px-3 py-2.5">Challan #</th>
+                  <th className="px-3 py-2.5 text-right">Amount</th>
+                  <th className="px-3 py-2.5">Status · Exam Access</th>
+                  <th className="px-3 py-2.5 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {scopedStudents.map((stu) => {
-                  const isPaid = stu.feeStatus === 'Paid';
-                  return (
-                    <tr key={stu.id} className="hover:bg-[#F8FAFC]">
-                      <td className="px-4 py-2.5">
-                        <p className="font-extrabold text-[#0F294A]">{stu.name}</p>
-                        <p className="font-mono text-[11px] text-slate-500">
-                          {stu.rollNumber} · {deptMap.get(stu.departmentId)?.code} · Sem {stu.semester} {stu.section}
-                        </p>
-                        <p className="mt-0.5 text-[10px] font-bold text-[#1D4ED8]">
-                          HEC Tag: {stu.academicTag || 'Regular'}
-                          {stu.retakeSubjectIds && stu.retakeSubjectIds.length > 0
-                            ? ` · ${stu.retakeSubjectIds.length} Extra/Repeat Subject(s)`
-                            : ''}
-                        </p>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-[11px] text-slate-700">
-                        {stu.challanNumber}
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-mono font-bold text-[#0F294A] tabular-nums">
-                        PKR {(stu.feeAmount || 0).toLocaleString()}
-                      </td>
-                      <td className="px-4 py-2.5 whitespace-nowrap">
-                        <span
-                          className={`font-extrabold ${
-                            isPaid ? 'text-emerald-700' : 'text-rose-700'
-                          }`}
-                        >
-                          {stu.feeStatus}
-                        </span>
-                        <span className="text-slate-400"> · </span>
-                        <span className="text-[11px] text-slate-600">
-                          {isPaid ? 'Exam Unlocked' : 'Exam Blocked'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          {onUpdateStudentAcademicTag && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTagModalStudent(stu);
-                                setTagValue(stu.academicTag || 'Regular');
-                                setRetakeIds([...(stu.retakeSubjectIds ?? [])]);
-                              }}
-                              className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] font-extrabold text-[#1D4ED8] hover:bg-blue-100 cursor-pointer"
-                            >
-                              Tag / Repeater
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={updatingId === stu.id}
-                            onClick={() => handleToggleFee(stu.id, stu.feeStatus)}
-                            className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
-                              isPaid
-                                ? 'border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700'
-                                : 'bg-emerald-700 text-white hover:bg-emerald-800'
+                {scopedStudents.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-xs font-medium text-slate-500">
+                      No students found matching the selected filters. Add or import students to manage fee clearances.
+                    </td>
+                  </tr>
+                ) : (
+                  scopedStudents.map((stu) => {
+                    const isPaid = stu.feeStatus === 'Paid';
+                    return (
+                      <tr key={stu.id} className="hover:bg-[#F8FAFC]">
+                        <td className="px-3 py-2.5 min-w-[170px]">
+                          <p className="font-extrabold text-[#0F294A]">{stu.name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">
+                            {stu.rollNumber} · {deptMap.get(stu.departmentId)?.code || stu.departmentId} · Sem {stu.semester} {stu.section}
+                          </p>
+                          <p className="mt-0.5 text-[10px] font-bold text-[#1D4ED8]">
+                            HEC Tag: {stu.academicTag || 'Regular'}
+                            {stu.retakeSubjectIds && stu.retakeSubjectIds.length > 0
+                              ? ` · ${stu.retakeSubjectIds.length} Extra/Repeat Subject(s)`
+                              : ''}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                          {stu.challanNumber}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-bold text-[#0F294A] tabular-nums whitespace-nowrap">
+                          PKR {(stu.feeAmount || 0).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`font-extrabold ${
+                              isPaid ? 'text-emerald-700' : 'text-rose-700'
                             }`}
                           >
-                            {updatingId === stu.id
-                              ? 'Saving...'
-                              : isPaid
-                              ? 'Mark Unpaid'
-                              : 'Mark Paid'}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                            {stu.feeStatus}
+                          </span>
+                          <span className="text-slate-400"> · </span>
+                          <span className="text-[11px] text-slate-600">
+                            {isPaid ? 'Exam Unlocked' : 'Exam Blocked'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {onUpdateStudentAcademicTag && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTagModalStudent(stu);
+                                  setTagValue(stu.academicTag || 'Regular');
+                                  setRetakeIds([...(stu.retakeSubjectIds ?? [])]);
+                                }}
+                                className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] font-extrabold text-[#1D4ED8] hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+                              >
+                                Tag / Repeater
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={updatingId === stu.id}
+                              onClick={() => handleToggleFee(stu.id, stu.feeStatus)}
+                              className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                                isPaid
+                                  ? 'border border-slate-300 bg-white text-slate-700 hover:bg-rose-50 hover:text-rose-700'
+                                  : 'bg-emerald-700 text-white hover:bg-emerald-800'
+                              }`}
+                            >
+                              {updatingId === stu.id
+                                ? 'Saving...'
+                                : isPaid
+                                ? 'Mark Unpaid'
+                                : 'Mark Paid'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>

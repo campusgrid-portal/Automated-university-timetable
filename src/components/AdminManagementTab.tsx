@@ -309,115 +309,125 @@ export const AdminManagementTab: React.FC<AdminManagementTabProps> = ({
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-[#1E3F72] bg-[#0F294A] text-xs font-extrabold text-white">
-                <th className="px-5 py-3.5">Administrator</th>
-                <th className="px-5 py-3.5">Role</th>
-                <th className="px-5 py-3.5">Assigned Departments</th>
-                <th className="px-5 py-3.5">Permissions</th>
-                <th className="px-5 py-3.5">Status</th>
-                <th className="px-5 py-3.5 text-right">Actions</th>
+                <th className="px-3.5 py-3">Administrator</th>
+                <th className="px-3 py-3">Role</th>
+                <th className="px-3 py-3">Assigned Depts</th>
+                <th className="px-3 py-3">Permissions</th>
+                <th className="px-3 py-3">Status</th>
+                <th className="px-3.5 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {filteredAdmins.map((admin) => {
-                const isSuper = admin.role === 'SUPER_ADMIN';
-                const enabledPermCount = Object.values(admin.permissions).filter(Boolean).length;
-                return (
-                  <tr key={admin.id} className="hover:bg-[#F8FAFC] transition-colors">
-                    <td className="px-5 py-3.5">
-                      <div className="font-bold text-[#0F294A]">{admin.fullName}</div>
-                      <div className="font-mono text-xs text-slate-500">{admin.email}</div>
-                    </td>
-                    <td className="px-5 py-3.5 text-xs font-extrabold whitespace-nowrap">
-                      {isSuper ? (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-[#0F294A] px-2.5 py-1 text-amber-300">
-                          <Shield className="h-3 w-3" aria-hidden="true" />
-                          SUPER_ADMIN
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[#1D4ED8]">
-                          DEPARTMENT_ADMIN
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-5 py-3.5 text-xs font-bold text-[#0F294A]">
-                      {isSuper
-                        ? 'All University Departments'
-                        : admin.assignedDepartmentIds
-                            .map((id) => deptMap.get(id)?.code || id)
-                            .join(', ') || 'None'}
-                    </td>
-                    <td className="px-5 py-3.5 text-xs text-slate-600 tabular-nums">
-                      {isSuper ? 'Full Central Authority' : `${enabledPermCount} / 7 enabled`}
-                    </td>
-                    <td className="px-5 py-3.5 text-xs whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-extrabold ${
-                          admin.isActive
-                            ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
-                            : 'border border-rose-200 bg-rose-50 text-rose-700'
-                        }`}
-                      >
-                        {admin.isActive ? 'Active' : 'Deactivated'}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5 text-right whitespace-nowrap space-x-1">
-                      <button
-                        type="button"
-                        onClick={() => setActivityTarget(admin)}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-100 hover:text-[#0F294A] cursor-pointer"
-                        title="View administrator activity logs"
-                      >
-                        <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                        Logs
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(admin)}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setResetTarget(admin);
-                          setResetPw('');
-                          setResetError(null);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-[#B45309] hover:bg-amber-50 cursor-pointer"
-                        title="Reset password"
-                      >
-                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                        Reset PW
-                      </button>
-                      {!isSuper && (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleActive(admin)}
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
+              {filteredAdmins.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-xs font-medium text-slate-500">
+                    No administrator accounts match the current search or department filter.
+                  </td>
+                </tr>
+              ) : (
+                filteredAdmins.map((admin) => {
+                  const isSuper = admin.role === 'SUPER_ADMIN';
+                  const enabledPermCount = Object.values(admin.permissions).filter(Boolean).length;
+                  return (
+                    <tr key={admin.id} className="hover:bg-[#F8FAFC] transition-colors">
+                      <td className="px-3.5 py-3 max-w-[200px]">
+                        <div className="font-bold text-[#0F294A] truncate">{admin.fullName}</div>
+                        <div className="font-mono text-[11px] text-slate-500 truncate">{admin.email}</div>
+                      </td>
+                      <td className="px-3 py-3 text-[11px] font-extrabold whitespace-nowrap">
+                        {isSuper ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[#0F294A] px-2 py-1 text-amber-300">
+                            <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            SUPER_ADMIN
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[#1D4ED8]">
+                            DEPT_ADMIN
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-xs font-bold text-[#0F294A]">
+                        {isSuper
+                          ? 'All Departments'
+                          : admin.assignedDepartmentIds
+                              .map((id) => deptMap.get(id)?.code || id)
+                              .join(', ') || 'None'}
+                      </td>
+                      <td className="px-3 py-3 text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {isSuper ? 'Full Authority' : `${enabledPermCount}/7 enabled`}
+                      </td>
+                      <td className="px-3 py-3 text-xs whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-extrabold ${
                             admin.isActive
-                              ? 'text-rose-600 hover:bg-rose-50'
-                              : 'text-emerald-700 hover:bg-emerald-50'
+                              ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : 'border border-rose-200 bg-rose-50 text-rose-700'
                           }`}
                         >
-                          {admin.isActive ? (
-                            <>
-                              <UserX className="h-3.5 w-3.5" aria-hidden="true" />
-                              Deactivate
-                            </>
-                          ) : (
-                            <>
-                              <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                              Activate
-                            </>
+                          {admin.isActive ? 'Active' : 'Deactivated'}
+                        </span>
+                      </td>
+                      <td className="px-3.5 py-3 text-right">
+                        <div className="flex flex-wrap items-center justify-end gap-1 min-w-[140px]">
+                          <button
+                            type="button"
+                            onClick={() => setActivityTarget(admin)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-100 hover:text-[#0F294A] cursor-pointer whitespace-nowrap"
+                            title="View administrator activity logs"
+                          >
+                            <Activity className="h-3 w-3" aria-hidden="true" />
+                            Logs
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(admin)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-bold text-[#1D4ED8] hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+                          >
+                            <Pencil className="h-3 w-3" aria-hidden="true" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTarget(admin);
+                              setResetPw('');
+                              setResetError(null);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-bold text-[#B45309] hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                            title="Reset password"
+                          >
+                            <KeyRound className="h-3 w-3" aria-hidden="true" />
+                            Reset PW
+                          </button>
+                          {!isSuper && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleActive(admin)}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                                admin.isActive
+                                  ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              }`}
+                            >
+                              {admin.isActive ? (
+                                <>
+                                  <UserX className="h-3 w-3" aria-hidden="true" />
+                                  Deactivate
+                                </>
+                              ) : (
+                                <>
+                                  <UserCheck className="h-3 w-3" aria-hidden="true" />
+                                  Activate
+                                </>
+                              )}
+                            </button>
                           )}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

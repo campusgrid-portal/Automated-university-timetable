@@ -166,11 +166,23 @@ export function detectRowCategory(rows: Array<Record<string, unknown>>): Dataset
   return 'subjects';
 }
 
-function mapDeptRow(row: Record<string, unknown>): Partial<Department> {
-  const code = String(pick(row, 'code', 'departmentCode', 'deptCode') || '')
+function normCodeKey(val: unknown): string {
+  return String(val ?? '')
     .trim()
+    .replace(/\s+/g, '')
     .toUpperCase();
-  const name = String(pick(row, 'name', 'departmentName', 'title') || code).trim();
+}
+
+function normTextKey(val: unknown): string {
+  return String(val ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function mapDeptRow(row: Record<string, unknown>): Partial<Department> {
+  const code = normCodeKey(pick(row, 'code', 'departmentCode', 'deptCode'));
+  const name = String(pick(row, 'name', 'departmentName', 'title') || code).trim().replace(/\s+/g, ' ');
   const facRaw = String(pick(row, 'faculty') || 'Science').trim().toLowerCase();
   return {
     id: pick(row, 'id') ? String(pick(row, 'id')).trim() : undefined,
@@ -192,8 +204,8 @@ function mapTeacherRow(row: Record<string, unknown>): ParsedDatasetBundle['teach
     : undefined;
   return {
     id: pick(row, 'id') ? String(pick(row, 'id')).trim() : undefined,
-    employeeCode: String(pick(row, 'employeeCode', 'empCode', 'code') || '').trim(),
-    name: String(pick(row, 'name', 'fullName', 'teacherName') || '').trim(),
+    employeeCode: normCodeKey(pick(row, 'employeeCode', 'empCode', 'code')),
+    name: String(pick(row, 'name', 'fullName', 'teacherName') || '').trim().replace(/\s+/g, ' '),
     email: pick(row, 'email') ? String(pick(row, 'email')).trim().toLowerCase() : undefined,
     qualification: pick(row, 'qualification', 'degree')
       ? String(pick(row, 'qualification', 'degree')).trim()
@@ -219,17 +231,28 @@ function mapRoomRow(row: Record<string, unknown>): ParsedDatasetBundle['rooms'][
     : typeRaw.includes('lab')
     ? 'Lab'
     : 'Lecture Hall';
+  const rawDeptId = pick(row, 'departmentId') ? String(pick(row, 'departmentId')).trim() : undefined;
+  const rawDept = pick(row, 'department', 'departmentCode', 'dept')
+    ? String(pick(row, 'department', 'departmentCode', 'dept')).trim()
+    : undefined;
+  const cleanDeptId =
+    rawDeptId && !['shared', 'all', 'none', 'university'].includes(rawDeptId.toLowerCase())
+      ? rawDeptId
+      : undefined;
+  const cleanDept =
+    rawDept && !['shared', 'all', 'none', 'university'].includes(rawDept.toLowerCase())
+      ? rawDept
+      : undefined;
+  const roomCode = normCodeKey(pick(row, 'code', 'roomCode'));
   return {
     id: pick(row, 'id') ? String(pick(row, 'id')).trim() : undefined,
-    code: String(pick(row, 'code', 'roomCode') || '').trim(),
-    name: String(pick(row, 'name', 'roomName') || pick(row, 'code', 'roomCode') || '').trim(),
+    code: roomCode,
+    name: String(pick(row, 'name', 'roomName') || roomCode || '').trim().replace(/\s+/g, ' '),
     type,
     capacity: Math.max(10, Number(pick(row, 'capacity', 'seats')) || 50),
     building: String(pick(row, 'building', 'block') || 'Academic Block A').trim(),
-    departmentId: pick(row, 'departmentId') ? String(pick(row, 'departmentId')).trim() : undefined,
-    department: pick(row, 'department', 'departmentCode', 'dept')
-      ? String(pick(row, 'department', 'departmentCode', 'dept')).trim()
-      : undefined,
+    departmentId: cleanDeptId,
+    department: cleanDept,
     isOperational: pick(row, 'isOperational') !== undefined ? toBool(pick(row, 'isOperational'), true) : true,
   };
 }
@@ -280,12 +303,12 @@ function mapSubjectRow(row: Record<string, unknown>): ParsedDatasetBundle['subje
   const labCredits = parsedLabCr !== undefined ? Math.max(0, parsedLabCr) : labHoursPerWeek || 0;
   return {
     id: pick(row, 'id') ? String(pick(row, 'id')).trim() : undefined,
-    code: String(pick(row, 'code', 'subjectCode', 'courseCode') || '').trim().toUpperCase(),
-    name: String(pick(row, 'name', 'subjectName', 'courseName', 'title') || '').trim(),
+    code: normCodeKey(pick(row, 'code', 'subjectCode', 'courseCode')),
+    name: String(pick(row, 'name', 'subjectName', 'courseName', 'title') || '').trim().replace(/\s+/g, ' '),
     departmentId: pick(row, 'departmentId') ? String(pick(row, 'departmentId')).trim() : undefined,
     department: String(pick(row, 'department', 'departmentCode', 'dept', 'departmentId') || 'CS').trim(),
     semester: Math.max(1, Math.min(12, Number(pick(row, 'semester', 'sem')) || 1)),
-    section: String(pick(row, 'section', 'sec') || 'A').trim().toUpperCase(),
+    section: normCodeKey(pick(row, 'section', 'sec') || 'A') || 'A',
     shift,
     enrolledStudents: Math.max(5, Math.min(250, Number(pick(row, 'enrolledStudents', 'students', 'seats')) || (isLab ? 32 : 40))),
     lecturesPerWeek,
@@ -298,7 +321,7 @@ function mapSubjectRow(row: Record<string, unknown>): ParsedDatasetBundle['subje
     subjectCategory,
     teacherId: pick(row, 'teacherId') ? String(pick(row, 'teacherId')).trim() : undefined,
     teacherNameOrCode: pick(row, 'teacherNameOrCode', 'teacher', 'teacherName', 'instructor')
-      ? String(pick(row, 'teacherNameOrCode', 'teacher', 'teacherName', 'instructor')).trim()
+      ? String(pick(row, 'teacherNameOrCode', 'teacher', 'teacherName', 'instructor')).trim().replace(/\s+/g, ' ')
       : undefined,
   };
 }
@@ -313,11 +336,73 @@ function mapClassRow(row: Record<string, unknown>): ParsedDatasetBundle['classes
     departmentId: pick(row, 'departmentId') ? String(pick(row, 'departmentId')).trim() : undefined,
     department: dept,
     program: String(pick(row, 'program') || `BS ${dept}`).trim(),
-    name: String(pick(row, 'name', 'className') || `BS ${dept} Sem ${semester} (${shift})`).trim(),
+    name: String(pick(row, 'name', 'className') || `BS ${dept} Sem ${semester} (${shift})`).trim().replace(/\s+/g, ' '),
     semester,
     shift,
-    section: String(pick(row, 'section', 'sections') || 'A').trim().toUpperCase(),
+    section: normCodeKey(pick(row, 'section', 'sections') || 'A') || 'A',
     maxCapacity: Number(pick(row, 'maxCapacity', 'capacity', 'seats')) || 40,
+  };
+}
+
+function mapSectionRow(row: Record<string, unknown>): ParsedDatasetBundle['sections'][number] {
+  const shiftRaw = String(pick(row, 'shift') || 'Morning').trim().toLowerCase();
+  const shift: ShiftType = shiftRaw === 'evening' ? 'Evening' : 'Morning';
+  return {
+    id: pick(row, 'id') ? String(pick(row, 'id')).trim() : undefined,
+    classId: pick(row, 'classId') ? String(pick(row, 'classId')).trim() : undefined,
+    departmentId: pick(row, 'departmentId') ? String(pick(row, 'departmentId')).trim() : undefined,
+    department: String(pick(row, 'department', 'departmentCode', 'dept', 'departmentId') || 'CS').trim(),
+    semester: Math.max(1, Math.min(12, Number(pick(row, 'semester', 'sem')) || 1)),
+    shift,
+    name: normCodeKey(pick(row, 'name', 'section') || 'A') || 'A',
+    maxCapacity: Number(pick(row, 'maxCapacity', 'capacity', 'seats', 'enrolledStudents')) || 40,
+    enrolledStudents: Number(pick(row, 'enrolledStudents', 'seats')) || 0,
+  };
+}
+
+function mapExamRow(row: Record<string, unknown>): ParsedDatasetBundle['examNotifications'][number] {
+  const typeRaw = String(pick(row, 'examType', 'type') || 'Midterm').trim();
+  const examType: ExamNotification['examType'] =
+    typeRaw.toLowerCase().includes('final')
+      ? 'Final'
+      : typeRaw.toLowerCase().includes('practical')
+      ? 'Practical'
+      : 'Midterm';
+  return {
+    id: pick(row, 'id') ? String(pick(row, 'id')).trim() : undefined,
+    title: pick(row, 'title') ? String(pick(row, 'title')).trim() : undefined,
+    examType,
+    departmentId: pick(row, 'departmentId') ? String(pick(row, 'departmentId')).trim() : undefined,
+    department: String(pick(row, 'department', 'departmentCode', 'dept', 'departmentId') || 'CS').trim(),
+    semester: Math.max(1, Math.min(12, Number(pick(row, 'semester', 'sem')) || 1)),
+    section: pick(row, 'section', 'sec') ? normCodeKey(pick(row, 'section', 'sec')) : undefined,
+    subjectCode: normCodeKey(pick(row, 'subjectCode', 'code', 'courseCode')),
+    subjectName: pick(row, 'subjectName', 'name') ? String(pick(row, 'subjectName', 'name')).trim() : undefined,
+    examDate: String(pick(row, 'examDate', 'date') || '').trim(),
+    examTime: String(pick(row, 'examTime', 'time') || '09:00 AM - 11:00 AM').trim(),
+    roomOrHall: String(pick(row, 'roomOrHall', 'room', 'hall') || 'Main Exam Hall').trim(),
+    instructions: pick(row, 'instructions') ? String(pick(row, 'instructions')).trim() : undefined,
+  };
+}
+
+function mapNoticeRow(row: Record<string, unknown>): ParsedDatasetBundle['notices'][number] {
+  const catRaw = String(pick(row, 'category') || 'General').trim();
+  const allowedCats: NoticeItem['category'][] = ['General', 'Academic', 'Exam', 'Fee', 'Admission'];
+  const category = allowedCats.find((c) => c.toLowerCase() === catRaw.toLowerCase()) || 'General';
+  const audRaw = String(pick(row, 'audience') || 'All').trim();
+  const allowedAud: NoticeItem['audience'][] = ['All', 'Students', 'Teachers'];
+  const audience = allowedAud.find((a) => a.toLowerCase() === audRaw.toLowerCase()) || 'All';
+  return {
+    id: pick(row, 'id') ? String(pick(row, 'id')).trim() : undefined,
+    title: String(pick(row, 'title', 'subject') || '').trim(),
+    body: String(pick(row, 'body', 'message', 'content') || '').trim(),
+    category,
+    audience,
+    departmentId: pick(row, 'departmentId') ? String(pick(row, 'departmentId')).trim() : undefined,
+    department: pick(row, 'department', 'departmentCode', 'dept')
+      ? String(pick(row, 'department', 'departmentCode', 'dept')).trim()
+      : undefined,
+    isPinned: toBool(pick(row, 'isPinned', 'pinned'), false),
   };
 }
 
@@ -450,6 +535,8 @@ export function normalizeDatasetInput(
     else if (cat === 'rooms') empty.rooms = rowsToClassify.map(mapRoomRow);
     else if (cat === 'admissions') empty.admissions = rowsToClassify.map(mapAdmissionRow);
     else if (cat === 'students') empty.students = rowsToClassify.map(mapStudentRow);
+    else if (cat === 'exams') empty.examNotifications = rowsToClassify.map(mapExamRow);
+    else if (cat === 'notices') empty.notices = rowsToClassify.map(mapNoticeRow);
     else empty.subjects = rowsToClassify.map(mapSubjectRow);
 
     return {
@@ -482,7 +569,9 @@ export function normalizeDatasetInput(
       .map(mapClassRow);
   }
   if (Array.isArray(rootObj.sections)) {
-    empty.sections = rootObj.sections.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')) as ParsedDatasetBundle['sections'];
+    empty.sections = rootObj.sections
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map(mapSectionRow);
   }
   if (Array.isArray(rootObj.teachers)) {
     empty.teachers = rootObj.teachers
@@ -510,10 +599,14 @@ export function normalizeDatasetInput(
       .map(mapStudentRow);
   }
   if (Array.isArray(rootObj.examNotifications)) {
-    empty.examNotifications = rootObj.examNotifications.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')) as ParsedDatasetBundle['examNotifications'];
+    empty.examNotifications = rootObj.examNotifications
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map(mapExamRow);
   }
   if (Array.isArray(rootObj.notices)) {
-    empty.notices = rootObj.notices.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')) as ParsedDatasetBundle['notices'];
+    empty.notices = rootObj.notices
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map(mapNoticeRow);
   }
 
   const parts: string[] = [];
@@ -640,24 +733,26 @@ export function applyDatasetBundleToState(params: {
   const newDepartments: Department[] = [];
 
   const ensureDept = (ref?: string | null, fallbackName?: string): string => {
-    const cleaned = (ref || '').trim();
+    const cleaned = normTextKey(ref);
+    const cleanedCode = normCodeKey(ref);
     const existing =
       nextDepartments.find(
         (d) =>
-          d.id === cleaned ||
-          d.code.toLowerCase() === cleaned.toLowerCase() ||
-          d.name.toLowerCase() === cleaned.toLowerCase()
+          normTextKey(d.id) === cleaned ||
+          normCodeKey(d.code) === cleanedCode ||
+          normTextKey(d.name) === cleaned ||
+          normCodeKey(d.id.replace(/^dept-/i, '')) === cleanedCode
       ) ||
-      (cleaned
-        ? undefined
-        : nextDepartments[0]);
+      (cleaned ? undefined : nextDepartments[0]);
     if (existing) return existing.id;
 
-    const code = (cleaned || 'GEN').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'GEN';
+    const code = (cleanedCode.replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'GEN');
     const created: Department = {
-      id: cleaned.startsWith('dept-') ? cleaned : `dept-${code.toLowerCase()}`,
+      id: (ref || '').trim().toLowerCase().startsWith('dept-')
+        ? (ref || '').trim().toLowerCase()
+        : `dept-${code.toLowerCase()}`,
       code,
-      name: fallbackName || (cleaned.length > 4 ? cleaned : `${code} Department`),
+      name: fallbackName || ((ref || '').trim().length > 4 ? (ref || '').trim() : `${code} Department`),
       faculty: code === 'BBA' || code === 'ENG' || code === 'ECO' ? 'Arts' : 'Science',
     };
     if (!nextDepartments.some((d) => d.id === created.id)) {
@@ -669,18 +764,18 @@ export function applyDatasetBundleToState(params: {
 
   let importedDepts = 0;
   for (const d of bundle.departments) {
-    const code = (d.code || d.name || 'GEN').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase();
+    const code = (normCodeKey(d.code || d.name || 'GEN').replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'GEN');
     const match = nextDepartments.find(
-      (x) => (d.id && x.id === d.id) || x.code.toLowerCase() === code.toLowerCase()
+      (x) => (d.id && normTextKey(x.id) === normTextKey(d.id)) || normCodeKey(x.code) === code
     );
     if (match) {
-      if (d.name) match.name = d.name.trim();
+      if (d.name) match.name = d.name.trim().replace(/\s+/g, ' ');
       if (d.faculty) match.faculty = d.faculty;
     } else {
       const created: Department = {
         id: d.id?.trim() || `dept-${code.toLowerCase()}`,
         code,
-        name: d.name?.trim() || `${code} Department`,
+        name: d.name?.trim().replace(/\s+/g, ' ') || `${code} Department`,
         faculty: d.faculty === 'Arts' ? 'Arts' : 'Science',
       };
       nextDepartments.push(created);
@@ -771,15 +866,17 @@ export function applyDatasetBundleToState(params: {
     const t = bundle.teachers[i];
     if (!t.name?.trim()) continue;
     const deptId = ensureDept(t.departmentId || t.department);
-    const empCode = (t.employeeCode || `TCH-${String(nextTeachers.length + 1).padStart(2, '0')}`).trim();
+    const empCode = normCodeKey(
+      t.employeeCode || `TCH-${String(nextTeachers.length + 1).padStart(2, '0')}`
+    );
     const existingIdx = nextTeachers.findIndex(
-      (x) => (t.id && x.id === t.id) || x.employeeCode.toLowerCase() === empCode.toLowerCase()
+      (x) => (t.id && x.id === t.id) || normCodeKey(x.employeeCode) === empCode
     );
     const record: Teacher = {
       id: existingIdx >= 0 ? nextTeachers[existingIdx].id : t.id || `tch-${Date.now()}-${i}`,
       employeeCode: empCode,
-      name: t.name.trim(),
-      email: t.email?.trim() || undefined,
+      name: t.name.trim().replace(/\s+/g, ' '),
+      email: t.email?.trim().toLowerCase() || undefined,
       qualification: t.qualification?.trim() || 'MS / MPhil',
       departmentId: deptId,
       shift: t.shift === 'Morning' || t.shift === 'Evening' || t.shift === 'Both' ? t.shift : 'Both',
@@ -799,15 +896,19 @@ export function applyDatasetBundleToState(params: {
   for (let i = 0; i < bundle.rooms.length; i++) {
     const r = bundle.rooms[i];
     if (!r.code?.trim() && !r.name?.trim()) continue;
-    const code = (r.code || r.name || `RM-${i + 1}`).trim();
-    const deptId = r.departmentId || r.department ? ensureDept(r.departmentId || r.department) : null;
+    const code = normCodeKey(r.code || r.name || `RM-${i + 1}`);
+    const deptRef = (r.departmentId || r.department || '').trim();
+    const deptId =
+      deptRef && !['shared', 'all', 'none', 'university'].includes(deptRef.toLowerCase())
+        ? ensureDept(deptRef)
+        : null;
     const existingIdx = nextRooms.findIndex(
-      (x) => (r.id && x.id === r.id) || x.code.toLowerCase() === code.toLowerCase()
+      (x) => (r.id && x.id === r.id) || normCodeKey(x.code) === code
     );
     const record: Room = {
       id: existingIdx >= 0 ? nextRooms[existingIdx].id : r.id || `rm-${Date.now()}-${i}`,
       code,
-      name: (r.name || code).trim(),
+      name: (r.name || code).trim().replace(/\s+/g, ' '),
       type: r.type || 'Lecture Hall',
       capacity: Math.max(10, Number(r.capacity) || 50),
       building: (r.building || 'Academic Block A').trim(),
@@ -827,8 +928,9 @@ export function applyDatasetBundleToState(params: {
     if (!s.code?.trim() || !s.name?.trim()) continue;
     const deptId = ensureDept(s.departmentId || s.department);
     const sem = Math.max(1, Math.min(12, Number(s.semester) || 1));
-    const shift: ShiftType = s.shift === 'Evening' ? 'Evening' : 'Morning';
-    const secName = (s.section || 'A').trim().toUpperCase();
+    const shift: ShiftType =
+      String(s.shift || 'Morning').trim().toLowerCase() === 'evening' ? 'Evening' : 'Morning';
+    const secName = normCodeKey(s.section || 'A') || 'A';
     const { classId, sectionId } = ensureClassAndSection({
       departmentId: deptId,
       semester: sem,
@@ -836,14 +938,17 @@ export function applyDatasetBundleToState(params: {
       sectionName: secName,
     });
 
-    const tRef = (s.teacherId || s.teacherNameOrCode || s.teacher || '').trim().toLowerCase();
+    const tRefRaw = (s.teacherId || s.teacherNameOrCode || s.teacher || '').trim();
+    const tRefText = normTextKey(tRefRaw);
+    const tRefCode = normCodeKey(tRefRaw);
     const matchedTeacher =
-      (tRef
+      (tRefText && !['tba', 'unassigned', 'none'].includes(tRefText)
         ? nextTeachers.find(
             (t) =>
-              t.id.toLowerCase() === tRef ||
-              t.employeeCode.toLowerCase() === tRef ||
-              t.name.toLowerCase().includes(tRef)
+              normTextKey(t.id) === tRefText ||
+              normCodeKey(t.employeeCode) === tRefCode ||
+              normTextKey(t.name) === tRefText ||
+              normTextKey(t.name).includes(tRefText)
           )
         : undefined) ||
       nextTeachers.find((t) => t.departmentId === deptId) ||
@@ -851,14 +956,14 @@ export function applyDatasetBundleToState(params: {
 
     const lectures = Math.max(1, Math.min(6, Number(s.lecturesPerWeek) || 3));
     const isLab = Boolean(s.isLab);
-    const code = s.code.trim().toUpperCase();
+    const code = normCodeKey(s.code);
     const existingIdx = nextSubjects.findIndex(
       (x) =>
         (s.id && x.id === s.id) ||
-        (x.code.toLowerCase() === code.toLowerCase() &&
+        (normCodeKey(x.code) === code &&
           x.departmentId === deptId &&
           x.semester === sem &&
-          (x.section || 'A') === secName &&
+          (normCodeKey(x.section || 'A') || 'A') === secName &&
           x.shift === shift)
     );
     const record: Subject = {

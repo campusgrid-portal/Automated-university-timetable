@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   getEffectiveTimeSlots,
+  getShiftTimeWindowLabel,
   type ActiveTab,
   type AppState,
   type ClassMediaDocument,
@@ -134,6 +135,12 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
     setQrStatus({ type: 'ok', text: 'Present attendance recorded via live rotating QR session.' });
   };
 
+  const activeShiftWindow = getShiftTimeWindowLabel(
+    student.shift === 'Evening' ? 'Evening' : 'Morning',
+    effectiveSlots,
+    state.shiftConfig
+  );
+
   return (
     <div className="space-y-6">
       {/* Student Hero Card */}
@@ -150,7 +157,7 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
               Welcome, {student.name}
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              {academicClass?.name || `Semester ${student.semester}`} · Section {section?.name || student.section} · {student.shift} Shift · {state.academicTerm || 'Fall 2026'}
+              {academicClass?.name || `Semester ${student.semester}`} · Section {section?.name || student.section} · {student.shift} Shift ({activeShiftWindow}) · {state.academicTerm || 'Fall 2026'}
             </p>
           </div>
 
@@ -618,32 +625,43 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
             </h3>
           </div>
           <div className="divide-y divide-slate-200">
-            {subjects.map((sub) => {
-              const t = teachers.find((x) => x.id === sub.teacherId) || teacherMap.get(sub.teacherId);
-              return (
-                <div key={sub.id} className="px-5 py-3 flex items-center justify-between gap-2 text-xs">
-                  <div>
-                    <p className="font-extrabold text-[#0F294A]">
-                      {sub.code} — {sub.name}
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      {sub.isLab ? 'Theory + Lab' : 'Theory'} · {sub.lecturesPerWeek} hrs/wk
-                    </p>
+            {subjects.length === 0 ? (
+              <div className="p-6 text-center text-xs font-medium text-slate-500">
+                No subjects assigned to your class &amp; section yet.
+              </div>
+            ) : (
+              subjects.map((sub) => {
+                const t = teachers.find((x) => x.id === sub.teacherId) || teacherMap.get(sub.teacherId);
+                return (
+                  <div key={sub.id} className="px-5 py-3 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-extrabold text-[#0F294A]">
+                        {sub.code} — {sub.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {sub.isLab ? 'Theory + Lab' : 'Theory'} · {sub.lecturesPerWeek} hrs/wk
+                      </p>
+                    </div>
+                    <span className="font-semibold text-[#1D4ED8]">
+                      {t?.name || 'TBA'}
+                    </span>
                   </div>
-                  <span className="font-semibold text-[#1D4ED8]">
-                    {t?.name || 'TBA'}
-                  </span>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </section>
 
         <section className="lg:col-span-6 rounded-2xl border border-[#CBD5E1] bg-white shadow-sm overflow-hidden">
-          <div className="border-b border-slate-200 bg-[#F8FAFC] px-5 py-3 flex items-center justify-between">
-            <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
-              Weekly Lectures ({timetable.length})
-            </h3>
+          <div className="border-b border-slate-200 bg-[#F8FAFC] px-5 py-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
+                Weekly Lectures ({timetable.length})
+              </h3>
+              <p className="text-[11px] font-semibold text-slate-500">
+                {student.shift} Shift · {activeShiftWindow}
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => onNavigateTab('notices')}
@@ -653,26 +671,32 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
             </button>
           </div>
           <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
-            {timetable.slice(0, 8).map((entry) => {
-              const sub = subjectMap.get(entry.subjectId);
-              const rm = roomMap.get(entry.roomId);
-              const sl = slotMap.get(entry.slotIndex);
-              return (
-                <div key={entry.id} className="px-5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                  <div>
-                    <p className="font-bold text-[#0F294A]">
-                      {entry.day} · {sl?.label || `Slot ${entry.slotIndex + 1}`}
-                    </p>
-                    <p className="text-[11px] text-slate-600">
-                      {sub?.code} {sub?.name}
-                    </p>
+            {timetable.length === 0 ? (
+              <div className="p-6 text-center text-xs font-medium text-slate-500">
+                No lectures scheduled for your section yet. Check back once the timetable is published.
+              </div>
+            ) : (
+              timetable.slice(0, 8).map((entry) => {
+                const sub = subjectMap.get(entry.subjectId);
+                const rm = roomMap.get(entry.roomId);
+                const sl = slotMap.get(entry.slotIndex);
+                return (
+                  <div key={entry.id} className="px-5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-bold text-[#0F294A]">
+                        {entry.day} · {sl?.label || `Slot ${entry.slotIndex + 1}`}
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        {sub?.code} {sub?.name}
+                      </p>
+                    </div>
+                    <span className="font-mono text-[11px] font-bold text-slate-700">
+                      {rm?.code || entry.roomId}
+                    </span>
                   </div>
-                  <span className="font-mono text-[11px] font-bold text-slate-700">
-                    {rm?.code || entry.roomId}
-                  </span>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </section>
       </div>

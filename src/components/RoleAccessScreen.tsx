@@ -18,7 +18,7 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react';
-import type { AppState, AuthSession } from '../types/timetable';
+import { getEffectiveTimeSlots, getShiftTimeWindowLabel, type AppState, type AuthSession } from '../types/timetable';
 import {
   bootstrapSuperAdminApi,
   fetchSuperAdminStatusApi,
@@ -105,8 +105,14 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
 
   const teacherFormUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/?teacher-form=all` : '?teacher-form=all';
-  const savedGoogleFormUrl =
-    typeof window !== 'undefined' ? localStorage.getItem('campusgrid_google_form_url_all') || '' : '';
+  const savedGoogleFormUrl = (() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return localStorage.getItem('campusgrid_google_form_url_all') || '';
+    } catch {
+      return '';
+    }
+  })();
 
   const brand = useMemo(() => getBrandTheme(state), [state]);
 
@@ -356,7 +362,7 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
               {state.universityName || 'CampusGrid University'} · {state.academicTerm || 'Fall 2026'}
             </h1>
             <p className="mt-1.5 text-sm font-medium text-slate-200">
-              Enterprise clash-free scheduling across Morning (09:00 AM – 12:00 PM) &amp; Evening (01:00 PM – 04:00 PM) shifts, Practical Labs, {departments.length} Departments, and {state.semestersCount} Semesters.
+              Enterprise clash-free scheduling across Morning ({getShiftTimeWindowLabel('Morning', getEffectiveTimeSlots(state), state.shiftConfig)}) &amp; Evening ({getShiftTimeWindowLabel('Evening', getEffectiveTimeSlots(state), state.shiftConfig)}) shifts, Practical Labs, {departments.length} Departments, and {state.semestersCount} Semesters.
             </p>
           </div>
         </div>

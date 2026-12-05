@@ -8,6 +8,9 @@ export function createInitialDemoState(): AppState {
 }
 
 export function loadAppState(): AppState {
+  if (typeof localStorage === 'undefined') {
+    return createInitialDemoState();
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
@@ -40,6 +43,7 @@ export function loadAppState(): AppState {
 }
 
 export function saveAppState(state: AppState): void {
+  if (typeof localStorage === 'undefined') return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {

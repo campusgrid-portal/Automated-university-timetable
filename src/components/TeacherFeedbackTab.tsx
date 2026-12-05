@@ -147,7 +147,10 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
   const [savingWindow, setSavingWindow] = useState(false);
   const [windowStatusMsg, setWindowStatusMsg] = useState<string | null>(null);
 
-  const [filterDeptId, setFilterDeptId] = useState<string>('all');
+  const [filterDeptId, setFilterDeptId] = useState<string>(
+    isStudent && session.departmentId ? session.departmentId : 'all'
+  );
+  const [hasManuallyChangedDeptFilter, setHasManuallyChangedDeptFilter] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTeacherFilter, setSelectedTeacherFilter] = useState<string>(
     isTeacher && session.teacherId ? session.teacherId : 'all'
@@ -193,6 +196,20 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
         (roll && s.rollNumber.toLowerCase() === roll)
     );
   }, [isStudent, state.students, session.studentId, session.rollNumber, studentRollNumber]);
+
+  const studentOwnDeptId = useMemo(
+    () => (isStudent ? studentAccount?.departmentId || session.departmentId || '' : ''),
+    [isStudent, studentAccount?.departmentId, session.departmentId]
+  );
+
+  useEffect(() => {
+    if (!isStudent || hasManuallyChangedDeptFilter) return;
+    if (studentOwnDeptId && departments.some((d) => d.id === studentOwnDeptId)) {
+      setFilterDeptId(studentOwnDeptId);
+    } else if (!studentOwnDeptId) {
+      setFilterDeptId('all');
+    }
+  }, [isStudent, hasManuallyChangedDeptFilter, studentOwnDeptId, departments]);
 
   const studentCourseReg = useMemo(() => {
     if (!studentAccount) return undefined;
@@ -1096,6 +1113,7 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
                 aria-label="Filter feedback by department"
                 value={filterDeptId}
                 onChange={(e) => {
+                  setHasManuallyChangedDeptFilter(true);
                   setFilterDeptId(e.target.value);
                   setSelectedTeacherFilter('all');
                 }}
@@ -1152,7 +1170,17 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {scopedSummaries.map((sum) => {
+                    {scopedSummaries.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6 + (isAdmin ? 1 : 0) + (isAdmin && onReassignClassTeacher ? 1 : 0)}
+                          className="px-5 py-8 text-center text-xs font-medium text-slate-500"
+                        >
+                          No faculty rating summaries match the current department or search filter yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      scopedSummaries.map((sum) => {
                       const active = selectedTeacherFilter === sum.teacherId;
                       const isLowRated = sum.reviewCount > 0 && sum.avgRating < 3.5;
                       const isWatch = sum.reviewCount > 0 && sum.avgRating >= 3.5 && sum.avgRating < 4.0;
@@ -1235,7 +1263,8 @@ export const TeacherFeedbackTab: React.FC<TeacherFeedbackTabProps> = ({
                           )}
                         </tr>
                       );
-                    })}
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>

@@ -11,7 +11,7 @@ import {
   Share2,
   Users,
 } from 'lucide-react';
-import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
+import { DAYS, getEffectiveTimeSlots, getShiftTimeWindowLabel } from '../types/timetable';
 import type { AppState, DayOfWeek, Teacher, TeacherShift } from '../types/timetable';
 import { getBrandTheme, getHeaderGradientStyle } from '../utils/branding';
 import { submitPublicTeacherIntakeApi } from '../utils/api';
@@ -84,12 +84,18 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
     typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}?teacher-form=${encodeURIComponent(departmentId || 'all')}`
       : '?teacher-form=all';
-  const savedGoogleFormUrl =
-    typeof window !== 'undefined'
-      ? localStorage.getItem(`campusgrid_google_form_url_${departmentId}`) ||
+  const savedGoogleFormUrl = (() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return (
+        localStorage.getItem(`campusgrid_google_form_url_${departmentId}`) ||
         localStorage.getItem('campusgrid_google_form_url_all') ||
         ''
-      : '';
+      );
+    } catch {
+      return '';
+    }
+  })();
 
   const handleCopyShareLink = async () => {
     try {
@@ -638,8 +644,12 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
                   onChange={(e) => setShift(e.target.value as TeacherShift)}
                   className="mt-3 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
                 >
-                  <option value="Morning">Morning (09:00 AM – 12:00 PM)</option>
-                  <option value="Evening">Evening (01:00 PM – 04:00 PM)</option>
+                  <option value="Morning">
+                    Morning ({getShiftTimeWindowLabel('Morning', getEffectiveTimeSlots(state), state.shiftConfig)})
+                  </option>
+                  <option value="Evening">
+                    Evening ({getShiftTimeWindowLabel('Evening', getEffectiveTimeSlots(state), state.shiftConfig)})
+                  </option>
                   <option value="Both">Both Shifts (Morning &amp; Evening)</option>
                 </select>
               </div>

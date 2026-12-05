@@ -347,11 +347,19 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const googleFormStorageKey = `campusgrid_google_form_url_${scopedDeptIds?.[0] || adminDepartmentId || 'all'}`;
   const [googleFormInput, setGoogleFormInput] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
-    return localStorage.getItem(googleFormStorageKey) || localStorage.getItem('campusgrid_google_form_url_all') || '';
+    try {
+      return localStorage.getItem(googleFormStorageKey) || localStorage.getItem('campusgrid_google_form_url_all') || '';
+    } catch {
+      return '';
+    }
   });
   const [savedGoogleFormUrl, setSavedGoogleFormUrl] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
-    return localStorage.getItem(googleFormStorageKey) || localStorage.getItem('campusgrid_google_form_url_all') || '';
+    try {
+      return localStorage.getItem(googleFormStorageKey) || localStorage.getItem('campusgrid_google_form_url_all') || '';
+    } catch {
+      return '';
+    }
   });
   const [googleFormStatus, setGoogleFormStatus] = useState<string | null>(null);
 
@@ -675,9 +683,13 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     e.preventDefault();
     const trimmed = googleFormInput.trim();
     if (!trimmed) {
-      localStorage.removeItem(googleFormStorageKey);
-      if (googleFormStorageKey === 'campusgrid_google_form_url_all') {
-        localStorage.removeItem('campusgrid_google_form_url_all');
+      try {
+        localStorage.removeItem(googleFormStorageKey);
+        if (googleFormStorageKey === 'campusgrid_google_form_url_all') {
+          localStorage.removeItem('campusgrid_google_form_url_all');
+        }
+      } catch {
+        // Ignore storage errors
       }
       setSavedGoogleFormUrl('');
       setGoogleFormStatus('Google Form link cleared.');
@@ -696,8 +708,12 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
         setGoogleFormStatus('Please enter a valid http/https Google Form URL.');
         return;
       }
-      localStorage.setItem(googleFormStorageKey, parsed.toString());
-      localStorage.setItem('campusgrid_google_form_url_all', parsed.toString());
+      try {
+        localStorage.setItem(googleFormStorageKey, parsed.toString());
+        localStorage.setItem('campusgrid_google_form_url_all', parsed.toString());
+      } catch {
+        // Ignore storage quota/access errors
+      }
       setGoogleFormInput(parsed.toString());
       setSavedGoogleFormUrl(parsed.toString());
       setGoogleFormStatus('Google Form link saved and ready to share!');

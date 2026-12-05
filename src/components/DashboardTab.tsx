@@ -21,7 +21,12 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { DAYS, DEFAULT_SHIFT_CONFIG, getEffectiveTimeSlots } from '../types/timetable';
+import {
+  DAYS,
+  DEFAULT_SHIFT_CONFIG,
+  getEffectiveTimeSlots,
+  getShiftTimeWindowLabel,
+} from '../types/timetable';
 import type {
   ActiveTab,
   AppState,
@@ -772,7 +777,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
               {isAdmin
                 ? `Schedules ${scopedSubjects.length} Morning & Evening subjects for ${primaryDeptLabel} across ${lectureHallsCount} lecture halls and ${labRoomsCount} labs while automatically locking other departments' existing classes to guarantee zero room or faculty clashes.`
-                : `Browse the verified clash-free Morning (09:00 AM – 12:00 PM) and Evening (01:00 PM – 04:00 PM) weekly schedules across all ${departments.length} departments, ${semestersCount} semesters, and Practical Labs.`}
+                : `Browse the verified clash-free Morning (${getShiftTimeWindowLabel('Morning', effectiveSlots, state.shiftConfig)}) and Evening (${getShiftTimeWindowLabel('Evening', effectiveSlots, state.shiftConfig)}) weekly schedules across all ${departments.length} departments, ${semestersCount} semesters, and Practical Labs.`}
             </p>
             <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600 tabular-nums">
               <span>
@@ -1083,7 +1088,11 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </div>
 
         <div className="divide-y divide-slate-200 bg-white">
-          {scopedDepartments.map((dept) => {
+          {scopedDepartments.length === 0 ? (
+            <div className="px-6 py-8 text-center text-xs font-medium text-slate-500">
+              No departments configured yet. Add departments or import a university dataset to get started.
+            </div>
+          ) : scopedDepartments.map((dept) => {
             const deptTeachers = teachers.filter((t) => t.departmentId === dept.id);
             const deptMorningT = deptTeachers.filter((t) => t.shift === 'Morning').length;
             const deptEveningT = deptTeachers.filter((t) => t.shift === 'Evening').length;

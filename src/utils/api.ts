@@ -3489,14 +3489,45 @@ export async function generateTimetableApi(
     return true;
   };
 
-  const lockedEntries = current.state.timetable.filter((e) => !isEntryInScope(e));
-  const scopedSubjects = current.state.subjects.filter((s) => isSubjectInScope(s));
+  const lockedEntries = current.state.timetable
+    .filter((e) => !isEntryInScope(e))
+    .map((e) => ({
+      ...e,
+      section: normalizeSectionName(e.section),
+      shift: normalizeSubjectShift(e.shift),
+    }));
+  const scopedSubjects = current.state.subjects
+    .filter((s) => isSubjectInScope(s))
+    .map((s) => ({
+      ...s,
+      code: s.code.trim().replace(/\s+/g, ' ').toUpperCase(),
+      section: normalizeSectionName(s.section),
+      shift: normalizeSubjectShift(s.shift),
+    }));
+  const normalizedTeachers = current.state.teachers.map((t) => ({
+    ...t,
+    employeeCode: t.employeeCode.trim().replace(/\s+/g, ' ').toUpperCase(),
+    shift: normalizeTeacherShift(t.shift),
+  }));
+  const normalizedRooms = current.state.rooms.map((r) => {
+    const rawDept = typeof r.departmentId === 'string' ? r.departmentId.trim() : '';
+    const cleanDept =
+      !rawDept || ['shared', 'all', 'none', 'university'].includes(rawDept.toLowerCase())
+        ? null
+        : rawDept;
+    return {
+      ...r,
+      code: r.code.trim().replace(/\s+/g, ' ').toUpperCase(),
+      departmentId: cleanDept,
+      isOperational: r.isOperational !== false,
+    };
+  });
 
   const { timetable, verification } = generateTimetable({
     departments: scopedDepts,
     semestersCount: current.state.semestersCount,
-    teachers: current.state.teachers,
-    rooms: current.state.rooms,
+    teachers: normalizedTeachers,
+    rooms: normalizedRooms,
     subjects: scopedSubjects,
     timeSlots: getEffectiveTimeSlots(current.state),
     lockedEntries,
@@ -3584,12 +3615,16 @@ export async function addClassApi(
     throw new Error('Class name must be 2–80 characters (e.g., BS IT 5th Semester).');
   }
 
+  if (dbObj.departments.length === 0) {
+    throw new Error('Please create or import at least one department before adding classes.');
+  }
+
   const requestedDept = payload.departmentId?.trim() || admin.departmentId;
   const targetDeptId =
     admin.rbacRole === 'SUPER_ADMIN' || admin.isRegistrar
       ? requestedDept && requestedDept !== 'all'
         ? requestedDept
-        : dbObj.departments[0]?.id || 'dept-cs'
+        : dbObj.departments[0]?.id || ''
       : requestedDept;
 
   if (!canAccessDepartment(admin, targetDeptId)) {
@@ -3960,8 +3995,8 @@ export async function addDepartmentApi(
   const dbObj = getLocalDb();
   const admin = requireSuperAdminCtx(dbObj, token);
 
-  const rawName = payload.name?.trim() || '';
-  const rawCode = (payload.code?.trim() || '').toUpperCase();
+  const rawName = payload.name?.trim().replace(/\s+/g, ' ') || '';
+  const rawCode = (payload.code?.trim().replace(/\s+/g, '') || '').toUpperCase();
   const faculty: 'Science' | 'Arts' = payload.faculty === 'Arts' ? 'Arts' : 'Science';
   const adminPassword = payload.adminPassword || '';
 
@@ -4123,13 +4158,21 @@ export async function addTeacherApi(
     throw new Error('Teacher name and employee code are required.');
   }
 
+  if (dbObj.departments.length === 0) {
+    throw new Error('Please create or import at least one department before adding teachers.');
+  }
+
   const requestedDeptId = teacher.departmentId?.trim() || admin.departmentId;
   const targetDeptId =
     admin.rbacRole === 'SUPER_ADMIN' || admin.isRegistrar
       ? requestedDeptId && requestedDeptId !== 'all'
         ? requestedDeptId
-        : dbObj.departments[0]?.id || 'dept-cs'
+        : dbObj.departments[0]?.id || ''
       : requestedDeptId;
+
+  if (!dbObj.departments.some((d) => d.id === targetDeptId)) {
+    throw new Error('Selected department does not exist.');
+  }
 
   if (!canAccessDepartment(admin, targetDeptId)) {
     throw new Error('You are not authorized to add teachers to this department.');
@@ -4138,8 +4181,8 @@ export async function addTeacherApi(
   const shift = normalizeTeacherShift(teacher.shift);
   const newTeacher: Teacher = {
     id: `tch-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    employeeCode: teacher.employeeCode.trim(),
-    name: teacher.name.trim(),
+    employeeCode: teacher.employeeCode.trim().replace(/\s+/g, ' ').toUpperCase(),
+    name: teacher.name.trim().replace(/\s+/g, ' '),
     email: teacher.email?.trim().toLowerCase() || undefined,
     qualification: teacher.qualification?.trim() || 'MS / MPhil',
     departmentId: targetDeptId,
@@ -4247,8 +4290,9 @@ export async function bulkImportTeachersApi(
     toInsert.push({
       id: `tch-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
       employeeCode:
-        row.employeeCode?.trim() || `TCH-${deptCode}-${String(seq).padStart(2, '0')}`,
-      name,
+        row.employeeCode?.trim().replace(/\s+/g, ' ').toUpperCase() ||
+        `TCH-${deptCode}-${String(seq).padStart(2, '0')}`,
+      name: name.replace(/\s+/g, ' '),
       email: row.email?.trim().toLowerCase() || undefined,
       qualification: row.qualification?.trim() || 'MS / MPhil',
       departmentId: deptId,
@@ -4314,8 +4358,8 @@ export async function updateTeacherApi(
 
   const updated: Teacher = {
     ...existing,
-    employeeCode: teacher.employeeCode?.trim() || existing.employeeCode,
-    name: teacher.name?.trim() || existing.name,
+    employeeCode: teacher.employeeCode?.trim().replace(/\s+/g, ' ').toUpperCase() || existing.employeeCode,
+    name: teacher.name?.trim().replace(/\s+/g, ' ') || existing.name,
     email:
       teacher.email !== undefined
         ? teacher.email.trim().toLowerCase() || undefined
@@ -4599,21 +4643,41 @@ export async function addSubjectApi(
     throw new Error('Subject code and title are required.');
   }
 
+  if (dbObj.departments.length === 0) {
+    throw new Error('Please create or import at least one department before adding subjects.');
+  }
+
   const requestedDept = subject.departmentId?.trim() || admin.departmentId;
   const targetDeptId =
     admin.rbacRole === 'SUPER_ADMIN' || admin.isRegistrar
       ? requestedDept && requestedDept !== 'all'
         ? requestedDept
-        : dbObj.departments[0]?.id || 'dept-cs'
+        : dbObj.departments[0]?.id || ''
       : requestedDept;
+
+  if (!dbObj.departments.some((d) => d.id === targetDeptId)) {
+    throw new Error('Selected department does not exist.');
+  }
 
   if (!canAccessDepartment(admin, targetDeptId)) {
     throw new Error('You are not authorized to add subjects to this department.');
   }
 
   const rawTeacherId = typeof subject.teacherId === 'string' ? subject.teacherId.trim() : '';
-  const normalizedTeacherId = rawTeacherId === '__TBA__' ? '' : rawTeacherId;
-  if (normalizedTeacherId && !dbObj.teachers.some((t) => t.id === normalizedTeacherId)) {
+  const teacherLookupKey = rawTeacherId.replace(/\s+/g, ' ').toLowerCase();
+  const matchedTeacherObj =
+    rawTeacherId && rawTeacherId !== '__TBA__'
+      ? dbObj.teachers.find(
+          (t) =>
+            t.id === rawTeacherId ||
+            t.id.toLowerCase() === teacherLookupKey ||
+            t.employeeCode.trim().replace(/\s+/g, ' ').toLowerCase() === teacherLookupKey ||
+            t.name.trim().replace(/\s+/g, ' ').toLowerCase() === teacherLookupKey
+        )
+      : undefined;
+  const normalizedTeacherId =
+    rawTeacherId && rawTeacherId !== '__TBA__' ? matchedTeacherObj?.id || '' : '';
+  if (rawTeacherId && rawTeacherId !== '__TBA__' && !normalizedTeacherId) {
     throw new Error('Selected teacher does not exist.');
   }
 
@@ -4710,8 +4774,8 @@ export async function addSubjectApi(
 
   const newSubject: Subject = {
     id: `sub-${Date.now()}-${randomHex(3)}`,
-    code: subject.code.trim(),
-    name: subject.name.trim(),
+    code: subject.code.trim().replace(/\s+/g, ' ').toUpperCase(),
+    name: subject.name.trim().replace(/\s+/g, ' '),
     departmentId: deptId,
     parentDepartmentId: parentDept,
     assignedDepartmentIds: normalizedAssignedDepts,
@@ -4818,19 +4882,23 @@ export async function bulkImportSubjectsApi(
     }
 
     const deptTeachers = dbObj.teachers.filter((t) => t.departmentId === deptId);
-    const teacherQ = (row.teacherNameOrCode || '').trim().toLowerCase();
+    const teacherQ = (row.teacherNameOrCode || '').trim().replace(/\s+/g, ' ').toLowerCase();
     const matchedTeacher =
       (teacherQ && teacherQ !== 'tba' && teacherQ !== 'unassigned'
         ? deptTeachers.find(
             (t) =>
-              t.employeeCode.toLowerCase() === teacherQ ||
-              t.name.toLowerCase().includes(teacherQ)
+              t.id.toLowerCase() === teacherQ ||
+              t.employeeCode.trim().replace(/\s+/g, ' ').toLowerCase() === teacherQ ||
+              t.name.trim().replace(/\s+/g, ' ').toLowerCase() === teacherQ
           ) ||
           dbObj.teachers.find(
             (t) =>
-              t.employeeCode.toLowerCase() === teacherQ ||
-              t.name.toLowerCase().includes(teacherQ)
-          )
+              t.id.toLowerCase() === teacherQ ||
+              t.employeeCode.trim().replace(/\s+/g, ' ').toLowerCase() === teacherQ ||
+              t.name.trim().replace(/\s+/g, ' ').toLowerCase() === teacherQ
+          ) ||
+          deptTeachers.find((t) => t.name.trim().toLowerCase().includes(teacherQ)) ||
+          dbObj.teachers.find((t) => t.name.trim().toLowerCase().includes(teacherQ))
         : undefined) ||
       deptTeachers[0] ||
       undefined;
@@ -4877,8 +4945,8 @@ export async function bulkImportSubjectsApi(
 
     toInsert.push({
       id: `sub-${Date.now()}-${idx}-${randomHex(3)}`,
-      code,
-      name,
+      code: code.replace(/\s+/g, ' ').toUpperCase(),
+      name: name.replace(/\s+/g, ' '),
       departmentId: deptId,
       parentDepartmentId: (row as { parentDepartmentId?: string }).parentDepartmentId?.trim() || deptId,
       assignedDepartmentIds: [deptId],
@@ -4965,13 +5033,22 @@ export async function updateSubjectApi(
     throw new Error('Selected class belongs to an unauthorized department.');
   }
 
+  const rawNextTeacher =
+    subject.teacherId === undefined ? existing.teacherId : subject.teacherId.trim();
+  const nextTeacherLookup = rawNextTeacher.replace(/\s+/g, ' ').toLowerCase();
+  const resolvedNextTeacher =
+    rawNextTeacher && rawNextTeacher !== '__TBA__'
+      ? dbObj.teachers.find(
+          (t) =>
+            t.id === rawNextTeacher ||
+            t.id.toLowerCase() === nextTeacherLookup ||
+            t.employeeCode.trim().replace(/\s+/g, ' ').toLowerCase() === nextTeacherLookup ||
+            t.name.trim().replace(/\s+/g, ' ').toLowerCase() === nextTeacherLookup
+        )
+      : undefined;
   const nextTeacherId =
-    subject.teacherId === undefined
-      ? existing.teacherId
-      : subject.teacherId.trim() === '__TBA__'
-      ? ''
-      : subject.teacherId.trim();
-  if (nextTeacherId && !dbObj.teachers.some((t) => t.id === nextTeacherId)) {
+    rawNextTeacher && rawNextTeacher !== '__TBA__' ? resolvedNextTeacher?.id || '' : '';
+  if (rawNextTeacher && rawNextTeacher !== '__TBA__' && !nextTeacherId) {
     throw new Error('Selected teacher does not exist.');
   }
 
@@ -5055,8 +5132,8 @@ export async function updateSubjectApi(
 
   const updated: Subject = {
     ...existing,
-    code: subject.code?.trim() || existing.code,
-    name: subject.name?.trim() || existing.name,
+    code: subject.code?.trim().replace(/\s+/g, ' ').toUpperCase() || existing.code,
+    name: subject.name?.trim().replace(/\s+/g, ' ') || existing.name,
     departmentId: finalDeptId,
     parentDepartmentId:
       subject.parentDepartmentId !== undefined
@@ -5460,13 +5537,13 @@ export async function addRoomApi(
   }
 
   let targetDeptId: string | null = null;
+  const rawRoomDept = typeof room.departmentId === 'string' ? room.departmentId.trim() : '';
+  const isSharedRoomMarker =
+    !rawRoomDept || ['shared', 'all', 'none', 'university'].includes(rawRoomDept.toLowerCase());
   if (admin.rbacRole === 'SUPER_ADMIN' || admin.isRegistrar) {
-    targetDeptId =
-      room.departmentId && room.departmentId !== 'shared' && room.departmentId !== 'all'
-        ? room.departmentId
-        : null;
+    targetDeptId = isSharedRoomMarker ? null : rawRoomDept;
   } else {
-    const requestedDept = room.departmentId?.trim() || admin.departmentId;
+    const requestedDept = isSharedRoomMarker ? admin.departmentId : rawRoomDept;
     if (!canAccessDepartment(admin, requestedDept)) {
       throw new Error(
         'Department Admins can only create rooms or laboratories assigned to their own department.'
@@ -5477,11 +5554,11 @@ export async function addRoomApi(
 
   const newRoom: Room = {
     id: `room-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    code: room.code.trim(),
-    name: room.name.trim(),
+    code: room.code.trim().replace(/\s+/g, ' ').toUpperCase(),
+    name: room.name.trim().replace(/\s+/g, ' '),
     type: room.type || 'Lecture Hall',
     capacity: Math.max(10, Number(room.capacity) || 40),
-    building: room.building?.trim() || 'Academic Block A',
+    building: room.building?.trim().replace(/\s+/g, ' ') || 'Academic Block A',
     departmentId: targetDeptId,
     equipment: Array.isArray(room.equipment) ? room.equipment : [],
     unavailableDays: Array.isArray(room.unavailableDays) ? room.unavailableDays : [],
@@ -5526,9 +5603,10 @@ export async function updateRoomApi(
 
   let nextDeptId = existing.departmentId ?? null;
   if (isSuper && room.departmentId !== undefined) {
+    const rawUpdateDept = typeof room.departmentId === 'string' ? room.departmentId.trim() : '';
     nextDeptId =
-      room.departmentId && room.departmentId !== 'shared' && room.departmentId !== 'all'
-        ? room.departmentId
+      rawUpdateDept && !['shared', 'all', 'none', 'university'].includes(rawUpdateDept.toLowerCase())
+        ? rawUpdateDept
         : null;
   } else if (room.departmentId && !canAccessDepartment(admin, room.departmentId)) {
     throw new Error('You cannot reassign this room to an unauthorized department.');
@@ -5536,11 +5614,11 @@ export async function updateRoomApi(
 
   const updated: Room = {
     ...existing,
-    code: room.code?.trim() || existing.code,
-    name: room.name?.trim() || existing.name,
+    code: room.code?.trim().replace(/\s+/g, ' ').toUpperCase() || existing.code,
+    name: room.name?.trim().replace(/\s+/g, ' ') || existing.name,
     type: room.type || existing.type,
     capacity: room.capacity ? Math.max(10, Number(room.capacity)) : existing.capacity,
-    building: room.building?.trim() || existing.building,
+    building: room.building?.trim().replace(/\s+/g, ' ') || existing.building,
     departmentId: nextDeptId,
     equipment: Array.isArray(room.equipment) ? room.equipment : existing.equipment ?? [],
     unavailableDays: Array.isArray(room.unavailableDays)

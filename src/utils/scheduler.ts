@@ -98,7 +98,7 @@ function getCohortKey(item: {
   section?: string;
   shift: ShiftType;
 }): string {
-  const sec = (item.section || 'A').trim() || 'A';
+  const sec = (item.section || 'A').trim().toUpperCase() || 'A';
   if (item.sectionId) return `sec:${item.sectionId}`;
   if (item.classId) return `cls:${item.classId}|${sec}`;
   return `${item.departmentId}|sem${item.semester}|${item.shift}|${sec}`;
@@ -274,24 +274,30 @@ function buildCohortDayPlans(
 ): CohortDayPlan[] {
   const plans: CohortDayPlan[] = [];
   const teacherDayPlanned = new Map<string, number>();
+  const maxSubjectSemester = subjects.reduce(
+    (maxSem, sub) => Math.max(maxSem, Number(sub.semester) || 1),
+    1
+  );
+  const effectiveSemesters = Math.max(semestersCount || 1, maxSubjectSemester);
 
   for (const dept of departments) {
     for (const shift of SHIFTS) {
       const shiftSlotCount = getShiftSlotIndices(shift, timeSlots).length;
-      for (let sem = 1; sem <= semestersCount; sem++) {
+      if (shiftSlotCount === 0) continue;
+      for (let sem = 1; sem <= effectiveSemesters; sem++) {
         // HEC Curriculum Rule: include ALL subjects mapped to this target department & semester,
         // regardless of parentDepartmentId, subjectCategory, or course code prefix.
         const semShiftSubjects = subjects.filter(
           (s) =>
             isSubjectAssignedToDepartment(s, dept.id) &&
-            s.semester === sem &&
-            s.shift === shift
+            (Number(s.semester) || 1) === sem &&
+            (String(s.shift || 'Morning').trim().toLowerCase() === shift.toLowerCase())
         );
         if (semShiftSubjects.length === 0) continue;
 
         const secGroups = new Map<string, Subject[]>();
         for (const sub of semShiftSubjects) {
-          const sec = (sub.section || 'A').trim() || 'A';
+          const sec = (sub.section || 'A').trim().toUpperCase() || 'A';
           const arr = secGroups.get(sec) || [];
           arr.push(sub);
           secGroups.set(sec, arr);
@@ -476,13 +482,15 @@ function getCandidateRooms(
   subject: Subject,
   rooms: Room[],
   day: DayOfWeek,
-  sessionTypeOverride?: SessionType
+  sessionTypeOverride?: SessionType,
+  targetDepartmentId?: string
 ): Room[] {
   const isLabSession = sessionTypeOverride
     ? sessionTypeOverride === 'Lab'
     : Boolean(subject.isLab);
   const enrolled = subject.enrolledStudents ?? (isLabSession ? 30 : 45);
   const reqEquip = isLabSession ? subject.requiredEquipment?.trim().toLowerCase() : undefined;
+  const targetDept = (targetDepartmentId || subject.departmentId || '').trim();
 
   const operational = rooms.filter(
     (r) => r.isOperational !== false && !r.unavailableDays?.includes(day)
@@ -504,6 +512,15 @@ function getCandidateRooms(
       })()
     : basePool.filter((r) => r.type === 'Lecture Hall');
 
+  // Prefer dedicated rooms belonging to this department, then shared/unassigned campus rooms,
+  // then overflow rooms from other departments so departments with 0 dedicated rooms always schedule cleanly.
+  const getRoomDeptPriority = (room: Room): number => {
+    const rDept = room.departmentId ? room.departmentId.trim() : '';
+    if (rDept && targetDept && rDept === targetDept) return 0;
+    if (!rDept || rDept === 'shared' || rDept === 'all') return 1;
+    return 2;
+  };
+
   return [...typeFiltered].sort((a, b) => {
     const aCapOk = a.capacity >= enrolled ? 1 : 0;
     const bCapOk = b.capacity >= enrolled ? 1 : 0;
@@ -514,6 +531,9 @@ function getCandidateRooms(
       const bEq = (b.equipment ?? []).some((e) => e.toLowerCase().includes(reqEquip)) ? 1 : 0;
       if (bEq !== aEq) return bEq - aEq;
     }
+
+    const deptPriDiff = getRoomDeptPriority(a) - getRoomDeptPriority(b);
+    if (deptPriDiff !== 0) return deptPriDiff;
 
     if (aCapOk === 1) {
       return a.capacity - b.capacity;
@@ -650,6 +670,21 @@ export function generateTimetable(params: {
   } = params;
   const baseSeed = params.seed ?? Math.floor(Date.now() % 100000);
 
+  if (departments.length === 0 || subjects.length === 0 || timeSlots.length === 0) {
+    return {
+      timetable: [...lockedEntries],
+      verification: verifyTimetable({
+        timetable: [...lockedEntries],
+        teachers,
+        rooms,
+        subjects,
+        timeSlots,
+        unscheduledSessions: 0,
+        unscheduledSubjects: [],
+      }),
+    };
+  }
+
   const teacherMap = new Map(teachers.map((t) => [t.id, t]));
   const teacherLimitsMap = new Map(
     teachers.map((t) => [t.id, getEffectiveTeacherLimits(t, subjects, lockedEntries)])
@@ -657,7 +692,7 @@ export function generateTimetable(params: {
   const morningSlots = getShiftSlotIndices('Morning', timeSlots);
   const eveningSlots = getShiftSlotIndices('Evening', timeSlots);
 
-  let bestEntries: TimetableEntry[] = [];
+  let bestEntries: TimetableEntry[] = [...lockedEntries];
   let bestReport: VerificationReport | null = null;
 
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -843,7 +878,13 @@ export function generateTimetable(params: {
               if (curTCount >= maxDay) continue;
               if (curWCount >= maxWeek) continue;
 
-              const candidateRooms = getCandidateRooms(sub, rooms, plan.day, sessionType);
+              const candidateRooms = getCandidateRooms(
+                sub,
+                rooms,
+                plan.day,
+                sessionType,
+                plan.departmentId
+              );
               let chosenRoom: Room | null = null;
               for (const room of candidateRooms) {
                 if (!rBusy.has(room.id) && doesRoomMatchSubject(room, sub, plan.day, sessionType).ok) {
@@ -871,7 +912,13 @@ export function generateTimetable(params: {
               teacherDailyCount.set(tDayKey, curTCount);
               teacherWeeklyCount.set(sub.teacherId, curWCount);
             } else {
-              const candidateRooms = getCandidateRooms(sub, rooms, plan.day, sessionType);
+              const candidateRooms = getCandidateRooms(
+                sub,
+                rooms,
+                plan.day,
+                sessionType,
+                plan.departmentId
+              );
               let chosenRoom: Room | null = null;
               for (const room of candidateRooms) {
                 if (!rBusy.has(room.id) && doesRoomMatchSubject(room, sub, plan.day, sessionType).ok) {
@@ -959,7 +1006,13 @@ export function generateTimetable(params: {
               if (tBusy.has(sub.teacherId)) continue;
               if (curTCount >= maxDay || curWCount >= maxWeek) continue;
 
-              const candidateRooms = getCandidateRooms(sub, rooms, plan.day, sessionType);
+              const candidateRooms = getCandidateRooms(
+                sub,
+                rooms,
+                plan.day,
+                sessionType,
+                plan.departmentId
+              );
               const chosenRoom = candidateRooms.find(
                 (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, plan.day, sessionType).ok
               );
@@ -974,7 +1027,13 @@ export function generateTimetable(params: {
               placedSingle = true;
               break;
             } else {
-              const candidateRooms = getCandidateRooms(sub, rooms, plan.day, sessionType);
+              const candidateRooms = getCandidateRooms(
+                sub,
+                rooms,
+                plan.day,
+                sessionType,
+                plan.departmentId
+              );
               const chosenRoom = candidateRooms.find(
                 (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, plan.day, sessionType).ok
               );
@@ -1111,14 +1170,19 @@ export function generateTimetable(params: {
               if (tBusy.has(sub.teacherId)) continue;
               if (curTCount >= maxDay || curWCount >= maxWeek) continue;
 
-              const candidateRooms = getCandidateRooms(sub, rooms, cand.day, sessionType);
+              const candidateRooms = getCandidateRooms(
+                sub,
+                rooms,
+                cand.day,
+                sessionType,
+                plan.departmentId
+              );
               let chosenRoom = candidateRooms.find(
                 (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, cand.day, sessionType).ok
               );
-              if (!chosenRoom && relaxCaps && sessionType === 'Lab') {
-                // Only fall back to largest available operational Lab if strict capacity/equipment blocked all labs
+              if (!chosenRoom && (rescueStage === 2 || (relaxCaps && sessionType === 'Lab'))) {
                 const strictMatchesAny = rooms.some(
-                  (r) => doesRoomMatchSubject(r, sub, cand.day, 'Lab').ok
+                  (r) => doesRoomMatchSubject(r, sub, cand.day, sessionType).ok
                 );
                 if (!strictMatchesAny) {
                   chosenRoom = candidateRooms.find(
@@ -1145,13 +1209,19 @@ export function generateTimetable(params: {
               rescued = true;
               break;
             } else {
-              const candidateRooms = getCandidateRooms(sub, rooms, cand.day, sessionType);
+              const candidateRooms = getCandidateRooms(
+                sub,
+                rooms,
+                cand.day,
+                sessionType,
+                plan.departmentId
+              );
               let chosenRoom = candidateRooms.find(
                 (r) => !rBusy.has(r.id) && doesRoomMatchSubject(r, sub, cand.day, sessionType).ok
               );
-              if (!chosenRoom && relaxCaps && sessionType === 'Lab') {
+              if (!chosenRoom && (rescueStage === 2 || (relaxCaps && sessionType === 'Lab'))) {
                 const strictMatchesAny = rooms.some(
-                  (r) => doesRoomMatchSubject(r, sub, cand.day, 'Lab').ok
+                  (r) => doesRoomMatchSubject(r, sub, cand.day, sessionType).ok
                 );
                 if (!strictMatchesAny) {
                   chosenRoom = candidateRooms.find(
@@ -1212,14 +1282,16 @@ export function generateTimetable(params: {
 
         const teacher = sub.teacherId ? teacherMap.get(sub.teacherId) : undefined;
         const enrolled = sub.enrolledStudents ?? (sub.isLab ? 30 : 45);
-        const cohortSlotsInShift = sub.shift === 'Morning' ? morningSlots : eveningSlots;
+        const normSubShift: ShiftType =
+          String(sub.shift || 'Morning').trim().toLowerCase() === 'evening' ? 'Evening' : 'Morning';
+        const cohortSlotsInShift = normSubShift === 'Morning' ? morningSlots : eveningSlots;
         const cohortKeyStr = getCohortKey({
           departmentId: dept.id,
           classId: sub.departmentId === dept.id ? sub.classId : undefined,
           sectionId: sub.departmentId === dept.id ? sub.sectionId : undefined,
           semester: sub.semester,
-          section: (sub.section || 'A').trim() || 'A',
-          shift: sub.shift,
+          section: (sub.section || 'A').trim().toUpperCase() || 'A',
+          shift: normSubShift,
         });
         const occupiedCohortSlots = new Set(
           entries
@@ -1315,7 +1387,17 @@ export function generateTimetable(params: {
 
   return {
     timetable: bestEntries,
-    verification: bestReport!,
+    verification:
+      bestReport ??
+      verifyTimetable({
+        timetable: bestEntries,
+        teachers,
+        rooms,
+        subjects,
+        timeSlots,
+        unscheduledSessions: 0,
+        unscheduledSubjects: [],
+      }),
   };
 }
 

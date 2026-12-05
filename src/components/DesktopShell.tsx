@@ -445,7 +445,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
 
             {/* Quick Global Search (Admins & Students) */}
             {session.role !== 'teacher' && (
-              <div className="relative flex-1 min-w-0 max-w-xs md:max-w-sm lg:max-w-md">
+              <div className="relative flex-1 min-w-0 max-w-sm md:max-w-md lg:max-w-lg">
                 <div className="flex items-center rounded-xl border border-slate-300 bg-[#F8FAFC] px-3.5 py-2 focus-within:border-[#1D4ED8] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#1D4ED8]/15">
                   <Search className="h-4 w-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
                   <input
@@ -456,11 +456,11 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={
                       session.role === 'admin'
-                        ? 'Search teachers, subjects, shifts, rooms...'
-                        : 'Search subjects, course codes, or labs...'
+                        ? 'Search subjects, teachers, codes...'
+                        : 'Search subjects, codes, labs...'
                     }
                     aria-label="Search timetable"
-                    className="ml-2.5 w-full bg-transparent text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:outline-none"
+                    className="ml-2.5 w-full min-w-0 bg-transparent text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:outline-none"
                   />
                   {searchQuery && (
                     <button

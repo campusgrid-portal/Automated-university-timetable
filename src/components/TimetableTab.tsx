@@ -18,7 +18,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { DAYS, getEffectiveTimeSlots } from '../types/timetable';
+import { DAYS, getEffectiveTimeSlots, getShiftTimeWindowLabel } from '../types/timetable';
 import type {
   AcademicClass,
   AppState,
@@ -123,10 +123,16 @@ interface TimetableTabProps {
 
 type ViewMode = 'student' | 'teacher' | 'room';
 
-function formatTeacherShift(shift?: string): string {
+function formatTeacherShift(
+  shift?: string,
+  timeSlots?: TimeSlot[],
+  shiftConfig?: AppState['shiftConfig']
+): string {
   if (shift === 'Both') return 'Morning & Evening Shifts';
-  if (shift === 'Evening') return 'Evening Shift (01:00 PM – 04:00 PM)';
-  return 'Morning Shift (09:00 AM – 12:00 PM)';
+  if (shift === 'Evening') {
+    return `Evening Shift (${getShiftTimeWindowLabel('Evening', timeSlots, shiftConfig)})`;
+  }
+  return `Morning Shift (${getShiftTimeWindowLabel('Morning', timeSlots, shiftConfig)})`;
 }
 
 function formatShortShift(shift?: string): string {
@@ -685,7 +691,9 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
           activeRoom?.building ?? ''
         } · Cap ${activeRoom?.capacity ?? 0}`
       : `${activeTeacher?.name ?? ''}${activeTeacher?.qualification ? ` (${activeTeacher.qualification})` : ''} · ${activeTeacherDept?.name ?? ''} · ${formatTeacherShift(
-          activeTeacher?.shift
+          activeTeacher?.shift,
+          effectiveSlots,
+          state.shiftConfig
         )}`;
 
   const visibleDays: DayOfWeek[] =
@@ -1569,6 +1577,13 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
 
       {/* Weekly Grid Table */}
       <div className="print-table-wrapper rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
+        {visibleEntries.length === 0 && (
+          <div className="no-print border-b border-slate-200 bg-[#F8FAFC] px-4 py-3 text-center text-xs font-semibold text-slate-600">
+            {departments.length === 0
+              ? 'Workspace is currently empty. Add departments, teachers, rooms, and subjects or import a dataset to generate a timetable.'
+              : 'No classes are scheduled in this view yet. Assign subjects and click "Generate University Schedule" or switch shifts.'}
+          </div>
+        )}
         <div className="overflow-x-auto touch-pan-x">
           <table className={`w-full border-collapse text-left ${visibleDays.length > 1 ? 'min-w-[760px]' : 'min-w-full'}`}>
             <thead>
@@ -1591,6 +1606,11 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                 const prevSlot = rowIdx > 0 ? displayedSlots[rowIdx - 1] : null;
                 const showShiftBanner =
                   rowIdx === 0 || (prevSlot && prevSlot.shift !== slot.shift);
+                const shiftWindowLabel = getShiftTimeWindowLabel(
+                  slot.shift,
+                  effectiveSlots,
+                  state.shiftConfig
+                );
 
                 return (
                   <React.Fragment key={slot.index}>
@@ -1601,8 +1621,8 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                           className="border-b border-slate-200 px-4 py-2 text-xs font-extrabold text-[#0F294A]"
                         >
                           {slot.shift === 'Morning'
-                            ? 'Morning Shift · 09:00 AM – 12:00 PM'
-                            : 'Evening Shift · 01:00 PM – 04:00 PM'}
+                            ? `Morning Shift · ${shiftWindowLabel}`
+                            : `Evening Shift · ${shiftWindowLabel}`}
                         </td>
                       </tr>
                     )}

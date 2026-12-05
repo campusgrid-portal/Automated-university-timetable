@@ -190,13 +190,15 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       'Faculty',
       'Teachers',
       'Subjects',
-      'Dept Rooms/Labs',
+      'Dept Dedicated Rooms',
+      'Shared Campus Rooms',
       'Weekly Sessions',
       'Morning Sessions',
       'Evening Sessions',
       'Lab Sessions',
       'Active Admins',
     ];
+    const sharedRoomsCount = rooms.filter((r) => !r.departmentId && r.isOperational !== false).length;
     const rows = [header.map(csvEscape).join(',')];
     for (const d of departments) {
       const dTeachers = teachers.filter((t) => t.departmentId === d.id).length;
@@ -214,6 +216,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           dTeachers,
           dSubjects,
           dRooms,
+          sharedRoomsCount,
           dEntries.length,
           dEntries.filter((e) => e.shift === 'Morning').length,
           dEntries.filter((e) => e.shift === 'Evening').length,
@@ -740,7 +743,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 </div>
               </div>
 
-              {snapshot.idleRooms.length === 0 ? (
+              {snapshot.totalOperationalRooms === 0 ? (
+                <p className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-xs font-semibold text-slate-600">
+                  No operational classrooms or labs configured yet. Add or import rooms to enable live HVAC &amp; idle-room monitoring.
+                </p>
+              ) : snapshot.idleRooms.length === 0 ? (
                 <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900">
                   All {snapshot.totalOperationalRooms} operational rooms are occupied during {energyDay} ({activeSlot?.label}).
                 </p>
@@ -806,60 +813,77 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 <th className="px-5 py-3">Department</th>
                 <th className="px-5 py-3 text-right">Teachers</th>
                 <th className="px-5 py-3 text-right">Subjects</th>
-                <th className="px-5 py-3 text-right">Dept Rooms</th>
+                <th className="px-5 py-3 text-right" title="Dedicated department rooms + unassigned shared campus rooms">
+                  Rooms (Dept / Shared)
+                </th>
                 <th className="px-5 py-3 text-right">Sessions/Wk</th>
                 <th className="px-5 py-3">Assigned Admins</th>
                 <th className="px-5 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {departments.map((dept) => {
-                const dTeachers = teachers.filter((t) => t.departmentId === dept.id).length;
-                const dSubjects = subjects.filter((s) => isSubjectAssignedToDepartment(s, dept.id)).length;
-                const dRooms = rooms.filter((r) => r.departmentId === dept.id).length;
-                const dEntries = timetable.filter((e) => e.departmentId === dept.id);
-                const dAdmins = deptAdmins.filter(
-                  (a) =>
-                    a.primaryDepartmentId === dept.id || a.assignedDepartmentIds.includes(dept.id)
-                );
-                const isSelected = selectedDeptId === dept.id;
-                const badgeStyle = DEPT_BADGE_STYLES[dept.id] || 'bg-[#0F294A] text-white';
+              {departments.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-5 py-8 text-center text-xs font-medium text-slate-500">
+                    No departments configured yet. Click &ldquo;Add Department&rdquo; or use &ldquo;Import / Upload Data&rdquo; to set up your university structure.
+                  </td>
+                </tr>
+              ) : (() => {
+                const sharedRoomsCount = rooms.filter(
+                  (r) => !r.departmentId && r.isOperational !== false
+                ).length;
+                return departments.map((dept) => {
+                  const dTeachers = teachers.filter((t) => t.departmentId === dept.id).length;
+                  const dSubjects = subjects.filter((s) => isSubjectAssignedToDepartment(s, dept.id)).length;
+                  const dRooms = rooms.filter((r) => r.departmentId === dept.id).length;
+                  const dEntries = timetable.filter((e) => e.departmentId === dept.id);
+                  const dAdmins = deptAdmins.filter(
+                    (a) =>
+                      a.primaryDepartmentId === dept.id || a.assignedDepartmentIds.includes(dept.id)
+                  );
+                  const isSelected = selectedDeptId === dept.id;
+                  const badgeStyle = DEPT_BADGE_STYLES[dept.id] || 'bg-[#0F294A] text-white';
 
-                return (
-                  <tr
-                    key={dept.id}
-                    className={`transition-colors ${
-                      isSelected ? 'bg-blue-50/70' : 'hover:bg-[#F8FAFC]'
-                    }`}
-                  >
-                    <td className="px-5 py-3.5">
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-extrabold ${badgeStyle}`}
-                        >
-                          {dept.code}
-                        </span>
-                        <div>
-                          <p className="font-bold text-[#0F294A]">{dept.name}</p>
-                          <p className="text-[11px] font-medium text-slate-500">
-                            {dept.faculty} Faculty
-                          </p>
+                  return (
+                    <tr
+                      key={dept.id}
+                      className={`transition-colors ${
+                        isSelected ? 'bg-blue-50/70' : 'hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <td className="px-5 py-3.5">
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-extrabold ${badgeStyle}`}
+                          >
+                            {dept.code}
+                          </span>
+                          <div>
+                            <p className="font-bold text-[#0F294A]">{dept.name}</p>
+                            <p className="text-[11px] font-medium text-slate-500">
+                              {dept.faculty} Faculty
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                    </td>
-                    <td className="px-5 py-3.5 text-right font-mono font-bold text-[#0F294A] tabular-nums">
-                      {dTeachers}
-                    </td>
-                    <td className="px-5 py-3.5 text-right font-mono font-bold text-[#0F294A] tabular-nums">
-                      {dSubjects}
-                    </td>
-                    <td className="px-5 py-3.5 text-right font-mono font-bold text-slate-700 tabular-nums">
-                      {dRooms}
-                    </td>
-                    <td className="px-5 py-3.5 text-right font-mono text-xs font-bold text-[#1D4ED8] tabular-nums">
-                      {dEntries.length} ({dEntries.filter((e) => e.shift === 'Morning').length}M /{' '}
-                      {dEntries.filter((e) => e.shift === 'Evening').length}E)
-                    </td>
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-mono font-bold text-[#0F294A] tabular-nums">
+                        {dTeachers}
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-mono font-bold text-[#0F294A] tabular-nums">
+                        {dSubjects}
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-mono font-bold text-slate-700 tabular-nums whitespace-nowrap">
+                        <span>{dRooms}</span>
+                        {sharedRoomsCount > 0 && (
+                          <span className="ml-1 text-[11px] font-semibold text-[#1D4ED8]">
+                            (+{sharedRoomsCount} shared)
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-mono text-xs font-bold text-[#1D4ED8] tabular-nums">
+                        {dEntries.length} ({dEntries.filter((e) => e.shift === 'Morning').length}M /{' '}
+                        {dEntries.filter((e) => e.shift === 'Evening').length}E)
+                      </td>
                     <td className="px-5 py-3.5 text-xs">
                       {dAdmins.length === 0 ? (
                         <span className="font-semibold text-amber-700">Unassigned</span>
@@ -900,7 +924,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     </td>
                   </tr>
                 );
-              })}
+                });
+              })()}
             </tbody>
           </table>
         </div>
