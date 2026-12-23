@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowUpCircle, CheckCircle2, GraduationCap, X } from 'lucide-react';
 import type { AppState } from '../types/timetable';
 
@@ -81,6 +81,18 @@ export const PromoteStudentsModal: React.FC<PromoteStudentsModalProps> = ({
   const willGraduateCount = targetedStudents.filter((s) => s.semester >= 8).length;
   const willPromoteCount = targetedStudents.length - willGraduateCount;
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFeedback(null);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const handleClose = () => {
@@ -119,10 +131,13 @@ export const PromoteStudentsModal: React.FC<PromoteStudentsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4 overflow-y-auto"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Promote Students to Next Semester"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
     >
       <div className="w-full max-w-xl rounded-2xl border border-[#CBD5E1] bg-white p-5 sm:p-6 shadow-2xl shadow-slate-900/25 my-auto">
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">

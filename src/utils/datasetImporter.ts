@@ -976,6 +976,28 @@ export function applyDatasetBundleToState(params: {
   }
 
   let importedSubjects = 0;
+  // O(1) teacher & subject lookup indexes to prevent browser freezes on 1,200+ subject imports
+  const teacherByIdKey = new Map<string, Teacher>();
+  const teacherByCodeKey = new Map<string, Teacher>();
+  const teacherByNameKey = new Map<string, Teacher>();
+  const firstTeacherByDept = new Map<string, Teacher>();
+  for (const t of nextTeachers) {
+    teacherByIdKey.set(normTextKey(t.id), t);
+    teacherByCodeKey.set(normCodeKey(t.employeeCode), t);
+    teacherByNameKey.set(normTextKey(t.name), t);
+    if (!firstTeacherByDept.has(t.departmentId)) {
+      firstTeacherByDept.set(t.departmentId, t);
+    }
+  }
+  const subjectIdxById = new Map<string, number>();
+  const subjectIdxByKey = new Map<string, number>();
+  for (let idx = 0; idx < nextSubjects.length; idx++) {
+    const x = nextSubjects[idx];
+    subjectIdxById.set(x.id, idx);
+    const sk = `${normCodeKey(x.code)}|${x.departmentId}|${x.semester}|${normCodeKey(x.section || 'A') || 'A'}|${x.shift}`;
+    subjectIdxByKey.set(sk, idx);
+  }
+
   for (let i = 0; i < bundle.subjects.length; i++) {
     const s = bundle.subjects[i];
     if (!s.code?.trim() || !s.name?.trim()) continue;
@@ -996,29 +1018,24 @@ export function applyDatasetBundleToState(params: {
     const tRefCode = normCodeKey(tRefRaw);
     const matchedTeacher =
       (tRefText && !['tba', 'unassigned', 'none'].includes(tRefText)
-        ? nextTeachers.find(
-            (t) =>
-              normTextKey(t.id) === tRefText ||
-              normCodeKey(t.employeeCode) === tRefCode ||
-              normTextKey(t.name) === tRefText ||
-              normTextKey(t.name).includes(tRefText)
-          )
+        ? teacherByIdKey.get(tRefText) ||
+          teacherByCodeKey.get(tRefCode) ||
+          teacherByNameKey.get(tRefText) ||
+          nextTeachers.find((t) => normTextKey(t.name).includes(tRefText))
         : undefined) ||
-      nextTeachers.find((t) => t.departmentId === deptId) ||
+      firstTeacherByDept.get(deptId) ||
       nextTeachers[0];
 
     const lectures = Math.max(1, Math.min(6, Number(s.lecturesPerWeek) || 3));
     const isLab = Boolean(s.isLab);
     const code = normCodeKey(s.code);
-    const existingIdx = nextSubjects.findIndex(
-      (x) =>
-        (s.id && x.id === s.id) ||
-        (normCodeKey(x.code) === code &&
-          x.departmentId === deptId &&
-          x.semester === sem &&
-          (normCodeKey(x.section || 'A') || 'A') === secName &&
-          x.shift === shift)
-    );
+    const sk = `${code}|${deptId}|${sem}|${secName}|${shift}`;
+    const existingIdx =
+      (s.id && subjectIdxById.has(s.id) ? subjectIdxById.get(s.id)! : -1) >= 0
+        ? subjectIdxById.get(s.id!)!
+        : subjectIdxByKey.has(sk)
+        ? subjectIdxByKey.get(sk)!
+        : -1;
     const record: Subject = {
       id: existingIdx >= 0 ? nextSubjects[existingIdx].id : s.id || `sub-${Date.now()}-${i}`,
       code,
@@ -1041,9 +1058,13 @@ export function applyDatasetBundleToState(params: {
       lecturesPerWeek: lectures,
       teacherId: matchedTeacher?.id || '',
     };
-    if (existingIdx >= 0) nextSubjects[existingIdx] = record;
-    else {
+    if (existingIdx >= 0) {
+      nextSubjects[existingIdx] = record;
+    } else {
+      const newIdx = nextSubjects.length;
       nextSubjects.push(record);
+      subjectIdxById.set(record.id, newIdx);
+      subjectIdxByKey.set(sk, newIdx);
       importedSubjects++;
     }
   }
@@ -1096,6 +1117,19 @@ export function applyDatasetBundleToState(params: {
 
   let importedStudents = 0;
   const defaultStudentHash = hashPassword(DEFAULT_STUDENT_PASSWORD_HINT);
+  // O(1) indexes so importing 7,000+ students completes in milliseconds
+  const studentIdxByRoll = new Map<string, number>();
+  for (let idx = 0; idx < nextStudents.length; idx++) {
+    studentIdxByRoll.set(nextStudents[idx].rollNumber.toLowerCase(), idx);
+  }
+  const sectionById = new Map<string, ClassSection>();
+  for (const sec of nextSections) {
+    if (!Array.isArray(sec.students)) sec.students = [];
+    sectionById.set(sec.id, sec);
+  }
+  const nowTs = Date.now();
+  const defaultDueDate = new Date(nowTs + 14 * 86400000).toISOString().slice(0, 10);
+
   for (let i = 0; i < bundle.students.length; i++) {
     const st = bundle.students[i];
     if (!st.name?.trim() && !st.rollNumber?.trim()) continue;
@@ -1109,16 +1143,15 @@ export function applyDatasetBundleToState(params: {
       shift,
       sectionName: secName,
     });
-    const roll = (st.rollNumber || `STU-${Date.now().toString().slice(-4)}-${i + 1}`).trim().toUpperCase();
-    const existingIdx = nextStudents.findIndex(
-      (x) => x.rollNumber.toLowerCase() === roll.toLowerCase()
-    );
+    const roll = (st.rollNumber || `STU-${String(nowTs).slice(-4)}-${i + 1}`).trim().toUpperCase();
+    const rollKey = roll.toLowerCase();
+    const existingIdx = studentIdxByRoll.has(rollKey) ? studentIdxByRoll.get(rollKey)! : -1;
     const feeStatus = st.feeStatus === 'Paid' ? 'Paid' : 'Unpaid';
     const record: StudentAccount & { passwordHash: string } = {
-      id: existingIdx >= 0 ? nextStudents[existingIdx].id : st.id || `stu-${Date.now()}-${i}`,
+      id: existingIdx >= 0 ? nextStudents[existingIdx].id : st.id || `stu-${nowTs}-${i}`,
       rollNumber: roll,
       name: (st.name || roll).trim(),
-      email: (st.email || `${roll.toLowerCase()}@student.campusgrid.edu`).trim().toLowerCase(),
+      email: (st.email || `${rollKey}@student.campusgrid.edu`).trim().toLowerCase(),
       departmentId: deptId,
       classId,
       sectionId,
@@ -1127,7 +1160,7 @@ export function applyDatasetBundleToState(params: {
       shift,
       feeStatus,
       feeAmount: Math.max(0, Number(st.feeAmount) || 78500),
-      feeDueDate: st.feeDueDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+      feeDueDate: st.feeDueDate || defaultDueDate,
       feePaidAt: feeStatus === 'Paid' ? nowIso : null,
       challanNumber: st.challanNumber || `CH-2026-${3000 + nextStudents.length + 1}`,
       status: 'Active',
@@ -1137,15 +1170,20 @@ export function applyDatasetBundleToState(params: {
     if (existingIdx >= 0) {
       nextStudents[existingIdx] = record;
     } else {
+      studentIdxByRoll.set(rollKey, nextStudents.length);
       nextStudents.push(record);
       importedStudents++;
-      const targetSec = nextSections.find((sec) => sec.id === sectionId);
+      let targetSec = sectionById.get(sectionId);
+      if (!targetSec) {
+        targetSec = nextSections.find((sec) => sec.id === sectionId);
+        if (targetSec) {
+          if (!Array.isArray(targetSec.students)) targetSec.students = [];
+          sectionById.set(sectionId, targetSec);
+        }
+      }
       if (targetSec) {
         targetSec.enrolledStudents += 1;
-        targetSec.students = [
-          ...(targetSec.students || []),
-          { id: record.id, rollNumber: record.rollNumber, name: record.name },
-        ];
+        targetSec.students!.push({ id: record.id, rollNumber: record.rollNumber, name: record.name });
       }
     }
   }

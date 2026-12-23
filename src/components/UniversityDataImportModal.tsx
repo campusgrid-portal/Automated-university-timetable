@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -106,6 +106,15 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
       };
     }
   }, [rawText, category, fileName]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -278,6 +287,9 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
       role="dialog"
       aria-modal="true"
       aria-label="Import University Data"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="w-full max-w-3xl rounded-2xl border border-[#CBD5E1] bg-white p-5 sm:p-6 shadow-2xl shadow-slate-900/25 my-auto max-h-[92vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">

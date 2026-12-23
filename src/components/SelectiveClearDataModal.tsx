@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Trash2, X } from 'lucide-react';
 import type { AppState, SelectiveDeleteOptions } from '../types/timetable';
 
@@ -80,6 +80,19 @@ export const SelectiveClearDataModal: React.FC<SelectiveClearDataModalProps> = (
     [state, examCount]
   );
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelection({ ...DEFAULT_SELECTION });
+        setFeedback(null);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const selectedCount = Object.values(selection).filter(Boolean).length;
@@ -130,10 +143,13 @@ export const SelectiveClearDataModal: React.FC<SelectiveClearDataModalProps> = (
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4 overflow-y-auto"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0B1F3A]/60 backdrop-blur-xs p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Clear or Delete Data"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
     >
       <div className="w-full max-w-xl rounded-2xl border border-[#CBD5E1] bg-white p-5 sm:p-6 shadow-2xl shadow-slate-900/25 my-auto">
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">

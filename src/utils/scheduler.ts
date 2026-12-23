@@ -696,7 +696,23 @@ export function generateTimetable(params: {
   let bestEntries: TimetableEntry[] = [...lockedEntries];
   let bestReport: VerificationReport | null = null;
 
-  for (let attempt = 0; attempt < 20; attempt++) {
+  // Adaptive attempt budget prevents browser freezes on large 1,000+ subject imports
+  // or mathematically room-constrained campuses while staying thorough for normal schedules.
+  const operationalRoomCount = rooms.filter((r) => r.isOperational !== false).length;
+  const totalRequestedSessions = subjects.reduce((sum, s) => sum + Math.max(1, s.lecturesPerWeek || 1), 0);
+  const totalRoomSlotCapacity = Math.max(1, operationalRoomCount * timeSlots.length * DAYS.length);
+  const isSeverelyConstrained = totalRequestedSessions > totalRoomSlotCapacity;
+  const maxAttempts =
+    subjects.length > 600 || isSeverelyConstrained
+      ? 2
+      : subjects.length > 250
+      ? 4
+      : 12;
+
+  let prevBestUnscheduled = Infinity;
+  let stagnantAttempts = 0;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const attemptSeed = baseSeed + attempt * 7919;
     const dayPlans = buildCohortDayPlans(
       departments,
@@ -1270,6 +1286,26 @@ export function generateTimetable(params: {
     const operationalLabs = rooms.filter((r) => r.isOperational !== false && r.type !== 'Lecture Hall');
     const maxOperationalLabCap = operationalLabs.reduce((m, r) => Math.max(m, r.capacity), 0);
 
+    // Pre-index occupied slots per cohort & operational lecture halls ONCE (O(N) instead of O(subjects * entries))
+    const occupiedSlotsByCohort = new Map<string, Set<string>>();
+    for (const e of entries) {
+      const ck = getCohortKey({
+        departmentId: e.departmentId,
+        classId: e.classId,
+        sectionId: e.sectionId,
+        semester: e.semester,
+        section: e.section || 'A',
+        shift: e.shift,
+      });
+      let slotSet = occupiedSlotsByCohort.get(ck);
+      if (!slotSet) {
+        slotSet = new Set<string>();
+        occupiedSlotsByCohort.set(ck, slotSet);
+      }
+      slotSet.add(`${e.day}|${e.slotIndex}`);
+    }
+    const lectureHalls = rooms.filter((r) => r.isOperational !== false && r.type === 'Lecture Hall');
+
     for (const dept of departments) {
       const deptSubs = subjects.filter((s) => isSubjectAssignedToDepartment(s, dept.id));
       for (const sub of deptSubs) {
@@ -1295,25 +1331,10 @@ export function generateTimetable(params: {
           section: (sub.section || 'A').trim().toUpperCase() || 'A',
           shift: normSubShift,
         });
-        const occupiedCohortSlots = new Set(
-          entries
-            .filter(
-              (e) =>
-                getCohortKey({
-                  departmentId: e.departmentId,
-                  classId: e.classId,
-                  sectionId: e.sectionId,
-                  semester: e.semester,
-                  section: e.section || 'A',
-                  shift: e.shift,
-                }) === cohortKeyStr
-            )
-            .map((e) => `${e.day}|${e.slotIndex}`)
-        );
-        const lectureHalls = rooms.filter((r) => r.isOperational !== false && r.type === 'Lecture Hall');
+        const occupiedCohortSlots = occupiedSlotsByCohort.get(cohortKeyStr);
         const hasOpenSlotWithFreeLectureHall = DAYS.some((d) =>
           cohortSlotsInShift.some((si) => {
-            if (occupiedCohortSlots.has(`${d}|${si}`)) return false;
+            if (occupiedCohortSlots?.has(`${d}|${si}`)) return false;
             const rBusy = roomBusy.get(`${d}|${si}`);
             return lectureHalls.some((lh) => !rBusy?.has(lh.id));
           })
@@ -1377,14 +1398,20 @@ export function generateTimetable(params: {
     if (report.isValid && report.unscheduledSessions === 0) {
       break;
     }
+    if (report.unscheduledSessions >= prevBestUnscheduled) {
+      stagnantAttempts++;
+      if (stagnantAttempts >= 2) break;
+    } else {
+      prevBestUnscheduled = report.unscheduledSessions;
+      stagnantAttempts = 0;
+    }
   }
 
   if (bestReport && bestReport.unscheduledSubjects && bestReport.unscheduledSubjects.length > 0) {
-    for (const warn of bestReport.unscheduledSubjects) {
-      console.warn(
-        `[CampusGrid Scheduler] Skipped/Partial subject ${warn.code} (${warn.name}) for ${warn.departmentId} Sem ${warn.semester} ${warn.shift} Sec ${warn.section}: scheduled ${warn.scheduledSessions}/${warn.expectedSessions}. Reason: ${warn.reason}`
-      );
-    }
+    const first = bestReport.unscheduledSubjects[0];
+    console.warn(
+      `[CampusGrid Scheduler] ${bestReport.unscheduledSubjects.length} subject(s) partially/unscheduled (first: ${first.code} — ${first.reason}).`
+    );
   }
 
   return {

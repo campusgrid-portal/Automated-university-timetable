@@ -493,7 +493,12 @@ export function loadCachedState(): AppState | null {
 export function saveCachedState(state: AppState): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(state));
+    // Avoid duplicating huge 7,000+ student payloads in CACHE_KEY (LOCAL_DB_STORAGE_KEY holds full DB)
+    const compactState =
+      Array.isArray(state.students) && state.students.length > 500
+        ? { ...state, students: [] }
+        : state;
+    localStorage.setItem(CACHE_KEY, JSON.stringify(compactState));
   } catch {
     // Ignore storage quota errors
   }
@@ -1019,13 +1024,15 @@ function saveLocalDb(
     try {
       localStorage.setItem(LOCAL_DB_STORAGE_KEY, JSON.stringify(dbObj));
     } catch {
-      // Trim older logs if storage approaches quota and retry
+      // Trim logs & retry once if approaching the browser's 5 MB localStorage quota
       try {
-        dbObj.auditLogs = dbObj.auditLogs.slice(0, 250);
-        dbObj.notificationLogs = dbObj.notificationLogs.slice(0, 200);
+        dbObj.auditLogs = dbObj.auditLogs.slice(0, 120);
+        dbObj.notificationLogs = dbObj.notificationLogs.slice(0, 120);
+        dbObj.mobileAlerts = (dbObj.mobileAlerts || []).slice(0, 60);
+        dbObj.notices = (dbObj.notices || []).slice(0, 40);
         localStorage.setItem(LOCAL_DB_STORAGE_KEY, JSON.stringify(dbObj));
       } catch {
-        // Ignore storage quota failure
+        // Keep full state live in memoryFallbackDb without blocking UI actions
       }
     }
   }
@@ -1646,6 +1653,12 @@ function createLocalBackupSnapshot(
       : `Manual Snapshot (${new Date().toLocaleDateString()})`);
   const reason = params.reason === 'pre_restore' ? 'pre_restore' : 'manual';
 
+  // Avoid freezing the browser or blowing localStorage quota on 5 MB+ datasets (7,000+ students)
+  const studentCount = Array.isArray(dbObj.students) ? dbObj.students.length : 0;
+  if (studentCount > 1500) {
+    throw new Error('Dataset exceeds browser localStorage backup limit (use JSON export for full backup).');
+  }
+
   const portableData: CampusGridDatabase = JSON.parse(
     JSON.stringify({
       ...dbObj,
@@ -1681,7 +1694,7 @@ function createLocalBackupSnapshot(
     meta,
     data: portableData,
   };
-  fileObj.meta.sizeBytes = JSON.stringify(fileObj, null, 2).length;
+  fileObj.meta.sizeBytes = JSON.stringify(fileObj).length;
 
   const existing = readBackupsFromStorage();
   writeBackupsToStorage([fileObj, ...existing]);
@@ -7613,8 +7626,10 @@ function dispatchUnpaidExamFeeAlerts(
   const activeUnpaid = unpaidStudents.filter((s) => s.feeStatus !== 'Paid' && s.status !== 'Graduated');
   if (activeUnpaid.length === 0) return 0;
 
-  const logs: NotificationLogEntry[] = activeUnpaid.map((stu) => ({
-    id: `ntf-exfee-${Date.now()}-${randomHex(2)}`,
+  const logSlice = activeUnpaid.slice(0, 600);
+  const nowTs = Date.now();
+  const logs: NotificationLogEntry[] = logSlice.map((stu, idx) => ({
+    id: `ntf-exfee-${nowTs}-${idx}-${randomHex(2)}`,
     recipientRole: 'STUDENT',
     recipientId: stu.id,
     recipientName: `${stu.name} (${stu.rollNumber})`,
@@ -7993,57 +8008,55 @@ export async function promoteStudentsApi(
   let graduatedCount = 0;
   const affectedDeptIds = new Set<string>();
   const newLogs: NotificationLogEntry[] = [];
+  const linkCache = new Map<string, { classId: string; sectionId: string }>();
+  const MAX_NEW_LOGS = 600;
+  const promoTs = Date.now();
+  const movedAnySection = new Set<string>();
 
-  for (const stu of targets) {
+  for (let idx = 0; idx < targets.length; idx++) {
+    const stu = targets[idx];
     affectedDeptIds.add(stu.departmentId);
-    const oldSectionId = stu.sectionId;
 
     if (stu.semester >= 8) {
       stu.status = 'Graduated';
       graduatedCount++;
-      newLogs.push({
-        id: `ntf-grad-${Date.now()}-${randomHex(2)}`,
-        recipientRole: 'STUDENT',
-        recipientId: stu.id,
-        recipientName: `${stu.name} (${stu.rollNumber})`,
-        recipientEmail: stu.email,
-        departmentId: stu.departmentId,
-        eventType: 'GENERAL_ANNOUNCEMENT',
-        subject: `Congratulations! Marked Graduated / Alumni (${stu.rollNumber})`,
-        message: `Dear ${stu.name}, congratulations on completing Semester ${stu.semester}! Your account status has been updated to Graduated / Alumni.`,
-        deliveryStatus: 'queued_no_smtp',
-        deliveryMode: 'outbox',
-        errorMessage: null,
-        actorName: admin.fullName,
-        createdAt: nowIso,
-      });
+      if (newLogs.length < MAX_NEW_LOGS) {
+        newLogs.push({
+          id: `ntf-grad-${promoTs}-${idx}-${randomHex(2)}`,
+          recipientRole: 'STUDENT',
+          recipientId: stu.id,
+          recipientName: `${stu.name} (${stu.rollNumber})`,
+          recipientEmail: stu.email,
+          departmentId: stu.departmentId,
+          eventType: 'GENERAL_ANNOUNCEMENT',
+          subject: `Congratulations! Marked Graduated / Alumni (${stu.rollNumber})`,
+          message: `Dear ${stu.name}, congratulations on completing Semester ${stu.semester}! Your account status has been updated to Graduated / Alumni.`,
+          deliveryStatus: 'queued_no_smtp',
+          deliveryMode: 'outbox',
+          errorMessage: null,
+          actorName: admin.fullName,
+          createdAt: nowIso,
+        });
+      }
     } else {
       const nextSem = stu.semester + 1;
       const shift = normalizeSubjectShift(stu.shift);
       const secName = normalizeSectionName(stu.section || 'A');
-      const link = resolveSubjectClassSectionLink(dbObj, {
-        departmentId: stu.departmentId,
-        semester: nextSem,
-        shift,
-        section: secName,
-        enrolledStudents: 1,
-      });
+      const cacheKey = `${stu.departmentId}|${nextSem}|${shift}|${secName}`;
+      let link = linkCache.get(cacheKey);
+      if (!link) {
+        link = resolveSubjectClassSectionLink(dbObj, {
+          departmentId: stu.departmentId,
+          semester: nextSem,
+          shift,
+          section: secName,
+          enrolledStudents: 1,
+        });
+        linkCache.set(cacheKey, link);
+      }
 
-      // Remove student from old section roster
-      const oldSec = dbObj.sections.find((s) => s.id === oldSectionId);
-      if (oldSec && Array.isArray(oldSec.students)) {
-        oldSec.students = oldSec.students.filter((entry) => entry.id !== stu.id && entry.rollNumber !== stu.rollNumber);
-      }
-      // Add student to new section roster
-      const newSec = dbObj.sections.find((s) => s.id === link.sectionId);
-      if (newSec) {
-        const list = Array.isArray(newSec.students) ? newSec.students : [];
-        if (!list.some((entry) => entry.id === stu.id || entry.rollNumber === stu.rollNumber)) {
-          list.push({ id: stu.id, rollNumber: stu.rollNumber, name: stu.name });
-        }
-        newSec.students = list;
-        newSec.enrolledStudents = Math.max(newSec.enrolledStudents || 0, list.length);
-      }
+      if (stu.sectionId) movedAnySection.add(stu.sectionId);
+      movedAnySection.add(link.sectionId);
 
       stu.semester = nextSem;
       stu.classId = link.classId;
@@ -8052,25 +8065,47 @@ export async function promoteStudentsApi(
       stu.feeStatus = 'Unpaid';
       stu.feePaidAt = null;
       stu.feeDueDate = newDueDate;
-      stu.challanNumber = `CH-${year}-S${nextSem}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+      stu.challanNumber = `CH-${year}-S${nextSem}-${String(1000 + ((idx * 37) % 8999))}`;
       promotedCount++;
 
-      newLogs.push({
-        id: `ntf-promo-${Date.now()}-${randomHex(2)}`,
-        recipientRole: 'STUDENT',
-        recipientId: stu.id,
-        recipientName: `${stu.name} (${stu.rollNumber})`,
-        recipientEmail: stu.email,
-        departmentId: stu.departmentId,
-        eventType: 'FEE_ALERT',
-        subject: `Promoted to Semester ${nextSem} — New Fee Status: Unpaid`,
-        message: `Congratulations ${stu.name} (${stu.rollNumber})! You have been promoted to Semester ${nextSem} (Section ${secName}, ${shift}). Your new semester fee status is Unpaid (Challan #${stu.challanNumber}, PKR ${stu.feeAmount.toLocaleString()}, due ${newDueDate}). Please clear your fee to unlock Exam Date Sheets & Roll Number Slips.`,
-        deliveryStatus: 'queued_no_smtp',
-        deliveryMode: 'outbox',
-        errorMessage: null,
-        actorName: admin.fullName,
-        createdAt: nowIso,
-      });
+      if (newLogs.length < MAX_NEW_LOGS) {
+        newLogs.push({
+          id: `ntf-promo-${promoTs}-${idx}-${randomHex(2)}`,
+          recipientRole: 'STUDENT',
+          recipientId: stu.id,
+          recipientName: `${stu.name} (${stu.rollNumber})`,
+          recipientEmail: stu.email,
+          departmentId: stu.departmentId,
+          eventType: 'FEE_ALERT',
+          subject: `Promoted to Semester ${nextSem} — New Fee Status: Unpaid`,
+          message: `Congratulations ${stu.name} (${stu.rollNumber})! You have been promoted to Semester ${nextSem} (Section ${secName}, ${shift}). Your new semester fee status is Unpaid (Challan #${stu.challanNumber}, PKR ${stu.feeAmount.toLocaleString()}, due ${newDueDate}). Please clear your fee to unlock Exam Date Sheets & Roll Number Slips.`,
+          deliveryStatus: 'queued_no_smtp',
+          deliveryMode: 'outbox',
+          errorMessage: null,
+          actorName: admin.fullName,
+          createdAt: nowIso,
+        });
+      }
+    }
+  }
+
+  // Single O(N) roster rebuild for all affected sections (prevents O(N^2) freezes on 7,000+ students)
+  if (movedAnySection.size > 0) {
+    const rosterBySec = new Map<string, SectionStudent[]>();
+    for (const secId of movedAnySection) {
+      rosterBySec.set(secId, []);
+    }
+    for (const stu of dbObj.students || []) {
+      if (stu.status !== 'Graduated' && movedAnySection.has(stu.sectionId)) {
+        rosterBySec.get(stu.sectionId)!.push({ id: stu.id, rollNumber: stu.rollNumber, name: stu.name });
+      }
+    }
+    for (const sec of dbObj.sections) {
+      const rebuilt = rosterBySec.get(sec.id);
+      if (rebuilt !== undefined) {
+        sec.students = rebuilt;
+        sec.enrolledStudents = Math.max(sec.enrolledStudents || 0, rebuilt.length);
+      }
     }
   }
 
