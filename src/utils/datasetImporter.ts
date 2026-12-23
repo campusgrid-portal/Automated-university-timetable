@@ -484,9 +484,56 @@ function mapStudentRow(row: Record<string, unknown>): ParsedDatasetBundle['stude
   };
 }
 
+export function guessCategoryFromFileName(fileName: string): DatasetEntityCategory {
+  const lower = fileName.toLowerCase();
+  if (lower.includes('department') || /(^|[^a-z])depts?([^a-z]|$)/.test(lower)) return 'departments';
+  if (lower.includes('class') || lower.includes('section')) return 'classes';
+  if (lower.includes('teacher') || lower.includes('faculty') || lower.includes('instructor')) return 'teachers';
+  if (lower.includes('room') || lower.includes('lab') || lower.includes('hall')) return 'rooms';
+  if (lower.includes('admission') || lower.includes('applicant') || lower.includes('merit')) return 'admissions';
+  if (lower.includes('student') || lower.includes('enroll') || lower.includes('fee')) return 'students';
+  if (lower.includes('exam') || lower.includes('datesheet')) return 'exams';
+  if (lower.includes('notice') || lower.includes('announce')) return 'notices';
+  if (lower.includes('subject') || lower.includes('course')) return 'subjects';
+  return 'auto';
+}
+
+export function combineParsedDatasetBundles(bundles: ParsedDatasetBundle[]): ParsedDatasetBundle {
+  const combined: ParsedDatasetBundle = {
+    departments: [],
+    classes: [],
+    sections: [],
+    teachers: [],
+    rooms: [],
+    subjects: [],
+    admissions: [],
+    students: [],
+    examNotifications: [],
+    notices: [],
+  };
+  for (const b of bundles) {
+    if (b.universityName) combined.universityName = b.universityName;
+    if (b.academicTerm) combined.academicTerm = b.academicTerm;
+    if (b.shiftConfig) combined.shiftConfig = b.shiftConfig;
+    if (b.feedbackWindow) combined.feedbackWindow = b.feedbackWindow;
+    combined.departments.push(...b.departments);
+    combined.classes.push(...b.classes);
+    combined.sections.push(...b.sections);
+    combined.teachers.push(...b.teachers);
+    combined.rooms.push(...b.rooms);
+    combined.subjects.push(...b.subjects);
+    combined.admissions.push(...b.admissions);
+    combined.students.push(...b.students);
+    combined.examNotifications.push(...b.examNotifications);
+    combined.notices.push(...b.notices);
+  }
+  return combined;
+}
+
 export function normalizeDatasetInput(
   rawInput: unknown,
-  forcedCategory: DatasetEntityCategory = 'auto'
+  forcedCategory: DatasetEntityCategory = 'auto',
+  fileNameHint?: string
 ): { bundle: ParsedDatasetBundle; detectedSummary: string } {
   const empty: ParsedDatasetBundle = {
     departments: [],
@@ -528,7 +575,13 @@ export function normalizeDatasetInput(
   }
 
   if (rowsToClassify) {
-    const cat = forcedCategory === 'auto' ? detectRowCategory(rowsToClassify) : forcedCategory;
+    let cat = forcedCategory;
+    if (cat === 'auto') {
+      const headerCat = detectRowCategory(rowsToClassify);
+      const fileCat = fileNameHint ? guessCategoryFromFileName(fileNameHint) : 'auto';
+      // Trust explicit filename hint when header heuristics only returned the generic fallback
+      cat = headerCat === 'subjects' && fileCat !== 'auto' ? fileCat : headerCat;
+    }
     if (cat === 'departments') empty.departments = rowsToClassify.map(mapDeptRow);
     else if (cat === 'classes') empty.classes = rowsToClassify.map(mapClassRow);
     else if (cat === 'teachers') empty.teachers = rowsToClassify.map(mapTeacherRow);

@@ -7359,7 +7359,7 @@ export async function importUniversityDatasetApi(
   dbObj.settings.universityName = applied.next.universityName;
   dbObj.settings.academicTerm = applied.next.academicTerm;
   dbObj.settings.shiftConfig = applied.next.shiftConfig;
-  dbObj.settings.isWorkspaceEmptyCleared = false;
+  dbObj.settings.isWorkspaceEmptyCleared = true;
   dbObj.classes = applied.next.classes;
   dbObj.sections = applied.next.sections;
   dbObj.teachers = applied.next.teachers;
@@ -7379,6 +7379,14 @@ export async function importUniversityDatasetApi(
     dbObj.attendanceRecords = [];
     dbObj.teacherFeedback = [];
     dbObj.studentSessions = [];
+    dbObj.courseRegistrations = [];
+    dbObj.qrSessions = [];
+    dbObj.examSeatingPlan = [];
+    dbObj.mobileAlerts = [];
+    dbObj.timetableMedia = [];
+    dbObj.examMedia = [];
+    dbObj.adminUsers = dbObj.adminUsers.filter((a) => a.role === 'SUPER_ADMIN');
+    dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.role === 'SUPER_ADMIN');
   }
 
   syncAdminAndCohortMigrations(dbObj);
@@ -7402,9 +7410,36 @@ export async function importUniversityDatasetApi(
 
 export async function clearUniversityWorkspaceApi(
   token: string
-): Promise<{ ok: boolean; version: number; state: AppState }> {
+): Promise<{ ok: boolean; backupCreated: boolean; version: number; state: AppState }> {
   const dbObj = getLocalDb();
   const admin = requireSuperAdminCtx(dbObj, token);
+
+  const hasExistingData =
+    dbObj.departments.length > 0 ||
+    dbObj.classes.length > 0 ||
+    dbObj.sections.length > 0 ||
+    dbObj.teachers.length > 0 ||
+    dbObj.rooms.length > 0 ||
+    dbObj.subjects.length > 0 ||
+    dbObj.timetable.length > 0 ||
+    (dbObj.students?.length || 0) > 0 ||
+    (dbObj.admissions?.length || 0) > 0 ||
+    (dbObj.examNotifications?.length || 0) > 0 ||
+    (dbObj.notices?.length || 0) > 0;
+
+  let backupCreated = false;
+  if (hasExistingData) {
+    try {
+      createLocalBackupSnapshot(dbObj, {
+        label: 'Auto Pre-Clear Safety Snapshot',
+        reason: 'pre_restore',
+        createdBy: admin.fullName,
+      });
+      backupCreated = true;
+    } catch {
+      // Do not block one-click clear if snapshot storage quota is full
+    }
+  }
 
   dbObj.settings.isWorkspaceEmptyCleared = true;
   dbObj.departments = [];
@@ -7423,6 +7458,15 @@ export async function clearUniversityWorkspaceApi(
   dbObj.attendanceRecords = [];
   dbObj.notices = [];
   dbObj.teacherFeedback = [];
+  dbObj.courseRegistrations = [];
+  dbObj.qrSessions = [];
+  dbObj.examSeatingPlan = [];
+  dbObj.mobileAlerts = [];
+  dbObj.timetableMedia = [];
+  dbObj.examMedia = [];
+  dbObj.notificationLogs = [];
+  dbObj.adminUsers = dbObj.adminUsers.filter((a) => a.role === 'SUPER_ADMIN');
+  dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.role === 'SUPER_ADMIN');
 
   bumpVersion(dbObj);
   appendAuditLog(
@@ -7430,12 +7474,14 @@ export async function clearUniversityWorkspaceApi(
     admin,
     'CLEAR_UNIVERSITY_WORKSPACE',
     'system',
-    'Cleared all sample data to empty workspace for official dataset import.',
+    backupCreated
+      ? 'Cleared all previous university data (auto safety snapshot saved) for fresh CSV/JSON import.'
+      : 'Cleared all previous university data to empty workspace for fresh CSV/JSON import.',
     null,
     null
   );
   saveLocalDb(dbObj, 'state');
-  return { ok: true, ...buildPublicAppState(dbObj) };
+  return { ok: true, backupCreated, ...buildPublicAppState(dbObj) };
 }
 
 export async function createStudentApi(
@@ -7523,7 +7569,7 @@ export async function createStudentApi(
       ],
     };
   }
-  dbObj.settings.isWorkspaceEmptyCleared = false;
+  dbObj.settings.isWorkspaceEmptyCleared = true;
 
   bumpVersion(dbObj);
   appendAuditLog(
@@ -8744,7 +8790,7 @@ export async function bulkOnboardContinuingStudentsApi(
 
   dbObj.students = studentsList;
   dbObj.courseRegistrations = existingRegs;
-  dbObj.settings.isWorkspaceEmptyCleared = false;
+  dbObj.settings.isWorkspaceEmptyCleared = true;
 
   const deptCode = dbObj.departments.find((d) => d.id === deptId)?.code || deptId;
   const alertText = `CONTINUING STUDENTS ONBOARDED (${deptCode} Sem ${sem} Sec ${defaultSec} · ${shift}): ${addedCount} enrolled, ${updatedCount} updated. Login with Roll No & password ${DEFAULT_STUDENT_PASSWORD_HINT} to view your class timetable & alerts.`;

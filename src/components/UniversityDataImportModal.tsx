@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   SAMPLE_UNIVERSITY_DATASET_JSON,
+  combineParsedDatasetBundles,
   normalizeDatasetInput,
   type DatasetEntityCategory,
 } from '../utils/datasetImporter';
@@ -81,15 +82,19 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
   const [mode, setMode] = useState<'replace' | 'merge'>('replace');
   const [autoGenerateTimetable, setAutoGenerateTimetable] = useState(true);
   const [autoRunMerit, setAutoRunMerit] = useState(true);
+  const [autoSaveOnSelect, setAutoSaveOnSelect] = useState(true);
   const [isImporting, setIsImporting] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const preview = useMemo(() => {
     if (!rawText.trim()) return { bundle: null, detectedSummary: null, error: null };
     try {
-      const { bundle, detectedSummary } = normalizeDatasetInput(rawText, category);
+      const { bundle, detectedSummary } = normalizeDatasetInput(
+        rawText,
+        category,
+        fileName || undefined
+      );
       return { bundle, detectedSummary, error: null };
     } catch (err) {
       return {
@@ -98,7 +103,7 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
         error: err instanceof Error ? err.message : 'Unable to parse dataset.',
       };
     }
-  }, [rawText, category]);
+  }, [rawText, category, fileName]);
 
   if (!isOpen) return null;
 
@@ -115,20 +120,91 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
       preview.bundle.notices.length
     : 0;
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setFileName(file.name);
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (!files.length) return;
+    setFileName(files.length === 1 ? files[0].name : `${files.length} files selected`);
     setFeedback(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const content = typeof reader.result === 'string' ? reader.result : '';
-      setRawText(content);
-    };
-    reader.onerror = () => {
-      setFeedback({ type: 'err', text: 'Failed to read selected file.' });
-    };
-    reader.readAsText(file);
+
+    try {
+      const texts = await Promise.all(files.map((f) => f.text()));
+      if (files.length === 1) {
+        const content = texts[0] || '';
+        setRawText(content);
+        if (autoSaveOnSelect && content.trim()) {
+          const { bundle } = normalizeDatasetInput(content, category, files[0].name);
+          const count =
+            bundle.departments.length +
+            bundle.classes.length +
+            bundle.sections.length +
+            bundle.teachers.length +
+            bundle.rooms.length +
+            bundle.subjects.length +
+            bundle.admissions.length +
+            bundle.students.length +
+            bundle.examNotifications.length +
+            bundle.notices.length;
+          if (count === 0) {
+            setFeedback({ type: 'err', text: 'No valid records found in the selected file.' });
+            return;
+          }
+          setIsImporting(true);
+          const res = await onImportDataset(bundle, {
+            category: 'auto',
+            mode,
+            autoGenerateTimetable,
+            autoRunMerit,
+          });
+          setIsImporting(false);
+          if (!res.ok) {
+            setFeedback({ type: 'err', text: res.error || 'Import failed.' });
+            return;
+          }
+          const c = res.counts;
+          setFeedback({
+            type: 'ok',
+            text: c
+              ? `Auto-saved ${files[0].name}: ${c.departments} dept(s), ${c.teachers} teacher(s), ${c.rooms} room(s), ${c.subjects} subject(s), ${c.students} student(s), ${c.admissions} admission(s), ${c.scheduledSessions} timetable slot(s).`
+              : `Auto-saved ${files[0].name}.`,
+          });
+        }
+      } else {
+        const bundles = files.map((file, idx) =>
+          normalizeDatasetInput(texts[idx] || '', category, file.name).bundle
+        );
+        const combined = combineParsedDatasetBundles(bundles);
+        setRawText(JSON.stringify(combined, null, 2));
+        setCategory('auto');
+        if (autoSaveOnSelect) {
+          setIsImporting(true);
+          const res = await onImportDataset(combined, {
+            category: 'auto',
+            mode,
+            autoGenerateTimetable,
+            autoRunMerit,
+          });
+          setIsImporting(false);
+          if (!res.ok) {
+            setFeedback({ type: 'err', text: res.error || 'Import failed.' });
+            return;
+          }
+          const c = res.counts;
+          setFeedback({
+            type: 'ok',
+            text: c
+              ? `Auto-saved ${files.length} files: ${c.departments} dept(s), ${c.teachers} teacher(s), ${c.rooms} room(s), ${c.subjects} subject(s), ${c.students} student(s), ${c.admissions} admission(s), ${c.scheduledSessions} timetable slot(s).`
+              : `Auto-saved ${files.length} files.`,
+          });
+        }
+      }
+    } catch (err) {
+      setIsImporting(false);
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to read or parse selected file(s).',
+      });
+    }
   };
 
   const triggerDownload = (content: string, filename: string, mime: string) => {
@@ -155,8 +231,8 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
 
     setIsImporting(true);
     setFeedback(null);
-    const res = await onImportDataset(rawText, {
-      category,
+    const res = await onImportDataset(preview.bundle, {
+      category: 'auto',
       mode,
       autoGenerateTimetable,
       autoRunMerit,
@@ -182,14 +258,15 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
     setFeedback(null);
     const res = await onClearWorkspace();
     setIsClearing(false);
-    setConfirmClear(false);
     if (!res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Could not clear sample data.' });
+      setFeedback({ type: 'err', text: res.error || 'Could not clear previous data.' });
       return;
     }
+    setRawText('');
+    setFileName(null);
     setFeedback({
       type: 'ok',
-      text: 'All sample data cleared. You now have an empty workspace ready for your official dataset upload or manual entries.',
+      text: 'All previous data deleted automatically (a safety snapshot was saved in Backup & Recovery). Now choose your CSV/JSON file and it will save automatically.',
     });
   };
 
@@ -233,16 +310,18 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
                   ref={fileInputRef}
                   type="file"
                   accept=".json,.csv,.txt"
+                  multiple
                   onChange={handleFileChange}
                   className="hidden"
                 />
                 <button
                   type="button"
+                  disabled={isImporting}
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F294A] px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-[#1D4ED8] cursor-pointer"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F294A] px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
                 >
                   <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                  Choose JSON / CSV File
+                  {isImporting ? 'Saving File...' : 'Choose JSON / CSV File(s)'}
                 </button>
                 {fileName && (
                   <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-[#1D4ED8]">
@@ -435,6 +514,15 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
+                checked={autoSaveOnSelect}
+                onChange={(e) => setAutoSaveOnSelect(e.target.checked)}
+                className="h-4 w-4 accent-emerald-700"
+              />
+              <span>Auto-save immediately when CSV/JSON file is selected</span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
                 checked={autoGenerateTimetable}
                 onChange={(e) => setAutoGenerateTimetable(e.target.checked)}
                 className="h-4 w-4 accent-[#0F294A]"
@@ -466,39 +554,17 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
-            {/* Start Empty Option */}
+            {/* One-Click Clear All Data */}
             {isSuperAdmin ? (
-              !confirmClear ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-extrabold text-rose-800 hover:bg-rose-100 cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Clear Sample Data (Start Empty)
-                </button>
-              ) : (
-                <div className="flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5">
-                  <span className="text-[11px] font-extrabold text-rose-900">
-                    Clear all records?
-                  </span>
-                  <button
-                    type="button"
-                    disabled={isClearing}
-                    onClick={handleConfirmClearWorkspace}
-                    className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-rose-700 cursor-pointer"
-                  >
-                    {isClearing ? 'Clearing...' : 'Yes, Empty'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClear(false)}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )
+              <button
+                type="button"
+                disabled={isClearing}
+                onClick={handleConfirmClearWorkspace}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-extrabold text-rose-800 hover:bg-rose-100 disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {isClearing ? 'Clearing All Data...' : 'Clear All Previous Data (1-Click)'}
+              </button>
             ) : (
               <div />
             )}

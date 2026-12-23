@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
+  Trash2,
   Upload,
   UserCog,
   Users,
@@ -31,7 +32,27 @@ import type {
   DayOfWeek,
 } from '../types/timetable';
 import { getSafeExportPrefix } from '../utils/branding';
+import {
+  combineParsedDatasetBundles,
+  normalizeDatasetInput,
+  type DatasetEntityCategory,
+} from '../utils/datasetImporter';
 import { computeIdleRoomsSnapshot, isSubjectAssignedToDepartment } from '../utils/scheduler';
+
+interface QuickImportCounts {
+  departments: number;
+  classes: number;
+  sections: number;
+  teachers: number;
+  rooms: number;
+  subjects: number;
+  admissions: number;
+  students: number;
+  exams: number;
+  notices: number;
+  scheduledSessions: number;
+  unscheduledCount: number;
+}
 
 interface SuperAdminDashboardProps {
   state: AppState;
@@ -47,6 +68,16 @@ interface SuperAdminDashboardProps {
   onOpenAddDepartment?: () => void;
   onOpenChangePassword?: () => void;
   onOpenImportDataset?: () => void;
+  onClearWorkspace?: () => Promise<{ ok: boolean; error?: string }>;
+  onQuickImportDataset?: (
+    rawInput: unknown,
+    options: {
+      category: DatasetEntityCategory;
+      mode: 'replace' | 'merge';
+      autoGenerateTimetable: boolean;
+      autoRunMerit: boolean;
+    }
+  ) => Promise<{ ok: boolean; counts?: QuickImportCounts; error?: string }>;
 }
 
 const DEPT_BADGE_STYLES: Record<string, string> = {
@@ -71,14 +102,110 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   onOpenAddDepartment,
   onOpenChangePassword,
   onOpenImportDataset,
+  onClearWorkspace,
+  onQuickImportDataset,
 }) => {
   const { departments, teachers, subjects, rooms, timetable, verification, semestersCount } = state;
   const campuses = state.campuses ?? [];
   const effectiveSlots = useMemo(() => getEffectiveTimeSlots(state), [state]);
+  const quickCsvInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedCampusId, setSelectedCampusId] = useState<string>('all');
   const [selectedDeptId, setSelectedDeptId] = useState<string>('all');
   const [energyDay, setEnergyDay] = useState<DayOfWeek>('Monday');
   const [energySlotIndex, setEnergySlotIndex] = useState<number>(effectiveSlots[0]?.index ?? 0);
+  const [isClearingAll, setIsClearingAll] = useState(false);
+  const [isQuickImporting, setIsQuickImporting] = useState(false);
+  const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleOneClickClearAll = async () => {
+    if (!onClearWorkspace || isClearingAll) return;
+    setIsClearingAll(true);
+    setActionBanner(null);
+    const res = await onClearWorkspace();
+    setIsClearingAll(false);
+    if (!res.ok) {
+      setActionBanner({
+        type: 'err',
+        text: res.error || 'Could not clear previous university data.',
+      });
+      return;
+    }
+    setSelectedCampusId('all');
+    setSelectedDeptId('all');
+    setActionBanner({
+      type: 'ok',
+      text: 'All previous data has been deleted automatically (a safety snapshot was saved in Backup & Recovery). Upload your new CSV file now to save fresh data.',
+    });
+  };
+
+  const handleQuickCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (!files.length || !onQuickImportDataset) return;
+
+    setIsQuickImporting(true);
+    setActionBanner(null);
+    try {
+      const parsedBundles = [];
+      for (const file of files) {
+        const text = await file.text();
+        if (!text.trim()) continue;
+        const { bundle } = normalizeDatasetInput(text, 'auto', file.name);
+        parsedBundles.push(bundle);
+      }
+      if (parsedBundles.length === 0) {
+        setActionBanner({ type: 'err', text: 'Selected CSV/JSON file(s) are empty.' });
+        return;
+      }
+      const combined = combineParsedDatasetBundles(parsedBundles);
+      const totalRows =
+        combined.departments.length +
+        combined.classes.length +
+        combined.sections.length +
+        combined.teachers.length +
+        combined.rooms.length +
+        combined.subjects.length +
+        combined.admissions.length +
+        combined.students.length +
+        combined.examNotifications.length +
+        combined.notices.length;
+
+      if (totalRows === 0) {
+        setActionBanner({
+          type: 'err',
+          text: 'No valid university records were found in the selected CSV/JSON file(s).',
+        });
+        return;
+      }
+
+      const res = await onQuickImportDataset(combined, {
+        category: 'auto',
+        mode: 'merge',
+        autoGenerateTimetable: true,
+        autoRunMerit: true,
+      });
+
+      if (!res.ok) {
+        setActionBanner({ type: 'err', text: res.error || 'CSV import failed.' });
+        return;
+      }
+
+      const c = res.counts;
+      setActionBanner({
+        type: 'ok',
+        text: c
+          ? `Saved ${files.length} file(s) automatically: ${c.departments} dept(s), ${c.teachers} teacher(s), ${c.rooms} room(s), ${c.subjects} subject(s), ${c.students} student(s), ${c.admissions} admission(s), ${c.scheduledSessions} timetable slot(s).`
+          : `Saved ${files.length} file(s) automatically.`,
+      });
+    } catch (err) {
+      setActionBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to read or import the selected CSV/JSON file.',
+      });
+    } finally {
+      setIsQuickImporting(false);
+    }
+  };
 
   const visibleDepartments = useMemo(
     () =>
@@ -391,6 +518,38 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               Import / Upload University Data (JSON/CSV)
             </button>
           )}
+          {onQuickImportDataset && (
+            <>
+              <input
+                ref={quickCsvInputRef}
+                type="file"
+                accept=".csv,.json,.txt"
+                multiple
+                onChange={handleQuickCsvUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isQuickImporting}
+                onClick={() => quickCsvInputRef.current?.click()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-800 disabled:opacity-60 cursor-pointer"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                {isQuickImporting ? 'Saving CSV...' : 'Upload CSV & Save'}
+              </button>
+            </>
+          )}
+          {onClearWorkspace && (
+            <button
+              type="button"
+              disabled={isClearingAll}
+              onClick={handleOneClickClearAll}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-1.5 text-xs font-extrabold text-rose-800 hover:bg-rose-100 disabled:opacity-60 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              {isClearingAll ? 'Clearing...' : 'Clear All Data'}
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenUniversitySettings}
@@ -474,6 +633,53 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             </button>
           )}
         </div>
+
+        {actionBanner && (
+          <div
+            role={actionBanner.type === 'err' ? 'alert' : 'status'}
+            className={`mt-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs font-bold ${
+              actionBanner.type === 'ok'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border-rose-200 bg-rose-50 text-rose-900'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {actionBanner.type === 'ok' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+              )}
+              <span>{actionBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionBanner(null)}
+              className="text-[11px] font-extrabold underline opacity-80 hover:opacity-100 cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {departments.length === 0 && teachers.length === 0 && subjects.length === 0 && onQuickImportDataset && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-emerald-300 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
+            <div>
+              <p className="font-extrabold">Workspace is empty and ready for your CSV dataset.</p>
+              <p className="mt-0.5 text-[11px] font-medium text-emerald-800">
+                Select one or multiple CSV/JSON files (Departments, Teachers, Rooms, Subjects, Students, Admissions) to save automatically and generate a conflict-free timetable.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={isQuickImporting}
+              onClick={() => quickCsvInputRef.current?.click()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-800 cursor-pointer shrink-0"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              {isQuickImporting ? 'Saving...' : 'Upload CSV File Now'}
+            </button>
+          </div>
+        )}
 
         {(() => {
           const scopedUnscheduled = (verification.unscheduledSubjects ?? []).filter(

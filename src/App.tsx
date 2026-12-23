@@ -1331,6 +1331,7 @@ export default function App() {
       setRatingSummaries([]);
       setAdminExamNotifications([]);
       void loadAdminSecurityData(sessionRef.current);
+      void loadNotificationsData(sessionRef.current);
       return { ok: true };
     } catch (err) {
       return {
@@ -2617,6 +2618,8 @@ export default function App() {
                   }}
                   onOpenChangePassword={openChangePasswordModal}
                   onOpenImportDataset={() => setShowDataImportModal(true)}
+                  onClearWorkspace={handleClearUniversityWorkspace}
+                  onQuickImportDataset={handleImportUniversityDataset}
                 />
               ) : (
                 <DashboardTab

@@ -3961,7 +3961,7 @@ export async function importUniversityDatasetInDb(
   dbObj.settings.universityName = applied.next.universityName;
   dbObj.settings.academicTerm = applied.next.academicTerm;
   dbObj.settings.shiftConfig = applied.next.shiftConfig;
-  dbObj.settings.isWorkspaceEmptyCleared = false;
+  dbObj.settings.isWorkspaceEmptyCleared = true;
   dbObj.classes = applied.next.classes;
   dbObj.sections = applied.next.sections;
   dbObj.teachers = applied.next.teachers;
@@ -3980,6 +3980,14 @@ export async function importUniversityDatasetInDb(
     dbObj.attendanceRecords = [];
     dbObj.teacherFeedback = [];
     dbObj.studentSessions = [];
+    dbObj.courseRegistrations = [];
+    dbObj.qrSessions = [];
+    dbObj.examSeatingPlan = [];
+    dbObj.mobileAlerts = [];
+    dbObj.timetableMedia = [];
+    dbObj.examMedia = [];
+    dbObj.adminUsers = dbObj.adminUsers.filter((a) => a.role === 'SUPER_ADMIN');
+    dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.role === 'SUPER_ADMIN');
   }
 
   syncAdminAndCohortMigrations(dbObj);
@@ -4010,6 +4018,15 @@ export async function clearUniversityWorkspaceInDb() {
   dbObj.attendanceRecords = [];
   dbObj.notices = [];
   dbObj.teacherFeedback = [];
+  dbObj.courseRegistrations = [];
+  dbObj.qrSessions = [];
+  dbObj.examSeatingPlan = [];
+  dbObj.mobileAlerts = [];
+  dbObj.timetableMedia = [];
+  dbObj.examMedia = [];
+  dbObj.notificationLogs = [];
+  dbObj.adminUsers = dbObj.adminUsers.filter((a) => a.role === 'SUPER_ADMIN');
+  dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.role === 'SUPER_ADMIN');
 
   bumpVersion(dbObj);
   await persistDatabase(dbObj);
