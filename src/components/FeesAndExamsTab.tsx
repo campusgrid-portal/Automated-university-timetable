@@ -8,6 +8,7 @@ import {
   Download,
   Eye,
   FileText,
+  GraduationCap,
   Plus,
   Search,
   Send,
@@ -109,6 +110,7 @@ interface FeesAndExamsTabProps {
   }) => Promise<{ ok: boolean; mobileAlert?: MobilePushAlert; notifiedCount?: number; error?: string }>;
   onDeleteExamMedia?: (mediaId: string) => Promise<{ ok: boolean; error?: string }>;
   onOpenBulkContinuingStudents?: () => void;
+  onOpenPromoteStudents?: () => void;
 }
 
 export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
@@ -118,6 +120,7 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
   isSuperAdmin = false,
   onUpdateStudentFeeStatus,
   onSendUnpaidFeeAlerts,
+  onOpenPromoteStudents,
   onCreateExamNotification,
   onDeleteExamNotification,
   onCreateStudent,
@@ -371,6 +374,17 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
               </button>
             )}
 
+            {onOpenPromoteStudents && (
+              <button
+                type="button"
+                onClick={onOpenPromoteStudents}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-extrabold text-[#1D4ED8] hover:bg-blue-100 cursor-pointer whitespace-nowrap"
+              >
+                <GraduationCap className="h-4 w-4" aria-hidden="true" />
+                Promote Students
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowExamModal(true)}
@@ -580,7 +594,14 @@ export const FeesAndExamsTab: React.FC<FeesAndExamsTabProps> = ({
                     return (
                       <tr key={stu.id} className="hover:bg-[#F8FAFC]">
                         <td className="px-3 py-2.5 min-w-[170px]">
-                          <p className="font-extrabold text-[#0F294A]">{stu.name}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-extrabold text-[#0F294A]">{stu.name}</p>
+                            {stu.status === 'Graduated' && (
+                              <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                                Graduated / Alumni
+                              </span>
+                            )}
+                          </div>
                           <p className="font-mono text-[11px] text-slate-500">
                             {stu.rollNumber} · {deptMap.get(stu.departmentId)?.code || stu.departmentId} · Sem {stu.semester} {stu.section}
                           </p>

@@ -14,7 +14,9 @@ import { MobileAdminBlockedScreen, MobileAppShell, type EmergencyScheduleActionP
 import { NoticeBoardTab } from './components/NoticeBoardTab';
 import { NotificationsTab } from './components/NotificationsTab';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PromoteStudentsModal, type PromoteStudentsScope } from './components/PromoteStudentsModal';
 import { RoleAccessScreen } from './components/RoleAccessScreen';
+import { SelectiveClearDataModal } from './components/SelectiveClearDataModal';
 import { StudentPortalDashboard } from './components/StudentPortalDashboard';
 import { SubstituteFinderTab } from './components/SubstituteFinderTab';
 import { SuperAdminDashboard } from './components/SuperAdminDashboard';
@@ -46,6 +48,7 @@ import type {
   Room,
   SaasPlanConfig,
   SectionStudent,
+  SelectiveDeleteOptions,
   ShiftConfig,
   ShiftType,
   SmtpStatusSummary,
@@ -113,11 +116,13 @@ import {
   markAdmissionFeePaidAndOnboardApi,
   moveTimetableEntryApi,
   performEmergencyScheduleActionApi,
+  promoteStudentsApi,
   reassignSubjectTeacherApi,
   removeAbsentApi,
   resetAdminUserPasswordApi,
   resetDemoApi,
   resolveBearerToken,
+  selectiveDeleteDataApi,
   restoreBackupSnapshotApi,
   restoreBackupUploadApi,
   runMeritSelectionApi,
@@ -208,6 +213,8 @@ export default function App() {
   const [studentPortalLoading, setStudentPortalLoading] = useState(false);
   const [adminExamNotifications, setAdminExamNotifications] = useState<ExamNotification[]>([]);
   const [showDataImportModal, setShowDataImportModal] = useState(false);
+  const [showSelectiveClearModal, setShowSelectiveClearModal] = useState(false);
+  const [showPromoteStudentsModal, setShowPromoteStudentsModal] = useState(false);
 
   const [timetableJump, setTimetableJump] = useState<TimetableJumpRequest | null>(null);
   const [manageJump, setManageJump] = useState<{
@@ -1337,6 +1344,61 @@ export default function App() {
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to clear workspace.',
+      };
+    }
+  };
+
+  const handleSelectiveDeleteData = async (selection: SelectiveDeleteOptions) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Super Admin sign-in is required.' };
+    try {
+      const res = await selectiveDeleteDataApi(token, selection);
+      setState(res.state);
+      saveCachedState(res.state);
+      setNeedsRegeneration(false);
+      if (selection.teachers) {
+        setFeedbackList([]);
+        setRatingSummaries([]);
+      }
+      if (selection.exams) {
+        setAdminExamNotifications([]);
+      }
+      await Promise.all([
+        loadAdminSecurityData(sessionRef.current),
+        loadNotificationsData(sessionRef.current),
+      ]);
+      return { ok: true, summary: res.summary };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to delete selected data.',
+      };
+    }
+  };
+
+  const handlePromoteStudents = async (scope: PromoteStudentsScope) => {
+    const token = await getFreshAdminToken(true);
+    if (!token) return { ok: false, error: 'Admin sign-in is required.' };
+    try {
+      const res = await promoteStudentsApi(token, scope);
+      setState(res.state);
+      saveCachedState(res.state);
+      setNeedsRegeneration(false);
+      await Promise.all([
+        loadAdminSecurityData(sessionRef.current),
+        loadNotificationsData(sessionRef.current),
+      ]);
+      return {
+        ok: true,
+        promotedCount: res.promotedCount,
+        graduatedCount: res.graduatedCount,
+        notifiedCount: res.notifiedCount,
+        scheduledCount: res.scheduledCount,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to promote students.',
       };
     }
   };
@@ -2618,7 +2680,8 @@ export default function App() {
                   }}
                   onOpenChangePassword={openChangePasswordModal}
                   onOpenImportDataset={() => setShowDataImportModal(true)}
-                  onClearWorkspace={handleClearUniversityWorkspace}
+                  onOpenSelectiveClearModal={() => setShowSelectiveClearModal(true)}
+                  onOpenPromoteStudents={() => setShowPromoteStudentsModal(true)}
                   onQuickImportDataset={handleImportUniversityDataset}
                 />
               ) : (
@@ -2677,6 +2740,7 @@ export default function App() {
               onUploadExamMedia={handleUploadExamMedia}
               onDeleteExamMedia={handleDeleteExamMedia}
               onOpenBulkContinuingStudents={() => navigateToAppTab('admissions')}
+              onOpenPromoteStudents={() => setShowPromoteStudentsModal(true)}
             />
           )}
 
@@ -3070,6 +3134,23 @@ export default function App() {
         onClose={() => setShowDataImportModal(false)}
         onImportDataset={handleImportUniversityDataset}
         onClearWorkspace={handleClearUniversityWorkspace}
+        onOpenSelectiveClearModal={() => setShowSelectiveClearModal(true)}
+      />
+
+      <SelectiveClearDataModal
+        isOpen={showSelectiveClearModal && isSuperAdmin}
+        state={state}
+        examCount={adminExamNotifications.length}
+        onClose={() => setShowSelectiveClearModal(false)}
+        onDeleteSelected={handleSelectiveDeleteData}
+      />
+
+      <PromoteStudentsModal
+        isOpen={showPromoteStudentsModal && session.role === 'admin'}
+        state={state}
+        allowedDepartmentIds={allowedDepartmentIds}
+        onClose={() => setShowPromoteStudentsModal(false)}
+        onPromoteStudents={handlePromoteStudents}
       />
 
       <OfflineIndicator />

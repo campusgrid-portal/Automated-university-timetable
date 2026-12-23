@@ -46,6 +46,7 @@ interface UniversityDataImportModalProps {
     }
   ) => Promise<{ ok: boolean; counts?: ImportCountsSummary; error?: string }>;
   onClearWorkspace: () => Promise<{ ok: boolean; error?: string }>;
+  onOpenSelectiveClearModal?: () => void;
 }
 
 const SAMPLE_SUBJECTS_CSV = [
@@ -74,6 +75,7 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
   onClose,
   onImportDataset,
   onClearWorkspace,
+  onOpenSelectiveClearModal,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [rawText, setRawText] = useState('');
@@ -554,16 +556,23 @@ export const UniversityDataImportModal: React.FC<UniversityDataImportModalProps>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
-            {/* One-Click Clear All Data */}
+            {/* Single Clear / Delete Data Action (opens checkbox modal) */}
             {isSuperAdmin ? (
               <button
                 type="button"
                 disabled={isClearing}
-                onClick={handleConfirmClearWorkspace}
+                onClick={() => {
+                  if (onOpenSelectiveClearModal) {
+                    onClose();
+                    onOpenSelectiveClearModal();
+                  } else {
+                    void handleConfirmClearWorkspace();
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-extrabold text-rose-800 hover:bg-rose-100 disabled:opacity-60 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                {isClearing ? 'Clearing All Data...' : 'Clear All Previous Data (1-Click)'}
+                {isClearing ? 'Clearing...' : 'Clear / Delete Data'}
               </button>
             ) : (
               <div />

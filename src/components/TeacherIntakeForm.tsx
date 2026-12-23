@@ -56,6 +56,9 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
   const [preferredDays, setPreferredDays] = useState<DayOfWeek[]>([]);
   const [preferredSlots, setPreferredSlots] = useState<number[]>([]);
   const [preferredSubjects, setPreferredSubjects] = useState<string[]>([]);
+  const [choice1, setChoice1] = useState('');
+  const [choice2, setChoice2] = useState('');
+  const [choice3, setChoice3] = useState('');
   const [customSubjectInput, setCustomSubjectInput] = useState('');
   const [showAllDeptSubjects, setShowAllDeptSubjects] = useState(false);
   const [preferenceNotes, setPreferenceNotes] = useState('');
@@ -189,10 +192,17 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
         (slot) => shift === 'Both' || slot.shift === shift
       ).map((slot) => slot.index);
       const filteredPreferredSlots = preferredSlots.filter((idx) => validSlots.includes(idx));
+      const orderedChoices = Array.from(
+        new Set([choice1.trim(), choice2.trim(), choice3.trim()].filter(Boolean))
+      );
       const pendingCustom = customSubjectInput.trim();
-      const finalPreferredSubjects = pendingCustom
-        ? Array.from(new Set([...preferredSubjects, pendingCustom]))
-        : preferredSubjects;
+      const finalPreferredSubjects = Array.from(
+        new Set([
+          ...orderedChoices,
+          ...preferredSubjects,
+          ...(pendingCustom ? [pendingCustom] : []),
+        ])
+      );
 
       const res = await submitPublicTeacherIntakeApi({
         name: trimmedName,
@@ -205,6 +215,7 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
         preferredSlots: filteredPreferredSlots,
         preferenceNotes: preferenceNotes.trim() || undefined,
         preferredSubjects: finalPreferredSubjects,
+        preferredSubjectChoices: orderedChoices,
       });
       setSubmittedTeacher(res.teacher);
       onSubmitted(res.state, res.teacher);
@@ -223,6 +234,9 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
     setPreferredDays([]);
     setPreferredSlots([]);
     setPreferredSubjects([]);
+    setChoice1('');
+    setChoice2('');
+    setChoice3('');
     setCustomSubjectInput('');
     setPreferenceNotes('');
     setSubmittedTeacher(null);
@@ -517,15 +531,15 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
               />
             </div>
 
-            {/* Q3: Subjects Teacher Wants to Teach */}
-            <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-3">
+            {/* Q3: Department Subject Preferences (1st, 2nd, 3rd Choice — Reused Across Semesters) */}
+            <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-sm font-extrabold text-[#0F294A]">
-                    3. Which Subjects Do You Want to Teach?
+                    3. Preferred Subjects from Your Department
                   </p>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    Select subjects from the curriculum below or type any subject you prefer to teach
+                    Choose your 1st, 2nd, and 3rd preferred subjects (no need to pick specific classes or sections). These stay saved permanently across future semesters.
                   </p>
                 </div>
                 <button
@@ -537,75 +551,86 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
                 </button>
               </div>
 
-              {catalogSubjects.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
-                  {catalogSubjects.map((subj) => {
-                    const selected = preferredSubjects.some(
-                      (s) => s.toLowerCase() === subj.name.toLowerCase()
-                    );
-                    return (
-                      <button
-                        key={`${subj.code}-${subj.name}`}
-                        type="button"
-                        onClick={() => togglePreferredSubject(subj.name)}
-                        className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                          selected
-                            ? 'bg-[#1D4ED8] text-white'
-                            : 'border border-slate-300 bg-white text-slate-700 hover:border-[#1D4ED8]'
-                        }`}
-                      >
-                        {subj.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="flex gap-2">
-                <input
-                  id="intake-custom-subject"
-                  type="text"
-                  value={customSubjectInput}
-                  onChange={(e) => setCustomSubjectInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddCustomSubject();
-                    }
-                  }}
-                  placeholder="Type subject name (e.g. Machine Learning, Calculus)..."
-                  className="flex-1 min-h-[42px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddCustomSubject}
-                  className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white transition-colors hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
-                >
-                  + Add
-                </button>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {[
+                  { label: '1st Choice Subject', value: choice1, setter: setChoice1 },
+                  { label: '2nd Choice Subject', value: choice2, setter: setChoice2 },
+                  { label: '3rd Choice Subject', value: choice3, setter: setChoice3 },
+                ].map((slot, idx) => (
+                  <div key={slot.label}>
+                    <label
+                      htmlFor={`intake-choice-${idx + 1}`}
+                      className="block text-[11px] font-extrabold text-[#0F294A] mb-1"
+                    >
+                      {slot.label}
+                    </label>
+                    <select
+                      id={`intake-choice-${idx + 1}`}
+                      value={slot.value}
+                      onChange={(e) => slot.setter(e.target.value)}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                    >
+                      <option value="">-- Select Subject --</option>
+                      {catalogSubjects.map((subj) => (
+                        <option key={`${idx}-${subj.code}-${subj.name}`} value={subj.name}>
+                          {subj.name} ({subj.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
               </div>
 
-              {preferredSubjects.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className="text-[11px] font-bold text-slate-600 mr-1">Selected:</span>
-                  {preferredSubjects.map((subj) => (
-                    <span
-                      key={subj}
-                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-[#1D4ED8]"
-                    >
-                      {subj}
-                      <button
-                        type="button"
-                        onClick={() => togglePreferredSubject(subj)}
-                        aria-label={`Remove ${subj}`}
-                        className="ml-0.5 rounded px-1 text-[#1D4ED8] hover:bg-blue-200/60 cursor-pointer"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                <p className="text-[11px] font-bold text-slate-600">
+                  Optional: Add another subject name if not listed above
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    id="intake-custom-subject"
+                    type="text"
+                    value={customSubjectInput}
+                    onChange={(e) => setCustomSubjectInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomSubject();
+                      }
+                    }}
+                    placeholder="Type subject name (e.g. Machine Learning, Calculus)..."
+                    className="flex-1 min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomSubject}
+                    className="rounded-xl bg-[#0F294A] px-4 py-1.5 text-xs font-extrabold text-white transition-colors hover:bg-[#1D4ED8] cursor-pointer whitespace-nowrap"
+                  >
+                    + Add
+                  </button>
                 </div>
-              )}
+
+                {preferredSubjects.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[11px] font-bold text-slate-600 mr-1">Additional:</span>
+                    {preferredSubjects.map((subj) => (
+                      <span
+                        key={subj}
+                        className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-[#1D4ED8]"
+                      >
+                        {subj}
+                        <button
+                          type="button"
+                          onClick={() => togglePreferredSubject(subj)}
+                          aria-label={`Remove ${subj}`}
+                          className="ml-0.5 rounded px-1 text-[#1D4ED8] hover:bg-blue-200/60 cursor-pointer"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Q4 & Q5: Department & Shift */}

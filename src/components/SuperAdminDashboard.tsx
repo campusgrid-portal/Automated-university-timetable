@@ -10,6 +10,7 @@ import {
   DoorOpen,
   Download,
   FileSpreadsheet,
+  GraduationCap,
   HardDrive,
   KeyRound,
   Mail,
@@ -68,7 +69,8 @@ interface SuperAdminDashboardProps {
   onOpenAddDepartment?: () => void;
   onOpenChangePassword?: () => void;
   onOpenImportDataset?: () => void;
-  onClearWorkspace?: () => Promise<{ ok: boolean; error?: string }>;
+  onOpenSelectiveClearModal?: () => void;
+  onOpenPromoteStudents?: () => void;
   onQuickImportDataset?: (
     rawInput: unknown,
     options: {
@@ -102,7 +104,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   onOpenAddDepartment,
   onOpenChangePassword,
   onOpenImportDataset,
-  onClearWorkspace,
+  onOpenSelectiveClearModal,
+  onOpenPromoteStudents,
   onQuickImportDataset,
 }) => {
   const { departments, teachers, subjects, rooms, timetable, verification, semestersCount } = state;
@@ -113,30 +116,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [selectedDeptId, setSelectedDeptId] = useState<string>('all');
   const [energyDay, setEnergyDay] = useState<DayOfWeek>('Monday');
   const [energySlotIndex, setEnergySlotIndex] = useState<number>(effectiveSlots[0]?.index ?? 0);
-  const [isClearingAll, setIsClearingAll] = useState(false);
   const [isQuickImporting, setIsQuickImporting] = useState(false);
   const [actionBanner, setActionBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-
-  const handleOneClickClearAll = async () => {
-    if (!onClearWorkspace || isClearingAll) return;
-    setIsClearingAll(true);
-    setActionBanner(null);
-    const res = await onClearWorkspace();
-    setIsClearingAll(false);
-    if (!res.ok) {
-      setActionBanner({
-        type: 'err',
-        text: res.error || 'Could not clear previous university data.',
-      });
-      return;
-    }
-    setSelectedCampusId('all');
-    setSelectedDeptId('all');
-    setActionBanner({
-      type: 'ok',
-      text: 'All previous data has been deleted automatically (a safety snapshot was saved in Backup & Recovery). Upload your new CSV file now to save fresh data.',
-    });
-  };
 
   const handleQuickCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
@@ -539,15 +520,24 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               </button>
             </>
           )}
-          {onClearWorkspace && (
+          {onOpenPromoteStudents && (
             <button
               type="button"
-              disabled={isClearingAll}
-              onClick={handleOneClickClearAll}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-1.5 text-xs font-extrabold text-rose-800 hover:bg-rose-100 disabled:opacity-60 cursor-pointer"
+              onClick={onOpenPromoteStudents}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F294A] px-3.5 py-1.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#1D4ED8] cursor-pointer"
+            >
+              <GraduationCap className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+              Promote Students to Next Semester
+            </button>
+          )}
+          {onOpenSelectiveClearModal && (
+            <button
+              type="button"
+              onClick={onOpenSelectiveClearModal}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-1.5 text-xs font-extrabold text-rose-800 hover:bg-rose-100 cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              {isClearingAll ? 'Clearing...' : 'Clear All Data'}
+              Clear / Delete Data
             </button>
           )}
           <button

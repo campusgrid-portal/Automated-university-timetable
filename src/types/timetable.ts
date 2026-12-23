@@ -198,6 +198,7 @@ export interface Teacher {
   preferredSlots?: number[];
   preferenceNotes?: string;
   preferredSubjects?: string[];
+  preferredSubjectChoices?: string[];
 }
 
 export interface Room {
@@ -469,8 +470,17 @@ export interface StudentAccount {
   onboardedAt?: string | null;
   academicTag?: CourseRegistrationTag;
   retakeSubjectIds?: string[];
-  status: 'Active' | 'Inactive';
+  status: 'Active' | 'Inactive' | 'Graduated';
   createdAt: string;
+}
+
+export interface SelectiveDeleteOptions {
+  teachers: boolean;
+  students: boolean;
+  departmentsAndSections: boolean;
+  subjectsAndLabs: boolean;
+  timetable: boolean;
+  exams: boolean;
 }
 
 export type CourseRegistrationTag = 'Regular' | 'Repeater' | 'Improver';

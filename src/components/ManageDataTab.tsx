@@ -525,6 +525,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [tPreferredDays, setTPreferredDays] = useState<DayOfWeek[]>([]);
   const [tPreferredSlots, setTPreferredSlots] = useState<number[]>([]);
   const [tPreferredSubjects, setTPreferredSubjects] = useState<string[]>([]);
+  const [tChoice1, setTChoice1] = useState('');
+  const [tChoice2, setTChoice2] = useState('');
+  const [tChoice3, setTChoice3] = useState('');
   const [tCustomSubjectInput, setTCustomSubjectInput] = useState('');
   const [tShowAllDeptSubjects, setTShowAllDeptSubjects] = useState(false);
   const [tPreferenceNotes, setTPreferenceNotes] = useState('');
@@ -953,6 +956,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setTPreferredDays([]);
     setTPreferredSlots([]);
     setTPreferredSubjects([]);
+    setTChoice1('');
+    setTChoice2('');
+    setTChoice3('');
     setTCustomSubjectInput('');
     setTShowAllDeptSubjects(false);
     setTPreferenceNotes('');
@@ -973,7 +979,17 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setTUnavailableSlots([...(t.unavailableSlots ?? [])]);
     setTPreferredDays([...(t.preferredDays ?? [])]);
     setTPreferredSlots([...(t.preferredSlots ?? [])]);
-    setTPreferredSubjects([...(t.preferredSubjects ?? [])]);
+    const savedChoices =
+      t.preferredSubjectChoices && t.preferredSubjectChoices.length > 0
+        ? t.preferredSubjectChoices
+        : (t.preferredSubjects ?? []).slice(0, 3);
+    setTChoice1(savedChoices[0] || '');
+    setTChoice2(savedChoices[1] || '');
+    setTChoice3(savedChoices[2] || '');
+    const choiceSet = new Set(savedChoices.map((s) => s.toLowerCase()));
+    setTPreferredSubjects(
+      (t.preferredSubjects ?? []).filter((s) => !choiceSet.has(s.toLowerCase()))
+    );
     setTCustomSubjectInput('');
     setTShowAllDeptSubjects(false);
     setTPreferenceNotes(t.preferenceNotes || '');
@@ -1229,10 +1245,17 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     const validShiftSlots = effectiveSlots.filter(
       (slot) => tShift === 'Both' || slot.shift === tShift
     ).map((slot) => slot.index);
+    const orderedChoices = Array.from(
+      new Set([tChoice1.trim(), tChoice2.trim(), tChoice3.trim()].filter(Boolean))
+    );
     const pendingCustomSubject = tCustomSubjectInput.trim();
-    const finalPreferredSubjects = pendingCustomSubject
-      ? Array.from(new Set([...tPreferredSubjects, pendingCustomSubject]))
-      : tPreferredSubjects;
+    const finalPreferredSubjects = Array.from(
+      new Set([
+        ...orderedChoices,
+        ...tPreferredSubjects,
+        ...(pendingCustomSubject ? [pendingCustomSubject] : []),
+      ])
+    );
     const payload: Omit<Teacher, 'id'> = {
       name: tName.trim(),
       email: tEmail.trim() || undefined,
@@ -1250,6 +1273,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
         (idx) => validShiftSlots.includes(idx) && !tUnavailableSlots.includes(idx)
       ),
       preferredSubjects: finalPreferredSubjects,
+      preferredSubjectChoices: orderedChoices,
       preferenceNotes: tPreferenceNotes.trim() || undefined,
     };
 
@@ -3707,10 +3731,10 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <label className="block text-xs font-extrabold text-[#0F294A]">
-                      Preferred Subjects to Teach
+                      Preferred Subjects (Reused Across Semesters)
                     </label>
                     <p className="text-[11px] text-slate-600">
-                      Select which subjects the teacher wants to teach or add a subject name below.
+                      Pick 1st, 2nd &amp; 3rd subject choices from the department (no class/section selection required). Saved permanently.
                     </p>
                   </div>
                   <button
@@ -3736,38 +3760,34 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     deptSubjs.push(clean);
                   }
                   deptSubjs.sort((a, b) => a.localeCompare(b));
-                  if (deptSubjs.length === 0) return null;
                   return (
-                    <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto rounded-lg border border-slate-200 bg-white p-2">
-                      {deptSubjs.map((subjName) => {
-                        const selected = tPreferredSubjects.some(
-                          (item) => item.toLowerCase() === subjName.toLowerCase()
-                        );
-                        return (
-                          <button
-                            key={subjName}
-                            type="button"
-                            onClick={() => {
-                              if (selected) {
-                                setTPreferredSubjects(
-                                  tPreferredSubjects.filter(
-                                    (item) => item.toLowerCase() !== subjName.toLowerCase()
-                                  )
-                                );
-                              } else {
-                                setTPreferredSubjects([...tPreferredSubjects, subjName]);
-                              }
-                            }}
-                            className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
-                              selected
-                                ? 'bg-[#1D4ED8] text-white'
-                                : 'border border-slate-300 bg-slate-50 text-[#0F294A] hover:border-[#1D4ED8]'
-                            }`}
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {[
+                        { label: '1st Choice', value: tChoice1, setter: setTChoice1 },
+                        { label: '2nd Choice', value: tChoice2, setter: setTChoice2 },
+                        { label: '3rd Choice', value: tChoice3, setter: setTChoice3 },
+                      ].map((slot) => (
+                        <div key={slot.label}>
+                          <label className="block text-[10px] font-extrabold text-slate-600 mb-0.5">
+                            {slot.label}
+                          </label>
+                          <select
+                            value={slot.value}
+                            onChange={(e) => slot.setter(e.target.value)}
+                            className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                           >
-                            {subjName}
-                          </button>
-                        );
-                      })}
+                            <option value="">-- None --</option>
+                            {slot.value && !deptSubjs.some((n) => n.toLowerCase() === slot.value.toLowerCase()) && (
+                              <option value={slot.value}>{slot.value}</option>
+                            )}
+                            {deptSubjs.map((subjName) => (
+                              <option key={`${slot.label}-${subjName}`} value={subjName}>
+                                {subjName}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
                     </div>
                   );
                 })()}

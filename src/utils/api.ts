@@ -36,6 +36,7 @@ import {
   type RoomType,
   type SaasPlanConfig,
   type SectionStudent,
+  type SelectiveDeleteOptions,
   type SemesterPackageSummary,
   type ShiftConfig,
   type ShiftType,
@@ -1046,6 +1047,11 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       preferenceNotes: t.preferenceNotes?.trim() || undefined,
       preferredSubjects: Array.isArray(t.preferredSubjects)
         ? Array.from(new Set(t.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+        : [],
+      preferredSubjectChoices: Array.isArray(t.preferredSubjectChoices)
+        ? Array.from(new Set(t.preferredSubjectChoices.map((s) => String(s).trim()).filter(Boolean)))
+        : Array.isArray(t.preferredSubjects)
+        ? Array.from(new Set(t.preferredSubjects.map((s) => String(s).trim()).filter(Boolean))).slice(0, 3)
         : [],
     }))
     .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode));
@@ -3363,6 +3369,12 @@ export async function generateTimetableApi(
   const requestedClassId = scopeObj.classId?.trim() || '';
   const requestedSectionId = scopeObj.sectionId?.trim() || '';
 
+  // Auto-assign subjects to promoted sections & match unassigned subjects using saved teacher preferences
+  autoProvisionPromotedSubjectsAndMatchTeachers(
+    dbObj,
+    requestedDept && requestedDept !== 'all' ? [requestedDept] : undefined
+  );
+
   const current = buildPublicAppState(dbObj);
 
   let targetDepartmentIds: string[] | undefined;
@@ -4210,6 +4222,13 @@ export async function addTeacherApi(
     preferenceNotes: teacher.preferenceNotes?.trim() || undefined,
     preferredSubjects: Array.isArray(teacher.preferredSubjects)
       ? Array.from(new Set(teacher.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+      : Array.isArray(teacher.preferredSubjectChoices)
+      ? Array.from(new Set(teacher.preferredSubjectChoices.map((s) => String(s).trim()).filter(Boolean)))
+      : [],
+    preferredSubjectChoices: Array.isArray(teacher.preferredSubjectChoices)
+      ? Array.from(new Set(teacher.preferredSubjectChoices.map((s) => String(s).trim()).filter(Boolean))).slice(0, 3)
+      : Array.isArray(teacher.preferredSubjects)
+      ? Array.from(new Set(teacher.preferredSubjects.map((s) => String(s).trim()).filter(Boolean))).slice(0, 3)
       : [],
   };
 
@@ -4400,7 +4419,14 @@ export async function updateTeacherApi(
         : existing.preferenceNotes,
     preferredSubjects: Array.isArray(teacher.preferredSubjects)
       ? Array.from(new Set(teacher.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
+      : Array.isArray(teacher.preferredSubjectChoices)
+      ? Array.from(new Set(teacher.preferredSubjectChoices.map((s) => String(s).trim()).filter(Boolean)))
       : existing.preferredSubjects ?? [],
+    preferredSubjectChoices: Array.isArray(teacher.preferredSubjectChoices)
+      ? Array.from(new Set(teacher.preferredSubjectChoices.map((s) => String(s).trim()).filter(Boolean))).slice(0, 3)
+      : Array.isArray(teacher.preferredSubjects)
+      ? Array.from(new Set(teacher.preferredSubjects.map((s) => String(s).trim()).filter(Boolean))).slice(0, 3)
+      : existing.preferredSubjectChoices ?? [],
   };
 
   dbObj.teachers[idx] = updated;
@@ -5959,8 +5985,10 @@ export async function submitPublicTeacherIntakeApi(payload: {
   unavailableDays?: DayOfWeek[];
   preferredDays?: DayOfWeek[];
   preferredSlots?: number[];
+  preferredNotes?: string;
   preferenceNotes?: string;
   preferredSubjects?: string[];
+  preferredSubjectChoices?: string[];
 }): Promise<{ teacher: Teacher; version: number; state: AppState }> {
   const rawName = payload?.name?.trim();
   const rawQual = payload?.qualification?.trim();
@@ -5981,6 +6009,18 @@ export async function submitPublicTeacherIntakeApi(payload: {
   const shift = normalizeTeacherShift(payload.shift);
   const deptCount = dbObj.teachers.filter((t) => t.departmentId === matchedDept.id).length + 1;
   const employeeCode = `TCH-${matchedDept.code}-${String(deptCount).padStart(2, '0')}`;
+
+  const cleanChoices = Array.isArray(payload.preferredSubjectChoices)
+    ? Array.from(new Set(payload.preferredSubjectChoices.map((s) => String(s).trim()).filter(Boolean))).slice(0, 3)
+    : [];
+  const cleanPreferred = Array.from(
+    new Set([
+      ...cleanChoices,
+      ...(Array.isArray(payload.preferredSubjects)
+        ? payload.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)
+        : []),
+    ])
+  );
 
   const newTeacher: Teacher = {
     id: `tch-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -6004,10 +6044,9 @@ export async function submitPublicTeacherIntakeApi(payload: {
     preferredSlots: Array.isArray(payload.preferredSlots)
       ? payload.preferredSlots.map(Number).filter((n) => !Number.isNaN(n))
       : [],
-    preferenceNotes: payload.preferenceNotes?.trim() || undefined,
-    preferredSubjects: Array.isArray(payload.preferredSubjects)
-      ? Array.from(new Set(payload.preferredSubjects.map((s) => String(s).trim()).filter(Boolean)))
-      : [],
+    preferenceNotes: (payload.preferenceNotes || payload.preferredNotes)?.trim() || undefined,
+    preferredSubjects: cleanPreferred,
+    preferredSubjectChoices: cleanChoices.length > 0 ? cleanChoices : cleanPreferred.slice(0, 3),
   };
 
   dbObj.teachers.push(newTeacher);
@@ -7096,6 +7135,18 @@ export async function createExamNotificationApi(
     dbObj.notificationLogs = [...logs, ...dbObj.notificationLogs].slice(0, 600);
   }
 
+  // Automatic URGENT "Fee Not Paid" alert to all unpaid students in this cohort when Midterm/Final exam is published
+  const unpaidCohortStudents = cohortStudents.filter((s) => s.feeStatus !== 'Paid');
+  if (unpaidCohortStudents.length > 0) {
+    dispatchUnpaidExamFeeAlerts(
+      dbObj,
+      admin,
+      unpaidCohortStudents,
+      `${exam.examType} Exam (${exam.subjectCode} · ${exam.examDate})`,
+      nowIso
+    );
+  }
+
   const secLabel = normalizedSection === 'All' ? 'All Sections' : `Sec ${normalizedSection}`;
   const examAlertText = `EXAM SCHEDULE (${exam.examType}): ${exam.subjectCode} ${exam.subjectName} for Sem ${exam.semester} (${secLabel}) on ${exam.examDate} · ${exam.examTime} at ${exam.roomOrHall}. Unlocked for Fee-Paid students.`;
   const mobileAlert: MobilePushAlert = {
@@ -7390,6 +7441,36 @@ export async function importUniversityDatasetApi(
   }
 
   syncAdminAndCohortMigrations(dbObj);
+
+  // If Midterm/Final exams were imported, send urgent "Fee Not Paid" alerts to matching unpaid students
+  const importedMidOrFinalExams = (applied.next.examNotifications || []).filter(
+    (ex) => ex.examType === 'Midterm' || ex.examType === 'Final'
+  );
+  if (importedMidOrFinalExams.length > 0 && (dbObj.students?.length || 0) > 0) {
+    const unpaidMatches = new Map<string, StoredStudentRecord>();
+    for (const ex of importedMidOrFinalExams) {
+      for (const stu of dbObj.students || []) {
+        if (stu.feeStatus === 'Paid' || stu.status === 'Graduated') continue;
+        if (
+          stu.departmentId === ex.departmentId &&
+          stu.semester === ex.semester &&
+          (!ex.section || ex.section === 'All' || stu.section.toUpperCase() === ex.section.toUpperCase())
+        ) {
+          unpaidMatches.set(stu.id, stu);
+        }
+      }
+    }
+    if (unpaidMatches.size > 0) {
+      dispatchUnpaidExamFeeAlerts(
+        dbObj,
+        admin,
+        Array.from(unpaidMatches.values()),
+        `Published Exam Schedule (${importedMidOrFinalExams.length} exam paper(s))`,
+        nowIso
+      );
+    }
+  }
+
   bumpVersion(dbObj);
   appendAuditLog(
     dbObj,
@@ -7482,6 +7563,528 @@ export async function clearUniversityWorkspaceApi(
   );
   saveLocalDb(dbObj, 'state');
   return { ok: true, backupCreated, ...buildPublicAppState(dbObj) };
+}
+
+function dispatchUnpaidExamFeeAlerts(
+  dbObj: CampusGridDatabase,
+  admin: AdminContext,
+  unpaidStudents: StoredStudentRecord[],
+  examLabel: string,
+  nowIso: string
+): number {
+  const activeUnpaid = unpaidStudents.filter((s) => s.feeStatus !== 'Paid' && s.status !== 'Graduated');
+  if (activeUnpaid.length === 0) return 0;
+
+  const logs: NotificationLogEntry[] = activeUnpaid.map((stu) => ({
+    id: `ntf-exfee-${Date.now()}-${randomHex(2)}`,
+    recipientRole: 'STUDENT',
+    recipientId: stu.id,
+    recipientName: `${stu.name} (${stu.rollNumber})`,
+    recipientEmail: stu.email,
+    departmentId: stu.departmentId,
+    eventType: 'FEE_ALERT',
+    subject: `URGENT: Fee Not Paid — ${examLabel}`,
+    message: `URGENT FEE ALERT for ${stu.name} (${stu.rollNumber}): ${examLabel} has been published, but your semester fee of PKR ${stu.feeAmount.toLocaleString()} (Challan #${stu.challanNumber}) is Unpaid. Please clear your fee immediately to unlock your Exam Date Sheet and Roll Number Slip.`,
+    deliveryStatus: 'queued_no_smtp',
+    deliveryMode: 'outbox',
+    errorMessage: null,
+    actorName: admin.fullName,
+    createdAt: nowIso,
+  }));
+
+  dbObj.notificationLogs = [...logs, ...dbObj.notificationLogs].slice(0, 600);
+
+  const uniqueDepts = Array.from(new Set(activeUnpaid.map((s) => s.departmentId)));
+  const alertDeptId = uniqueDepts.length === 1 ? uniqueDepts[0] : null;
+  const urgentMsg = `URGENT FEE ALERT: ${examLabel} published. ${activeUnpaid.length} student(s) currently have Unpaid fee status — please clear your tuition challan immediately to unlock your Exam Date Sheet & Roll Number Slip.`;
+  dbObj.mobileAlerts = [
+    {
+      id: `mba-exfee-${Date.now()}-${randomHex(2)}`,
+      title: `URGENT: Fee Not Paid · ${examLabel}`,
+      message: urgentMsg,
+      category: 'fee' as const,
+      departmentId: alertDeptId,
+      targetRole: 'Students' as const,
+      whatsappText: urgentMsg,
+      createdBy: admin.fullName,
+      createdAt: nowIso,
+    },
+    ...(dbObj.mobileAlerts || []),
+  ].slice(0, 200);
+
+  return activeUnpaid.length;
+}
+
+function autoProvisionPromotedSubjectsAndMatchTeachers(
+  dbObj: CampusGridDatabase,
+  targetDeptIds?: string[]
+): { clonedSubjectsCount: number; matchedTeachersCount: number } {
+  const deptFilter = targetDeptIds && targetDeptIds.length > 0 ? new Set(targetDeptIds) : null;
+  const activeStudents = (dbObj.students || []).filter(
+    (s) => s.status !== 'Graduated' && (!deptFilter || deptFilter.has(s.departmentId))
+  );
+
+  // 1. Ensure every active promoted cohort has subjects assigned for its (departmentId, semester, shift, section)
+  let clonedSubjectsCount = 0;
+  const cohortMap = new Map<
+    string,
+    { departmentId: string; semester: number; shift: ShiftType; section: string; count: number }
+  >();
+  for (const stu of activeStudents) {
+    const secName = normalizeSectionName(stu.section || 'A');
+    const shift = normalizeSubjectShift(stu.shift);
+    const key = `${stu.departmentId}|${stu.semester}|${shift}|${secName}`;
+    const existing = cohortMap.get(key);
+    if (existing) {
+      existing.count++;
+    } else {
+      cohortMap.set(key, {
+        departmentId: stu.departmentId,
+        semester: stu.semester,
+        shift,
+        section: secName,
+        count: 1,
+      });
+    }
+  }
+
+  for (const cohort of cohortMap.values()) {
+    const alreadyHasSubjects = dbObj.subjects.some(
+      (sub) =>
+        isSubjectAssignedToDepartment(sub, cohort.departmentId) &&
+        sub.semester === cohort.semester &&
+        normalizeSubjectShift(sub.shift) === cohort.shift &&
+        normalizeSectionName(sub.section) === cohort.section
+    );
+    if (alreadyHasSubjects) continue;
+
+    // Look for template subjects in the same department & semester (prefer same shift first)
+    const templateCandidates = dbObj.subjects.filter(
+      (sub) =>
+        isSubjectAssignedToDepartment(sub, cohort.departmentId) &&
+        sub.semester === cohort.semester
+    );
+    if (templateCandidates.length === 0) continue;
+
+    const seenBaseCodes = new Set<string>();
+    const preferredTemplates = [
+      ...templateCandidates.filter((s) => normalizeSubjectShift(s.shift) === cohort.shift),
+      ...templateCandidates.filter((s) => normalizeSubjectShift(s.shift) !== cohort.shift),
+    ];
+
+    const link = resolveSubjectClassSectionLink(dbObj, {
+      departmentId: cohort.departmentId,
+      semester: cohort.semester,
+      shift: cohort.shift,
+      section: cohort.section,
+      enrolledStudents: Math.max(10, cohort.count),
+    });
+
+    for (const tpl of preferredTemplates) {
+      const codeKey = tpl.code.trim().toUpperCase();
+      if (seenBaseCodes.has(codeKey)) continue;
+      seenBaseCodes.add(codeKey);
+      const cloned: Subject = {
+        ...tpl,
+        id: `sub-auto-${Date.now()}-${randomHex(3)}`,
+        departmentId: cohort.departmentId,
+        classId: link.classId,
+        sectionId: link.sectionId,
+        semester: cohort.semester,
+        shift: cohort.shift,
+        section: cohort.section,
+        enrolledStudents: Math.max(tpl.enrolledStudents || 30, cohort.count),
+        teacherId: '', // Will be matched below using saved teacher subject preferences
+      };
+      dbObj.subjects.push(cloned);
+      clonedSubjectsCount++;
+    }
+  }
+
+  // 2. Match unassigned subjects to teachers using saved Preferred Subjects (1st > 2nd > 3rd > rest)
+  const normKey = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const teacherLoad = new Map<string, number>();
+  for (const sub of dbObj.subjects) {
+    if (sub.teacherId && sub.teacherId !== '__TBA__') {
+      teacherLoad.set(sub.teacherId, (teacherLoad.get(sub.teacherId) || 0) + (sub.lecturesPerWeek || 3));
+    }
+  }
+
+  let matchedTeachersCount = 0;
+  for (const sub of dbObj.subjects) {
+    if (deptFilter && !deptFilter.has(sub.departmentId)) continue;
+    const hasValidTeacher = Boolean(
+      sub.teacherId &&
+        sub.teacherId !== '__TBA__' &&
+        dbObj.teachers.some((t) => t.id === sub.teacherId)
+    );
+    if (hasValidTeacher) continue;
+
+    const subShift = normalizeSubjectShift(sub.shift);
+    const subNameKey = normKey(sub.name);
+    const subCodeKey = normKey(sub.code);
+    const subReq = sub.lecturesPerWeek || 3;
+
+    const eligible = dbObj.teachers.filter((t) => {
+      const tShift = normalizeTeacherShift(t.shift);
+      return tShift === 'Both' || tShift === subShift;
+    });
+    if (eligible.length === 0) continue;
+
+    let bestTeacher: Teacher | null = null;
+    let bestScore = -Infinity;
+
+    for (const t of eligible) {
+      const orderedChoices = Array.from(
+        new Set([
+          ...(t.preferredSubjectChoices || []),
+          ...(t.preferredSubjects || []),
+        ])
+      )
+        .map(normKey)
+        .filter(Boolean);
+
+      let score = 0;
+      const choiceIdx = orderedChoices.findIndex(
+        (pref) =>
+          pref === subNameKey ||
+          pref === subCodeKey ||
+          (pref.length >= 4 && subNameKey.includes(pref)) ||
+          (subNameKey.length >= 4 && pref.includes(subNameKey))
+      );
+      if (choiceIdx === 0) score += 1000;
+      else if (choiceIdx === 1) score += 750;
+      else if (choiceIdx === 2) score += 550;
+      else if (choiceIdx >= 3) score += 350;
+
+      if (t.departmentId === sub.departmentId) score += 150;
+
+      const maxWeek = t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12);
+      const curLoad = teacherLoad.get(t.id) || 0;
+      const remaining = maxWeek - curLoad;
+      if (remaining >= subReq) score += 80;
+      score += remaining * 3;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestTeacher = t;
+      }
+    }
+
+    if (bestTeacher) {
+      sub.teacherId = bestTeacher.id;
+      teacherLoad.set(bestTeacher.id, (teacherLoad.get(bestTeacher.id) || 0) + subReq);
+      matchedTeachersCount++;
+    }
+  }
+
+  return { clonedSubjectsCount, matchedTeachersCount };
+}
+
+export async function selectiveDeleteDataApi(
+  token: string,
+  selection: SelectiveDeleteOptions
+): Promise<{
+  ok: boolean;
+  deletedCategories: string[];
+  summary: string;
+  backupCreated: boolean;
+  version: number;
+  state: AppState;
+}> {
+  const dbObj = getLocalDb();
+  const admin = requireSuperAdminCtx(dbObj, token);
+
+  const anySelected = Object.values(selection).some(Boolean);
+  if (!anySelected) {
+    throw new Error('Please select at least one category to delete.');
+  }
+
+  let backupCreated = false;
+  try {
+    createLocalBackupSnapshot(dbObj, {
+      label: 'Auto Pre-Delete Safety Snapshot',
+      reason: 'pre_restore',
+      createdBy: admin.fullName,
+    });
+    backupCreated = true;
+  } catch {
+    // Do not block selective deletion if storage quota is tight
+  }
+
+  dbObj.settings.isWorkspaceEmptyCleared = true;
+  const deletedCategories: string[] = [];
+
+  if (selection.teachers) {
+    dbObj.teachers = [];
+    dbObj.teacherFeedback = [];
+    deletedCategories.push('Teachers & Their Preferences');
+  }
+  if (selection.students) {
+    dbObj.students = [];
+    dbObj.studentSessions = [];
+    dbObj.courseRegistrations = [];
+    dbObj.attendanceRecords = [];
+    dbObj.qrSessions = [];
+    dbObj.examSeatingPlan = [];
+    for (const sec of dbObj.sections) {
+      sec.students = [];
+    }
+    deletedCategories.push('Students');
+  }
+  if (selection.departmentsAndSections) {
+    dbObj.departments = [];
+    dbObj.classes = [];
+    dbObj.sections = [];
+    dbObj.adminUsers = dbObj.adminUsers.filter((a) => a.role === 'SUPER_ADMIN');
+    dbObj.adminSessions = dbObj.adminSessions.filter((s) => s.role === 'SUPER_ADMIN');
+    deletedCategories.push('Departments & Sections');
+  }
+  if (selection.subjectsAndLabs) {
+    dbObj.subjects = [];
+    dbObj.rooms = dbObj.rooms.filter((r) => r.type === 'Lecture Hall');
+    deletedCategories.push('Subjects & Labs');
+  }
+  if (selection.timetable) {
+    dbObj.timetable = [];
+    dbObj.unscheduledSubjects = [];
+    dbObj.absentRecords = [];
+    dbObj.timetableMedia = [];
+    deletedCategories.push('Weekly Timetable');
+  }
+  if (selection.exams) {
+    dbObj.examNotifications = [];
+    dbObj.examSeatingPlan = [];
+    dbObj.examMedia = [];
+    deletedCategories.push('Exam Schedule');
+  }
+
+  const summary = `Deleted: ${deletedCategories.join(', ')}. All unchecked items remained intact.${backupCreated ? ' A safety snapshot was saved in Backup & Recovery.' : ''}`;
+
+  bumpVersion(dbObj);
+  appendAuditLog(dbObj, admin, 'SELECTIVE_DELETE_DATA', 'system', summary, null, null);
+  saveLocalDb(dbObj, 'state');
+
+  return {
+    ok: true,
+    deletedCategories,
+    summary,
+    backupCreated,
+    ...buildPublicAppState(dbObj),
+  };
+}
+
+export async function promoteStudentsApi(
+  token: string,
+  scope: {
+    mode: 'all' | 'cohort';
+    departmentId?: string;
+    semester?: number;
+    section?: string;
+    autoAssignAndSchedule?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  promotedCount: number;
+  graduatedCount: number;
+  notifiedCount: number;
+  scheduledCount?: number;
+  version: number;
+  state: AppState;
+}> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+
+  const nowIso = new Date().toISOString();
+  const newDueDate = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  const year = new Date().getFullYear();
+
+  const targets = (dbObj.students || []).filter((stu) => {
+    if (stu.status === 'Graduated') return false;
+    if (admin.rbacRole !== 'SUPER_ADMIN' && !admin.isRegistrar && !canAccessDepartment(admin, stu.departmentId)) {
+      return false;
+    }
+    if (scope.mode === 'cohort') {
+      if (scope.departmentId && scope.departmentId !== 'all' && stu.departmentId !== scope.departmentId) {
+        return false;
+      }
+      if (scope.semester && stu.semester !== scope.semester) {
+        return false;
+      }
+      if (
+        scope.section &&
+        scope.section !== 'All' &&
+        (stu.section || 'A').toUpperCase() !== scope.section.toUpperCase()
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  if (targets.length === 0) {
+    throw new Error('No active students found matching the selected promotion scope.');
+  }
+
+  let promotedCount = 0;
+  let graduatedCount = 0;
+  const affectedDeptIds = new Set<string>();
+  const newLogs: NotificationLogEntry[] = [];
+
+  for (const stu of targets) {
+    affectedDeptIds.add(stu.departmentId);
+    const oldSectionId = stu.sectionId;
+
+    if (stu.semester >= 8) {
+      stu.status = 'Graduated';
+      graduatedCount++;
+      newLogs.push({
+        id: `ntf-grad-${Date.now()}-${randomHex(2)}`,
+        recipientRole: 'STUDENT',
+        recipientId: stu.id,
+        recipientName: `${stu.name} (${stu.rollNumber})`,
+        recipientEmail: stu.email,
+        departmentId: stu.departmentId,
+        eventType: 'GENERAL_ANNOUNCEMENT',
+        subject: `Congratulations! Marked Graduated / Alumni (${stu.rollNumber})`,
+        message: `Dear ${stu.name}, congratulations on completing Semester ${stu.semester}! Your account status has been updated to Graduated / Alumni.`,
+        deliveryStatus: 'queued_no_smtp',
+        deliveryMode: 'outbox',
+        errorMessage: null,
+        actorName: admin.fullName,
+        createdAt: nowIso,
+      });
+    } else {
+      const nextSem = stu.semester + 1;
+      const shift = normalizeSubjectShift(stu.shift);
+      const secName = normalizeSectionName(stu.section || 'A');
+      const link = resolveSubjectClassSectionLink(dbObj, {
+        departmentId: stu.departmentId,
+        semester: nextSem,
+        shift,
+        section: secName,
+        enrolledStudents: 1,
+      });
+
+      // Remove student from old section roster
+      const oldSec = dbObj.sections.find((s) => s.id === oldSectionId);
+      if (oldSec && Array.isArray(oldSec.students)) {
+        oldSec.students = oldSec.students.filter((entry) => entry.id !== stu.id && entry.rollNumber !== stu.rollNumber);
+      }
+      // Add student to new section roster
+      const newSec = dbObj.sections.find((s) => s.id === link.sectionId);
+      if (newSec) {
+        const list = Array.isArray(newSec.students) ? newSec.students : [];
+        if (!list.some((entry) => entry.id === stu.id || entry.rollNumber === stu.rollNumber)) {
+          list.push({ id: stu.id, rollNumber: stu.rollNumber, name: stu.name });
+        }
+        newSec.students = list;
+        newSec.enrolledStudents = Math.max(newSec.enrolledStudents || 0, list.length);
+      }
+
+      stu.semester = nextSem;
+      stu.classId = link.classId;
+      stu.sectionId = link.sectionId;
+      stu.section = secName;
+      stu.feeStatus = 'Unpaid';
+      stu.feePaidAt = null;
+      stu.feeDueDate = newDueDate;
+      stu.challanNumber = `CH-${year}-S${nextSem}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+      promotedCount++;
+
+      newLogs.push({
+        id: `ntf-promo-${Date.now()}-${randomHex(2)}`,
+        recipientRole: 'STUDENT',
+        recipientId: stu.id,
+        recipientName: `${stu.name} (${stu.rollNumber})`,
+        recipientEmail: stu.email,
+        departmentId: stu.departmentId,
+        eventType: 'FEE_ALERT',
+        subject: `Promoted to Semester ${nextSem} — New Fee Status: Unpaid`,
+        message: `Congratulations ${stu.name} (${stu.rollNumber})! You have been promoted to Semester ${nextSem} (Section ${secName}, ${shift}). Your new semester fee status is Unpaid (Challan #${stu.challanNumber}, PKR ${stu.feeAmount.toLocaleString()}, due ${newDueDate}). Please clear your fee to unlock Exam Date Sheets & Roll Number Slips.`,
+        deliveryStatus: 'queued_no_smtp',
+        deliveryMode: 'outbox',
+        errorMessage: null,
+        actorName: admin.fullName,
+        createdAt: nowIso,
+      });
+    }
+  }
+
+  dbObj.notificationLogs = [...newLogs, ...dbObj.notificationLogs].slice(0, 600);
+
+  const alertDept = affectedDeptIds.size === 1 ? Array.from(affectedDeptIds)[0] : null;
+  const promoSummaryMsg = `SEMESTER PROMOTION COMPLETE: ${promotedCount} student(s) promoted to next semester (fee status reset to Unpaid)${graduatedCount > 0 ? ` and ${graduatedCount} Sem-8 student(s) marked Graduated / Alumni` : ''}. Promoted students must clear their new semester fee challan to unlock exam slips.`;
+  dbObj.mobileAlerts = [
+    {
+      id: `mba-promo-${Date.now()}-${randomHex(2)}`,
+      title: 'Semester Promotion & Fee Status Update',
+      message: promoSummaryMsg,
+      category: 'fee' as const,
+      departmentId: alertDept,
+      targetRole: 'Students' as const,
+      whatsappText: promoSummaryMsg,
+      createdBy: admin.fullName,
+      createdAt: nowIso,
+    },
+    ...(dbObj.mobileAlerts || []),
+  ].slice(0, 200);
+
+  dbObj.notices = [
+    {
+      id: `not-promo-${Date.now()}-${randomHex(2)}`,
+      title: 'Semester Promotion Completed — Fee Status Reset to Unpaid',
+      body: promoSummaryMsg,
+      category: 'Fee' as const,
+      audience: 'Students' as const,
+      departmentId: alertDept,
+      isPinned: true,
+      postedBy: admin.fullName,
+      createdAt: nowIso,
+    },
+    ...(dbObj.notices || []),
+  ].slice(0, 100);
+
+  let scheduledCount: number | undefined;
+  if (scope.autoAssignAndSchedule !== false && promotedCount > 0) {
+    const deptIds = Array.from(affectedDeptIds);
+    autoProvisionPromotedSubjectsAndMatchTeachers(dbObj, deptIds);
+    const curState = buildPublicAppState(dbObj);
+    const { timetable, verification } = generateTimetable({
+      departments: curState.state.departments,
+      semestersCount: curState.state.semestersCount,
+      teachers: curState.state.teachers,
+      rooms: curState.state.rooms,
+      subjects: curState.state.subjects,
+      timeSlots: getEffectiveTimeSlots(curState.state),
+      seed: Date.now() % 1000000,
+    });
+    dbObj.timetable = timetable;
+    dbObj.unscheduledSubjects = verification.unscheduledSubjects || [];
+    scheduledCount = timetable.length;
+  }
+
+  dbObj.settings.isWorkspaceEmptyCleared = true;
+  bumpVersion(dbObj);
+  appendAuditLog(
+    dbObj,
+    admin,
+    'PROMOTE_STUDENTS',
+    'students',
+    `Promoted ${promotedCount} student(s) (fee reset to Unpaid), marked ${graduatedCount} Graduated/Alumni, sent ${newLogs.length} notifications.${typeof scheduledCount === 'number' ? ` Generated ${scheduledCount} clash-free timetable slot(s).` : ''}`,
+    null,
+    alertDept
+  );
+  saveLocalDb(dbObj, 'notifications');
+
+  return {
+    ok: true,
+    promotedCount,
+    graduatedCount,
+    notifiedCount: newLogs.length,
+    scheduledCount,
+    ...buildPublicAppState(dbObj),
+  };
 }
 
 export async function createStudentApi(
@@ -8320,6 +8923,25 @@ export async function autoGenerateExamDatesheetApi(
     dbObj.notificationLogs = [...logs, ...dbObj.notificationLogs].slice(0, 600);
   }
 
+  // Send urgent "Fee Not Paid" alert to all unpaid students in scope when Midterm/Final datesheet is published
+  const unpaidScoped = (dbObj.students || []).filter(
+    (s) =>
+      s.feeStatus !== 'Paid' &&
+      s.status !== 'Graduated' &&
+      (payload.departmentId && payload.departmentId !== 'all'
+        ? s.departmentId === payload.departmentId
+        : true)
+  );
+  if (unpaidScoped.length > 0) {
+    dispatchUnpaidExamFeeAlerts(
+      dbObj,
+      admin,
+      unpaidScoped,
+      `${payload.examType || 'Final'} Exam Datesheet`,
+      nowIso
+    );
+  }
+
   const scopedDeptId = payload.departmentId && payload.departmentId !== 'all' ? payload.departmentId : null;
   const examAutoMsg = `OFFICIAL EXAM DATESHEET & SEATING PLAN (${payload.examType || 'Final'}): ${generated.exams.length} clash-free exam papers starting ${payload.startDate || '2026-12-14'}. Unlocked for ${paidStudents.length} Fee-Paid students (${skippedUnpaidCount} Unpaid restricted).`;
   dbObj.mobileAlerts = [
@@ -8974,6 +9596,20 @@ export async function saveClassMediaDocumentApi(
 
   if (logs.length > 0) {
     dbObj.notificationLogs = [...logs, ...dbObj.notificationLogs].slice(0, 600);
+  }
+
+  // Send urgent "Fee Not Paid" alert to unpaid students whenever an Exam Date Sheet PDF/Image is uploaded
+  if (payload.kind === 'exam_datesheet') {
+    const unpaidCohort = cohortStudents.filter((s) => s.feeStatus !== 'Paid' && s.status !== 'Graduated');
+    if (unpaidCohort.length > 0) {
+      dispatchUnpaidExamFeeAlerts(
+        dbObj,
+        admin,
+        unpaidCohort,
+        `${media.examType || 'Exam'} Date Sheet (${media.title})`,
+        nowIso
+      );
+    }
   }
 
   bumpVersion(dbObj);
