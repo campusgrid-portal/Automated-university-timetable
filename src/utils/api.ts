@@ -86,6 +86,7 @@ import {
   buildErpSeedData,
   getRichUniversitySeed,
 } from './seedData';
+import { injectBsit5eIntoDatabase } from './bsit5eData';
 import { createInitialDemoState } from './storage';
 
 export const LOCAL_DB_STORAGE_KEY = 'campusgrid_local_db_v5';
@@ -161,6 +162,7 @@ interface StoredUniversitySettings {
   semesterEndDate?: string;
   saasPlan?: SaasPlanConfig;
   isWorkspaceEmptyCleared?: boolean;
+  bsit5eSeeded?: boolean;
   stateVersion: number;
   updatedAt: string;
 }
@@ -825,6 +827,37 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
   if (!Array.isArray(dbObj.examMedia)) {
     dbObj.examMedia = [];
     dirty = true;
+  }
+
+  // One-time non-destructive injection of BSIT-5E real class timetable, rooms/CLab-04,
+  // 7 instructors, 21 real students (17 Paid, 4 Unpaid), 200 teachers, 2+ sections/class,
+  // and 40+ demo students in other sections alongside existing university demo data.
+  if (!dbObj.settings.isWorkspaceEmptyCleared && !dbObj.settings.bsit5eSeeded) {
+    const sc = dbObj.settings.shiftConfig;
+    if (sc && sc.morningStart === '08:30' && sc.morningEnd === '12:00') {
+      sc.morningEnd = '13:30';
+      if (sc.eveningStart === '13:00') sc.eveningStart = '13:30';
+      if (sc.eveningEnd === '16:30') sc.eveningEnd = '17:40';
+    }
+    const defaultStudentHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
+    dbObj.students = Array.isArray(dbObj.students) ? dbObj.students : [];
+    const bsitResult = injectBsit5eIntoDatabase({
+      departments: dbObj.departments,
+      classes: dbObj.classes,
+      sections: dbObj.sections,
+      teachers: dbObj.teachers,
+      rooms: dbObj.rooms,
+      subjects: dbObj.subjects,
+      timetable: dbObj.timetable,
+      students: dbObj.students,
+      defaultStudentPasswordHash: defaultStudentHash,
+    });
+    dbObj.settings.bsit5eSeeded = true;
+    if (bsitResult.changed) {
+      dirty = true;
+    } else {
+      dirty = true;
+    }
   }
 
   return dirty;
@@ -3501,8 +3534,13 @@ export async function generateTimetableApi(
     return true;
   };
 
+  const subjectById = new Map(current.state.subjects.map((s) => [s.id, s]));
   const lockedEntries = current.state.timetable
-    .filter((e) => !isEntryInScope(e))
+    .filter(
+      (e) =>
+        !isEntryInScope(e) ||
+        String(subjectById.get(e.subjectId)?.code || '').trim().toUpperCase() === 'BREAK'
+    )
     .map((e) => ({
       ...e,
       section: normalizeSectionName(e.section),
@@ -7701,8 +7739,14 @@ function autoProvisionPromotedSubjectsAndMatchTeachers(
     }
   }
 
-  // 2. Match unassigned subjects to teachers using saved Preferred Subjects (1st > 2nd > 3rd > rest)
-  const normKey = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  // 2. Match unassigned subjects to teachers across ALL departments using saved Preferred Subjects (exact > partial, 1st > 2nd > 3rd > rest)
+  const normKey = (v: string) =>
+    v
+      .trim()
+      .toLowerCase()
+      .replace(/&/g, ' and ')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
   const teacherLoad = new Map<string, number>();
   for (const sub of dbObj.subjects) {
     if (sub.teacherId && sub.teacherId !== '__TBA__') {
@@ -7712,7 +7756,12 @@ function autoProvisionPromotedSubjectsAndMatchTeachers(
 
   let matchedTeachersCount = 0;
   for (const sub of dbObj.subjects) {
-    if (deptFilter && !deptFilter.has(sub.departmentId)) continue;
+    if (
+      deptFilter &&
+      !Array.from(deptFilter).some((id) => isSubjectAssignedToDepartment(sub, id))
+    ) {
+      continue;
+    }
     const hasValidTeacher = Boolean(
       sub.teacherId &&
         sub.teacherId !== '__TBA__' &&
@@ -7725,6 +7774,7 @@ function autoProvisionPromotedSubjectsAndMatchTeachers(
     const subCodeKey = normKey(sub.code);
     const subReq = sub.lecturesPerWeek || 3;
 
+    // Search across ALL university departments (do NOT block by home department mismatch)
     const eligible = dbObj.teachers.filter((t) => {
       const tShift = normalizeTeacherShift(t.shift);
       return tShift === 'Both' || tShift === subShift;
@@ -7745,19 +7795,32 @@ function autoProvisionPromotedSubjectsAndMatchTeachers(
         .filter(Boolean);
 
       let score = 0;
-      const choiceIdx = orderedChoices.findIndex(
-        (pref) =>
-          pref === subNameKey ||
-          pref === subCodeKey ||
-          (pref.length >= 4 && subNameKey.includes(pref)) ||
-          (subNameKey.length >= 4 && pref.includes(subNameKey))
+      const exactIdx = orderedChoices.findIndex(
+        (pref) => pref === subNameKey || pref === subCodeKey
       );
+      const partialIdx =
+        exactIdx !== -1
+          ? -1
+          : orderedChoices.findIndex(
+              (pref) =>
+                (pref.length >= 4 && subNameKey.includes(pref)) ||
+                (subNameKey.length >= 4 && pref.includes(subNameKey))
+            );
+      const choiceIdx = exactIdx !== -1 ? exactIdx : partialIdx;
+      const isExactMatch = exactIdx !== -1;
+
       if (choiceIdx === 0) score += 1000;
       else if (choiceIdx === 1) score += 750;
       else if (choiceIdx === 2) score += 550;
       else if (choiceIdx >= 3) score += 350;
 
-      if (t.departmentId === sub.departmentId) score += 150;
+      if (isExactMatch) score += 250;
+
+      // Cross-department preference matches MUST never be blocked or outranked by home-dept mismatch.
+      // Use home department as a tie-breaker when preference rank matches, or fallback when no teacher preferred this subject.
+      if (t.departmentId === sub.departmentId) {
+        score += choiceIdx !== -1 ? 15 : 150;
+      }
 
       const maxWeek = t.maxLecturesPerWeek ?? (t.shift === 'Both' ? 16 : 12);
       const curLoad = teacherLoad.get(t.id) || 0;

@@ -289,6 +289,7 @@ function buildCohortDayPlans(
         // regardless of parentDepartmentId, subjectCategory, or course code prefix.
         const semShiftSubjects = subjects.filter(
           (s) =>
+            String(s.code || '').trim().toUpperCase() !== 'BREAK' &&
             isSubjectAssignedToDepartment(s, dept.id) &&
             (Number(s.semester) || 1) === sem &&
             (String(s.shift || 'Morning').trim().toLowerCase() === shift.toLowerCase())
@@ -1272,6 +1273,7 @@ export function generateTimetable(params: {
     for (const dept of departments) {
       const deptSubs = subjects.filter((s) => isSubjectAssignedToDepartment(s, dept.id));
       for (const sub of deptSubs) {
+        if (String(sub.code || '').trim().toUpperCase() === 'BREAK') continue;
         const expected = Math.max(1, sub.lecturesPerWeek || 1);
         const expectedLabs = sub.isLab
           ? Math.max(0, Math.min(expected, Math.round(sub.labHoursPerWeek ?? expected)))
@@ -1453,6 +1455,7 @@ export function verifyTimetable(params: {
 
   for (const entry of timetable) {
     const subForCohort = subjectMap.get(entry.subjectId);
+    if (String(subForCohort?.code || '').trim().toUpperCase() === 'BREAK') continue;
     const sameDeptCohort = subForCohort?.departmentId === entry.departmentId;
     const cohortKey = getCohortKey({
       departmentId: entry.departmentId,

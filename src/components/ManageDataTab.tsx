@@ -3727,14 +3727,56 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 />
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Department (Home Department)
+                  </label>
+                  <select
+                    value={tDept}
+                    disabled={Boolean(scopedDeptIds && scopedDeptIds.length === 1)}
+                    onChange={(e) => setTDept(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] disabled:bg-slate-100 disabled:opacity-70 focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    {visibleDepartments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Teaching Shift
+                  </label>
+                  <select
+                    value={tShift}
+                    onChange={(e) => {
+                      const nextShift = e.target.value as TeacherShift;
+                      setTShift(nextShift);
+                      if (!teacherModal.editing) {
+                        setTMax(nextShift === 'Both' ? 4 : 3);
+                        setTMaxWeek(nextShift === 'Both' ? 16 : 12);
+                      }
+                    }}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    <option value="Morning">Morning Shift</option>
+                    <option value="Evening">Evening Shift</option>
+                    <option value="Both">Morning &amp; Evening</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <label className="block text-xs font-extrabold text-[#0F294A]">
-                      Preferred Subjects (Reused Across Semesters)
+                      Which Subjects Do You Want to Teach? (Reused Across Semesters)
                     </label>
                     <p className="text-[11px] text-slate-600">
-                      Pick 1st, 2nd &amp; 3rd subject choices from the department (no class/section selection required). Saved permanently.
+                      Pick 1st, 2nd &amp; 3rd subject choices (toggle &quot;Show All Departments&quot; for cross-department subjects). Saved permanently.
                     </p>
                   </div>
                   <button
@@ -3742,7 +3784,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     onClick={() => setTShowAllDeptSubjects((prev) => !prev)}
                     className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-[#0F294A] hover:border-[#1D4ED8] cursor-pointer"
                   >
-                    {tShowAllDeptSubjects ? 'Dept Only' : 'All Depts'}
+                    {tShowAllDeptSubjects ? 'Dept Only' : 'Show All Departments'}
                   </button>
                 </div>
 
@@ -3861,48 +3903,6 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                     ))}
                   </div>
                 )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Department
-                  </label>
-                  <select
-                    value={tDept}
-                    disabled={Boolean(scopedDeptIds && scopedDeptIds.length === 1)}
-                    onChange={(e) => setTDept(e.target.value)}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] disabled:bg-slate-100 disabled:opacity-70 focus:border-[#1D4ED8] focus:outline-none"
-                  >
-                    {visibleDepartments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Teaching Shift
-                  </label>
-                  <select
-                    value={tShift}
-                    onChange={(e) => {
-                      const nextShift = e.target.value as TeacherShift;
-                      setTShift(nextShift);
-                      if (!teacherModal.editing) {
-                        setTMax(nextShift === 'Both' ? 4 : 3);
-                        setTMaxWeek(nextShift === 'Both' ? 16 : 12);
-                      }
-                    }}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
-                  >
-                    <option value="Morning">Morning Shift</option>
-                    <option value="Evening">Evening Shift</option>
-                    <option value="Both">Morning &amp; Evening</option>
-                  </select>
-                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

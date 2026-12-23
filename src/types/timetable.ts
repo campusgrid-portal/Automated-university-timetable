@@ -24,9 +24,9 @@ export interface ShiftConfig {
 
 export const DEFAULT_SHIFT_CONFIG: ShiftConfig = {
   morningStart: '08:30',
-  morningEnd: '12:00',
-  eveningStart: '13:00',
-  eveningEnd: '16:30',
+  morningEnd: '13:30',
+  eveningStart: '13:30',
+  eveningEnd: '17:40',
   lectureDurationMinutes: 50,
   breakMinutes: 0,
   maxSectionCapacity: 40,
@@ -450,6 +450,7 @@ export interface AdmissionApplication {
 export interface StudentAccount {
   id: string;
   rollNumber: string;
+  studentNumber?: string;
   trackingId?: string;
   name: string;
   fatherName?: string;

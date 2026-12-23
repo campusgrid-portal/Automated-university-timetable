@@ -531,12 +531,62 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
               />
             </div>
 
-            {/* Q3: Department Subject Preferences (1st, 2nd, 3rd Choice — Reused Across Semesters) */}
+            {/* Q3 & Q4: Department (Home Department) & Teaching Shift */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
+                <label
+                  htmlFor="intake-dept"
+                  className="block text-sm font-extrabold text-[#0F294A]"
+                >
+                  3. Department (Home Department) <span className="text-rose-600">*</span>
+                </label>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Select your parent department first for university records.
+                </p>
+                <select
+                  id="intake-dept"
+                  value={departmentId}
+                  onChange={(e) => setDepartmentId(e.target.value)}
+                  className="mt-3 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                >
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
+                <label
+                  htmlFor="intake-shift"
+                  className="block text-sm font-extrabold text-[#0F294A]"
+                >
+                  4. Teaching Shift <span className="text-rose-600">*</span>
+                </label>
+                <select
+                  id="intake-shift"
+                  value={shift}
+                  onChange={(e) => setShift(e.target.value as TeacherShift)}
+                  className="mt-3 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
+                >
+                  <option value="Morning">
+                    Morning ({getShiftTimeWindowLabel('Morning', getEffectiveTimeSlots(state), state.shiftConfig)})
+                  </option>
+                  <option value="Evening">
+                    Evening ({getShiftTimeWindowLabel('Evening', getEffectiveTimeSlots(state), state.shiftConfig)})
+                  </option>
+                  <option value="Both">Both Shifts (Morning &amp; Evening)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Q5: Subject Preferences (1st, 2nd, 3rd Choice — Reused Across Semesters) */}
             <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-sm font-extrabold text-[#0F294A]">
-                    3. Preferred Subjects from Your Department
+                    5. Which Subjects Do You Want to Teach?
                   </p>
                   <p className="mt-0.5 text-xs text-slate-500">
                     Choose your 1st, 2nd, and 3rd preferred subjects (no need to pick specific classes or sections). These stay saved permanently across future semesters.
@@ -630,53 +680,6 @@ export const TeacherIntakeForm: React.FC<TeacherIntakeFormProps> = ({
                     ))}
                   </div>
                 )}
-              </div>
-            </div>
-
-            {/* Q4 & Q5: Department & Shift */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
-                <label
-                  htmlFor="intake-dept"
-                  className="block text-sm font-extrabold text-[#0F294A]"
-                >
-                  4. Department <span className="text-rose-600">*</span>
-                </label>
-                <select
-                  id="intake-dept"
-                  value={departmentId}
-                  onChange={(e) => setDepartmentId(e.target.value)}
-                  className="mt-3 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
-                >
-                  {departments.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.code})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="rounded-2xl border border-[#CBD5E1] bg-white p-5 shadow-sm">
-                <label
-                  htmlFor="intake-shift"
-                  className="block text-sm font-extrabold text-[#0F294A]"
-                >
-                  5. Teaching Shift <span className="text-rose-600">*</span>
-                </label>
-                <select
-                  id="intake-shift"
-                  value={shift}
-                  onChange={(e) => setShift(e.target.value as TeacherShift)}
-                  className="mt-3 w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
-                >
-                  <option value="Morning">
-                    Morning ({getShiftTimeWindowLabel('Morning', getEffectiveTimeSlots(state), state.shiftConfig)})
-                  </option>
-                  <option value="Evening">
-                    Evening ({getShiftTimeWindowLabel('Evening', getEffectiveTimeSlots(state), state.shiftConfig)})
-                  </option>
-                  <option value="Both">Both Shifts (Morning &amp; Evening)</option>
-                </select>
               </div>
             </div>
 

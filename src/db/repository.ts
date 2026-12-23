@@ -78,6 +78,7 @@ import {
   type DatasetEntityCategory,
 } from '../utils/datasetImporter.ts';
 import { buildErpSeedData, getRichUniversitySeed } from '../utils/seedData.ts';
+import { injectBsit5eIntoDatabase } from '../utils/bsit5eData.ts';
 
 const SEMESTERS_COUNT = 8;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -196,6 +197,7 @@ interface StoredUniversitySettings {
   semesterEndDate?: string;
   saasPlan?: SaasPlanConfig;
   isWorkspaceEmptyCleared?: boolean;
+  bsit5eSeeded?: boolean;
   stateVersion: number;
   updatedAt: string;
 }
@@ -650,6 +652,30 @@ function syncAdminAndCohortMigrations(dbObj: CampusGridDatabase): boolean {
   }
   if (!Array.isArray(dbObj.examMedia)) {
     dbObj.examMedia = [];
+    dirty = true;
+  }
+
+  if (!dbObj.settings.isWorkspaceEmptyCleared && !dbObj.settings.bsit5eSeeded) {
+    const sc = dbObj.settings.shiftConfig;
+    if (sc && sc.morningStart === '08:30' && sc.morningEnd === '12:00') {
+      sc.morningEnd = '13:30';
+      if (sc.eveningStart === '13:00') sc.eveningStart = '13:30';
+      if (sc.eveningEnd === '16:30') sc.eveningEnd = '17:40';
+    }
+    const defHash = hashPasswordScrypt(DEFAULT_STUDENT_PASSWORD_HINT);
+    dbObj.students = Array.isArray(dbObj.students) ? dbObj.students : [];
+    injectBsit5eIntoDatabase({
+      departments: dbObj.departments,
+      classes: dbObj.classes,
+      sections: dbObj.sections,
+      teachers: dbObj.teachers,
+      rooms: dbObj.rooms,
+      subjects: dbObj.subjects,
+      timetable: dbObj.timetable,
+      students: dbObj.students,
+      defaultStudentPasswordHash: defHash,
+    });
+    dbObj.settings.bsit5eSeeded = true;
     dirty = true;
   }
 
