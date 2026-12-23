@@ -86,7 +86,7 @@ import {
   buildErpSeedData,
   getRichUniversitySeed,
 } from './seedData';
-import { injectBsit5eIntoDatabase } from './bsit5eData';
+import { BSIT5E_STUDENTS, injectBsit5eIntoDatabase } from './bsit5eData';
 import { createInitialDemoState } from './storage';
 
 export const LOCAL_DB_STORAGE_KEY = 'campusgrid_local_db_v5';
@@ -6905,26 +6905,104 @@ export async function runMeritSelectionApi(
   };
 }
 
+function matchesStudentIdentifier(
+  s: {
+    rollNumber?: string;
+    rollNo?: string;
+    roll_number?: string;
+    studentNumber?: string;
+    studentNo?: string;
+    trackingId?: string;
+    email?: string;
+  },
+  normalizedQuery: string
+): boolean {
+  if (!normalizedQuery) return false;
+  const candidates = [
+    s.rollNumber,
+    s.rollNo,
+    s.roll_number,
+    s.studentNumber,
+    s.studentNo,
+    s.trackingId,
+    s.email,
+  ];
+  return candidates.some(
+    (val) => typeof val === 'string' && val.trim().toLowerCase() === normalizedQuery
+  );
+}
+
 export async function loginStudentApi(payload: {
   identifier: string;
   password: string;
+  fallbackStudents?: StudentAccount[];
 }): Promise<{
   token: string;
   student: StudentAccount;
   departmentName: string;
 }> {
   const dbObj = getLocalDb();
-  const q = payload.identifier.trim().toLowerCase();
+  const q = String(payload.identifier || '').trim().toLowerCase();
   if (!q || !payload.password) {
     throw new Error('Student Roll Number (or Email) and password are required.');
   }
-  const found = (dbObj.students || []).find(
-    (s) => s.rollNumber.toLowerCase() === q || s.email.toLowerCase() === q
+
+  dbObj.students = Array.isArray(dbObj.students) ? dbObj.students : [];
+  let found = dbObj.students.find((s) =>
+    matchesStudentIdentifier(s, q)
   );
+
+  // If the React UI snapshot (e.g. Quick Account Fill pill) held a student that was not yet flushed
+  // into localStorage (e.g. due to quota on large 7,000+ student datasets), register & match it cleanly.
+  if (!found && Array.isArray(payload.fallbackStudents) && payload.fallbackStudents.length > 0) {
+    const fbMatch = payload.fallbackStudents.find((s) =>
+      matchesStudentIdentifier(s, q)
+    );
+    if (fbMatch) {
+      const hydrated: StoredStudentRecord = {
+        ...fbMatch,
+        passwordHash: hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT),
+      };
+      dbObj.students.push(hydrated);
+      found = hydrated;
+    }
+  }
+
+  // Always allow the 21 real BSIT-5E (BSITM2-F26-*) students to authenticate cleanly even if an imported
+  // dataset (like live-db.json with 7,040 23F-* records) replaced localStorage earlier.
+  if (!found) {
+    const bsitMatch = BSIT5E_STUDENTS.find((s) =>
+      matchesStudentIdentifier(s, q)
+    );
+    if (bsitMatch) {
+      const defaultStudentHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
+      injectBsit5eIntoDatabase({
+        departments: dbObj.departments,
+        classes: dbObj.classes,
+        sections: dbObj.sections,
+        teachers: dbObj.teachers,
+        rooms: dbObj.rooms,
+        subjects: dbObj.subjects,
+        timetable: dbObj.timetable,
+        students: dbObj.students,
+        defaultStudentPasswordHash: defaultStudentHash,
+      });
+      found = dbObj.students.find((s) =>
+        matchesStudentIdentifier(s, q)
+      );
+    }
+  }
+
   if (!found) {
     throw new Error('Student Roll Number or Email not found.');
   }
-  if (!verifyPasswordLocal(payload.password, found.passwordHash)) {
+
+  if (!found.passwordHash || found.passwordHash.startsWith('scrypt:')) {
+    if (payload.password !== DEFAULT_STUDENT_PASSWORD_HINT) {
+      throw new Error(`Invalid password. Demo student password is ${DEFAULT_STUDENT_PASSWORD_HINT}`);
+    }
+    found.passwordHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
+  } else if (!verifyPasswordLocal(payload.password, found.passwordHash)) {
     throw new Error(`Invalid password. Demo student password is ${DEFAULT_STUDENT_PASSWORD_HINT}`);
   }
 
@@ -6954,10 +7032,11 @@ export async function fetchStudentPortalDataApi(params: {
   rollNumber?: string;
 }): Promise<{ portal: StudentPortalData }> {
   const dbObj = getLocalDb();
+  const qRoll = String(params.rollNumber || '').trim().toLowerCase();
   const found = (dbObj.students || []).find(
     (s) =>
       (params.studentId && s.id === params.studentId) ||
-      (params.rollNumber && s.rollNumber.toLowerCase() === params.rollNumber.toLowerCase())
+      (qRoll && matchesStudentIdentifier(s, qRoll))
   );
   if (!found) {
     throw new Error('Student profile not found. Please sign in again.');

@@ -250,6 +250,7 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
       const res = await loginStudentApi({
         identifier: studentIdentifier.trim(),
         password: studentPassword,
+        fallbackStudents: state.students,
       });
       onAuthenticated({
         role: 'student',
@@ -412,7 +413,7 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                       setStudentIdentifier(e.target.value);
                       setStudentError(null);
                     }}
-                    placeholder="e.g. BSCS-F26-001"
+                    placeholder="e.g. BSITM2-F26-18, Student No, Tracking ID, or Email"
                     className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 focus:outline-none"
                   />
                 </div>
@@ -462,7 +463,7 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            setStudentIdentifier(quickPaidStudent.rollNumber);
+                            setStudentIdentifier(quickPaidStudent.rollNumber.trim());
                             setStudentPassword('Student@123');
                             setStudentError(null);
                           }}
@@ -475,7 +476,7 @@ export const RoleAccessScreen: React.FC<RoleAccessScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            setStudentIdentifier(quickUnpaidStudent.rollNumber);
+                            setStudentIdentifier(quickUnpaidStudent.rollNumber.trim());
                             setStudentPassword('Student@123');
                             setStudentError(null);
                           }}

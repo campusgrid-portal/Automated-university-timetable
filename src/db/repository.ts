@@ -3524,10 +3524,19 @@ export async function loginStudentInDb(params: {
   | { ok: false; status: number; error: string }
 > {
   const dbObj = await getDb();
-  const q = params.identifier.trim().toLowerCase();
-  const found = (dbObj.students || []).find(
-    (s) => s.rollNumber.toLowerCase() === q || s.email.toLowerCase() === q
-  );
+  const q = String(params.identifier || '').trim().toLowerCase();
+  const found = (dbObj.students || []).find((s) => {
+    const rec = s as StudentAccount & { rollNo?: string; roll_number?: string; studentNo?: string };
+    return [
+      rec.rollNumber,
+      rec.rollNo,
+      rec.roll_number,
+      rec.studentNumber,
+      rec.studentNo,
+      rec.trackingId,
+      rec.email,
+    ].some((v) => typeof v === 'string' && v.trim().toLowerCase() === q);
+  });
   if (!found) {
     return { ok: false, status: 401, error: 'Student Roll Number or Email not found.' };
   }
@@ -3570,7 +3579,20 @@ export async function resolveStudentSessionInDb(token: string): Promise<StudentA
 
 export async function getStudentPortalDataInDb(studentId: string): Promise<StudentPortalData | null> {
   const dbObj = await getDb();
-  const stu = (dbObj.students || []).find((s) => s.id === studentId || s.rollNumber === studentId);
+  const q = String(studentId || '').trim().toLowerCase();
+  const stu = (dbObj.students || []).find((s) => {
+    if (s.id === studentId) return true;
+    const rec = s as StudentAccount & { rollNo?: string; roll_number?: string; studentNo?: string };
+    return [
+      rec.rollNumber,
+      rec.rollNo,
+      rec.roll_number,
+      rec.studentNumber,
+      rec.studentNo,
+      rec.trackingId,
+      rec.email,
+    ].some((v) => typeof v === 'string' && v.trim().toLowerCase() === q);
+  });
   if (!stu) return null;
   const { passwordHash: _ignored, ...safeStudent } = stu;
   return buildStudentPortalSnapshot({
