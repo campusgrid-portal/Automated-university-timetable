@@ -28,6 +28,7 @@ import {
 } from '../types/timetable';
 import { getSafeExportPrefix } from '../utils/branding';
 import { formatRoomBlockFloor, normalizeQrToken } from '../utils/credentials';
+import { isBreakSubject } from '../utils/erpEngine';
 import {
   downloadExamDatesheetAsPdf,
   downloadTimetableAsImagePng,
@@ -111,11 +112,16 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
   const overallAttendancePct =
     totalAttendanceSessions > 0 ? Math.round((attendedSessions / totalAttendanceSessions) * 100) : 100;
 
-  const allottedCourses = courseRegistration?.courses ?? [];
+  const academicSubjects = subjects.filter((s) => !isBreakSubject(s));
+  const allottedCourses = (courseRegistration?.courses ?? []).filter((c) => {
+    const code = String(c.code || '').trim().toUpperCase();
+    const name = String(c.name || '').trim().toUpperCase();
+    return code !== 'BREAK' && !name.includes('JUMMAH BREAK');
+  });
   const totalAllottedCredits =
-    courseRegistration?.totalCredits ??
-    semesterPackage?.totalCreditHours ??
-    subjects.reduce((sum, s) => sum + (s.creditHours ?? Math.max(1, s.lecturesPerWeek || 3)), 0);
+    allottedCourses.length > 0
+      ? allottedCourses.reduce((sum, c) => sum + (Number(c.creditHours) || 0), 0)
+      : academicSubjects.reduce((sum, s) => sum + (s.creditHours ?? Math.max(1, s.lecturesPerWeek || 3)), 0);
 
   const handleQrSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -623,16 +629,16 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
           <div className="border-b border-slate-200 bg-[#F8FAFC] px-5 py-3 flex items-center gap-2">
             <BookOpen className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
             <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
-              Assigned Subjects &amp; Teachers ({subjects.length})
+              Assigned Subjects &amp; Teachers ({academicSubjects.length})
             </h3>
           </div>
           <div className="divide-y divide-slate-200">
-            {subjects.length === 0 ? (
+            {academicSubjects.length === 0 ? (
               <div className="p-6 text-center text-xs font-medium text-slate-500">
                 No subjects assigned to your class &amp; section yet.
               </div>
             ) : (
-              subjects.map((sub) => {
+              academicSubjects.map((sub) => {
                 const t = teachers.find((x) => x.id === sub.teacherId) || teacherMap.get(sub.teacherId);
                 return (
                   <div key={sub.id} className="px-5 py-3 flex items-center justify-between gap-2 text-xs">
@@ -658,7 +664,7 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
           <div className="border-b border-slate-200 bg-[#F8FAFC] px-5 py-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-sm font-extrabold text-[#0F294A]">
-                Weekly Lectures ({timetable.length})
+                Weekly Lectures ({timetable.filter((e) => !isBreakSubject(subjectMap.get(e.subjectId))).length})
               </h3>
               <p className="text-[11px] font-semibold text-slate-500">
                 {student.shift} Shift · {activeShiftWindow}
@@ -672,37 +678,72 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
               Notices ({notices.length})
             </button>
           </div>
-          <div className="divide-y divide-slate-200 max-h-72 overflow-y-auto">
+          <div className="divide-y divide-slate-200 max-h-80 overflow-y-auto">
             {timetable.length === 0 ? (
               <div className="p-6 text-center text-xs font-medium text-slate-500">
                 No lectures scheduled for your section yet. Check back once the timetable is published.
               </div>
             ) : (
-              timetable.slice(0, 8).map((entry) => {
-                const sub = subjectMap.get(entry.subjectId);
-                const rm = roomMap.get(entry.roomId);
-                const sl = slotMap.get(entry.slotIndex);
-                return (
-                  <div key={entry.id} className="px-5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                    <div>
-                      <p className="font-bold text-[#0F294A]">
-                        {entry.day} · {sl?.label || `Slot ${entry.slotIndex + 1}`}
-                      </p>
-                      <p className="text-[11px] text-slate-600">
-                        {sub?.code} {sub?.name}
-                      </p>
-                    </div>
-                    <span className="font-mono text-[11px] font-bold text-slate-700 text-right">
-                      {rm?.code || entry.roomId}
-                      {rm ? (
-                        <span className="ml-1 font-sans text-[10px] font-semibold text-slate-500">
-                          • {formatRoomBlockFloor(rm)}
+              [...timetable]
+                .sort((a, b) => {
+                  const dayOrder: Record<string, number> = {
+                    Monday: 0,
+                    Tuesday: 1,
+                    Wednesday: 2,
+                    Thursday: 3,
+                    Friday: 4,
+                  };
+                  return (dayOrder[a.day] ?? 9) - (dayOrder[b.day] ?? 9) || a.slotIndex - b.slotIndex;
+                })
+                .map((entry) => {
+                  const sub = subjectMap.get(entry.subjectId) || state.subjects.find((s) => s.id === entry.subjectId);
+                  const rm = roomMap.get(entry.roomId);
+                  const sl = slotMap.get(entry.slotIndex);
+                  const isBreakSlot =
+                    isBreakSubject(sub) ||
+                    entry.subjectId === 'sub-bsit5e-break' ||
+                    (entry.day === 'Friday' && entry.slotIndex === 5 && !sub?.code);
+                  if (isBreakSlot) {
+                    return (
+                      <div
+                        key={entry.id}
+                        className="px-5 py-2.5 flex items-center justify-between gap-2 text-xs bg-amber-50/80 border-l-4 border-l-amber-500"
+                      >
+                        <div>
+                          <p className="font-bold text-amber-900">
+                            {entry.day} · {sl?.label || '12:40–01:30'} • JUMMAH BREAK
+                          </p>
+                          <p className="text-[11px] font-medium text-amber-700">
+                            Non-academic prayer break
+                          </p>
+                        </div>
+                        <span className="rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold uppercase text-amber-900">
+                          Break
                         </span>
-                      ) : null}
-                    </span>
-                  </div>
-                );
-              })
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={entry.id} className="px-5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <p className="font-bold text-[#0F294A]">
+                          {entry.day} · {sl?.label || `Slot ${entry.slotIndex + 1}`}
+                        </p>
+                        <p className="text-[11px] text-slate-600">
+                          {sub?.code} {sub?.name}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] font-bold text-slate-700 text-right">
+                        {rm?.code || entry.roomId}
+                        {rm ? (
+                          <span className="ml-1 font-sans text-[10px] font-semibold text-slate-500">
+                            • {formatRoomBlockFloor(rm)}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  );
+                })
             )}
           </div>
         </section>
@@ -764,7 +805,7 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
                       </tr>
                     );
                   })
-                : subjects.map((sub) => {
+                : academicSubjects.map((sub) => {
                     const labH = sub.isLab ? sub.labHoursPerWeek ?? sub.lecturesPerWeek : 0;
                     const theoryH = Math.max(0, sub.lecturesPerWeek - labH);
                     const ch = sub.creditHours ?? Math.max(1, sub.lecturesPerWeek || 3);

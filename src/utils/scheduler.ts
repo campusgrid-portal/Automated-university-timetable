@@ -106,6 +106,66 @@ function getCohortKey(item: {
 
 const SHIFTS: ShiftType[] = ['Morning', 'Evening'];
 
+export const JUMMAH_BREAK_START_MIN = 12 * 60 + 40; // 12:40 PM
+export const JUMMAH_BREAK_END_MIN = 14 * 60; // 02:00 PM
+
+export function isBreakLikeSubject(sub?: Partial<Subject> | null): boolean {
+  if (!sub) return false;
+  const code = String(sub.code || '').trim().toUpperCase();
+  const name = String(sub.name || '').trim().toUpperCase();
+  const rawType = String((sub as { type?: string }).type || '').trim().toUpperCase();
+  return code === 'BREAK' || rawType === 'BREAK' || name.includes('JUMMAH BREAK');
+}
+
+export function parseTimeToMinutes(raw: string, fallbackShift?: ShiftType): number | null {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return null;
+  const match = /^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/.exec(s);
+  if (!match) return null;
+  let hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || mm < 0 || mm > 59) return null;
+  const meridiem = match[3];
+  if (meridiem) {
+    if (hh < 1 || hh > 12) return null;
+    if (meridiem === 'AM') {
+      if (hh === 12) hh = 0;
+    } else if (meridiem === 'PM') {
+      if (hh !== 12) hh += 12;
+    }
+  } else {
+    if (hh < 0 || hh > 23) return null;
+    // Handle ambiguous 12-hour strings like "01:30" or "02:00" without AM/PM
+    if (hh >= 1 && hh <= 7 && fallbackShift !== 'Morning') {
+      hh += 12;
+    }
+  }
+  return hh * 60 + mm;
+}
+
+export function isFridayJummahBlockedSlot(
+  day: DayOfWeek | string,
+  slotIndex: number,
+  timeSlots: TimeSlot[] = TIME_SLOTS,
+  slotOverride?: TimeSlot
+): boolean {
+  if (String(day || '').trim().toLowerCase() !== 'friday') return false;
+  const slot = slotOverride ?? timeSlots.find((s) => s.index === slotIndex);
+  if (!slot) return false;
+  let startMin = parseTimeToMinutes(slot.startTime, slot.shift);
+  let endMin = parseTimeToMinutes(slot.endTime, slot.shift);
+  if ((startMin === null || endMin === null) && slot.label) {
+    const parts = slot.label.split(/[–-]/).map((p) => p.trim());
+    if (parts.length === 2) {
+      startMin = startMin ?? parseTimeToMinutes(parts[0], slot.shift);
+      endMin = endMin ?? parseTimeToMinutes(parts[1], slot.shift);
+    }
+  }
+  if (startMin === null || endMin === null) return false;
+  if (endMin <= startMin && endMin < 12 * 60) endMin += 12 * 60;
+  return startMin < JUMMAH_BREAK_END_MIN && endMin > JUMMAH_BREAK_START_MIN;
+}
+
 function getShiftSlotIndices(shift: ShiftType, timeSlots: TimeSlot[] = TIME_SLOTS): number[] {
   return timeSlots.filter((s) => s.shift === shift).map((s) => s.index);
 }
@@ -289,7 +349,7 @@ function buildCohortDayPlans(
         // regardless of parentDepartmentId, subjectCategory, or course code prefix.
         const semShiftSubjects = subjects.filter(
           (s) =>
-            String(s.code || '').trim().toUpperCase() !== 'BREAK' &&
+            !isBreakLikeSubject(s) &&
             isSubjectAssignedToDepartment(s, dept.id) &&
             (Number(s.semester) || 1) === sem &&
             (String(s.shift || 'Morning').trim().toLowerCase() === shift.toLowerCase())
@@ -588,6 +648,7 @@ export function findAlternativeSlotsForEntry(params: {
 
     for (const slot of shiftSlots) {
       if (day === entry.day && slot.index === entry.slotIndex) continue;
+      if (isFridayJummahBlockedSlot(day, slot.index, timeSlots, slot)) continue;
 
       if (hasAssignedTeacher && teacher && !isTeacherAvailableAt(teacher, day, slot.index, entry.shift)) {
         continue;
@@ -699,7 +760,10 @@ export function generateTimetable(params: {
   // Adaptive attempt budget prevents browser freezes on large 1,000+ subject imports
   // or mathematically room-constrained campuses while staying thorough for normal schedules.
   const operationalRoomCount = rooms.filter((r) => r.isOperational !== false).length;
-  const totalRequestedSessions = subjects.reduce((sum, s) => sum + Math.max(1, s.lecturesPerWeek || 1), 0);
+  const totalRequestedSessions = subjects.reduce(
+    (sum, s) => sum + (isBreakLikeSubject(s) ? 0 : Math.max(1, s.lecturesPerWeek || 1)),
+    0
+  );
   const totalRoomSlotCapacity = Math.max(1, operationalRoomCount * timeSlots.length * DAYS.length);
   const isSeverelyConstrained = totalRequestedSessions > totalRoomSlotCapacity;
   const maxAttempts =
@@ -797,7 +861,11 @@ export function generateTimetable(params: {
     };
 
     for (const plan of orderedPlans) {
-      const shiftSlots = plan.shift === 'Morning' ? morningSlots : eveningSlots;
+      const baseShiftSlots = plan.shift === 'Morning' ? morningSlots : eveningSlots;
+      const shiftSlots =
+        plan.day === 'Friday'
+          ? baseShiftSlots.filter((si) => !isFridayJummahBlockedSlot(plan.day, si, timeSlots))
+          : baseShiftSlots;
       const k = plan.sessions.length;
       if (k === 0) continue;
       if (k > shiftSlots.length) {
@@ -1125,6 +1193,7 @@ export function generateTimetable(params: {
                 ? 4
                 : 0;
             for (const slotIndex of shiftSlots) {
+              if (isFridayJummahBlockedSlot(day, slotIndex, timeSlots)) continue;
               if (cohortSlotBusy.has(`${plan.cohortKey}|${day}|${slotIndex}`)) continue;
               const adjacentBonus =
                 existingSlots.length === 0 ||
@@ -1309,7 +1378,7 @@ export function generateTimetable(params: {
     for (const dept of departments) {
       const deptSubs = subjects.filter((s) => isSubjectAssignedToDepartment(s, dept.id));
       for (const sub of deptSubs) {
-        if (String(sub.code || '').trim().toUpperCase() === 'BREAK') continue;
+        if (isBreakLikeSubject(sub)) continue;
         const expected = Math.max(1, sub.lecturesPerWeek || 1);
         const expectedLabs = sub.isLab
           ? Math.max(0, Math.min(expected, Math.round(sub.labHoursPerWeek ?? expected)))
@@ -1334,6 +1403,7 @@ export function generateTimetable(params: {
         const occupiedCohortSlots = occupiedSlotsByCohort.get(cohortKeyStr);
         const hasOpenSlotWithFreeLectureHall = DAYS.some((d) =>
           cohortSlotsInShift.some((si) => {
+            if (isFridayJummahBlockedSlot(d, si, timeSlots)) return false;
             if (occupiedCohortSlots?.has(`${d}|${si}`)) return false;
             const rBusy = roomBusy.get(`${d}|${si}`);
             return lectureHalls.some((lh) => !rBusy?.has(lh.id));
@@ -1482,7 +1552,7 @@ export function verifyTimetable(params: {
 
   for (const entry of timetable) {
     const subForCohort = subjectMap.get(entry.subjectId);
-    if (String(subForCohort?.code || '').trim().toUpperCase() === 'BREAK') continue;
+    if (isBreakLikeSubject(subForCohort)) continue;
     const sameDeptCohort = subForCohort?.departmentId === entry.departmentId;
     const cohortKey = getCohortKey({
       departmentId: entry.departmentId,
@@ -1706,7 +1776,13 @@ export function verifyTimetable(params: {
     if (entriesInDay.length <= 1) continue;
     const sorted = [...entriesInDay].sort((a, b) => a.slotIndex - b.slotIndex);
     for (let i = 1; i < sorted.length; i++) {
-      const gap = sorted[i].slotIndex - sorted[i - 1].slotIndex - 1;
+      let gap = 0;
+      for (let sIdx = sorted[i - 1].slotIndex + 1; sIdx < sorted[i].slotIndex; sIdx++) {
+        if (sorted[i].day === 'Friday' && isFridayJummahBlockedSlot('Friday', sIdx, timeSlots)) {
+          continue;
+        }
+        gap++;
+      }
       if (gap > 0) {
         freeGaps += gap;
         pushConflict({

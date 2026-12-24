@@ -71,6 +71,7 @@ import {
 } from '../utils/branding';
 import {
   getParentDepartmentLabel,
+  isBreakLikeSubject,
   isEntryLabSession,
   isSubjectAssignedToDepartment,
 } from '../utils/scheduler';
@@ -762,11 +763,12 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
 
   const scopedSubjectsList = useMemo(
     () =>
-      scopedDeptIds
+      (scopedDeptIds
         ? subjects.filter((s) =>
             scopedDeptIds.some((deptId) => isSubjectAssignedToDepartment(s, deptId))
           )
-        : subjects,
+        : subjects
+      ).filter((s) => !isBreakLikeSubject(s)),
     [subjects, scopedDeptIds]
   );
 
@@ -2620,14 +2622,15 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                       const isSel = activeSectionObj?.id === sec.id;
                       const secSubjects = subjects.filter(
                         (sub) =>
-                          sub.sectionId === sec.id ||
-                          (!sub.sectionId &&
-                            sub.classId === activeClassObj.id &&
-                            (sub.section || 'A') === sec.name) ||
-                          (isSubjectAssignedToDepartment(sub, activeClassObj.departmentId) &&
-                            sub.semester === activeClassObj.semester &&
-                            sub.shift === activeClassObj.shift &&
-                            (sub.section || 'A') === sec.name)
+                          !isBreakLikeSubject(sub) &&
+                          (sub.sectionId === sec.id ||
+                            (!sub.sectionId &&
+                              sub.classId === activeClassObj.id &&
+                              (sub.section || 'A') === sec.name) ||
+                            (isSubjectAssignedToDepartment(sub, activeClassObj.departmentId) &&
+                              sub.semester === activeClassObj.semester &&
+                              sub.shift === activeClassObj.shift &&
+                              (sub.section || 'A') === sec.name))
                       );
                       const secSessions = timetable.filter(
                         (e) =>
@@ -2697,14 +2700,15 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
             {activeSectionObj && (() => {
               const secSubjects = subjects.filter(
                 (sub) =>
-                  sub.sectionId === activeSectionObj.id ||
-                  (!sub.sectionId &&
-                    sub.classId === activeClassObj.id &&
-                    (sub.section || 'A') === activeSectionObj.name) ||
-                  (isSubjectAssignedToDepartment(sub, activeClassObj.departmentId) &&
-                    sub.semester === activeClassObj.semester &&
-                    sub.shift === activeClassObj.shift &&
-                    (sub.section || 'A') === activeSectionObj.name)
+                  !isBreakLikeSubject(sub) &&
+                  (sub.sectionId === activeSectionObj.id ||
+                    (!sub.sectionId &&
+                      sub.classId === activeClassObj.id &&
+                      (sub.section || 'A') === activeSectionObj.name) ||
+                    (isSubjectAssignedToDepartment(sub, activeClassObj.departmentId) &&
+                      sub.semester === activeClassObj.semester &&
+                      sub.shift === activeClassObj.shift &&
+                      (sub.section || 'A') === activeSectionObj.name))
               );
               const secEntries = timetable.filter(
                 (e) =>
@@ -3024,7 +3028,9 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                       const clsSections = sections
                         .filter((s) => s.classId === cls.id)
                         .sort((a, b) => a.name.localeCompare(b.name));
-                      const clsSubjectsCount = subjects.filter((s) => s.classId === cls.id).length;
+                      const clsSubjectsCount = subjects.filter(
+                        (s) => !isBreakLikeSubject(s) && s.classId === cls.id
+                      ).length;
                       return (
                         <tr key={cls.id} className="hover:bg-[#F8FAFC] transition-colors">
                           <td className="px-5 py-3.5">

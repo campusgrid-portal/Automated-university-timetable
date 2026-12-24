@@ -10,7 +10,11 @@ import {
   type ShiftType,
   type TimetableEntry,
 } from '../types/timetable';
-import { verifyTimetable } from './scheduler';
+import {
+  isBreakLikeSubject,
+  isFridayJummahBlockedSlot,
+  verifyTimetable,
+} from './scheduler';
 
 let workerConfigured = false;
 function ensurePdfWorker(): void {
@@ -849,6 +853,22 @@ export async function parseTimetableEntriesFromFile(
         });
       });
     }
+  }
+
+  const skippedJummahCount = rawEntries.filter((entry) => {
+    const sub = subjectById.get(entry.subjectId);
+    return !isBreakLikeSubject(sub) && isFridayJummahBlockedSlot(entry.day, entry.slotIndex, timeSlots);
+  }).length;
+  rawEntries = rawEntries.filter((entry) => {
+    const sub = subjectById.get(entry.subjectId);
+    if (isBreakLikeSubject(sub)) return false;
+    if (isFridayJummahBlockedSlot(entry.day, entry.slotIndex, timeSlots)) return false;
+    return true;
+  });
+  if (skippedJummahCount > 0) {
+    warnings.push(
+      `Skipped ${skippedJummahCount} session(s) overlapping Friday Jummah Prayer Break (12:40 PM – 02:00 PM).`
+    );
   }
 
   const verification = verifyTimetable({

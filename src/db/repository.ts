@@ -912,9 +912,17 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       hecCreditFormat: s.hecCreditFormat,
       theoryCredits: s.theoryCredits,
       labCredits: s.labCredits,
-      creditHours: s.creditHours,
+      creditHours:
+        String(s.code || '').trim().toUpperCase() === 'BREAK' ||
+        String(s.name || '').trim().toUpperCase().includes('JUMMAH BREAK')
+          ? 0
+          : s.creditHours,
       lecturesPerWeek: s.lecturesPerWeek,
-      teacherId: s.teacherId || '',
+      teacherId:
+        String(s.code || '').trim().toUpperCase() === 'BREAK' ||
+        String(s.name || '').trim().toUpperCase().includes('JUMMAH BREAK')
+          ? ''
+          : s.teacherId || '',
     }))
     .sort((a, b) => a.code.localeCompare(b.code));
 

@@ -56,12 +56,23 @@ export function normalizeShiftConfig(input?: Partial<ShiftConfig> | null): {
   };
 }
 
+export function isBreakSubject(sub?: Partial<Subject> | null): boolean {
+  if (!sub) return false;
+  const code = String(sub.code || '').trim().toUpperCase();
+  const name = String(sub.name || '').trim().toUpperCase();
+  const rawType = String((sub as { type?: string }).type || '').trim().toUpperCase();
+  return code === 'BREAK' || rawType === 'BREAK' || name.includes('JUMMAH BREAK');
+}
+
 export function getSubjectCreditBreakdown(sub: Partial<Subject>): {
   hecCreditFormat: string;
   theoryCredits: number;
   labCredits: number;
   creditHours: number;
 } {
+  if (isBreakSubject(sub)) {
+    return { hecCreditFormat: '0+0', theoryCredits: 0, labCredits: 0, creditHours: 0 };
+  }
   if (sub.hecCreditFormat && /^\d+\+\d+$/.test(sub.hecCreditFormat.trim())) {
     const [tStr, lStr] = sub.hecCreditFormat.trim().split('+');
     const theoryCredits = Math.max(0, Number(tStr) || 0);
@@ -1106,13 +1117,16 @@ export function buildStudentPortalSnapshot(params: {
           .sort((a, b) => a.slotIndex - b.slotIndex);
 
   const rawSubjects = params.subjects.filter(
-    (s) => matchesCohort(s) || registeredSubjectIds.has(s.id)
+    (s) => !isBreakSubject(s) && (matchesCohort(s) || registeredSubjectIds.has(s.id))
   );
   const classSubjects =
     rawSubjects.length > 0
       ? rawSubjects
       : params.subjects.filter(
-          (s) => s.departmentId === student.departmentId && s.semester === student.semester
+          (s) =>
+            !isBreakSubject(s) &&
+            s.departmentId === student.departmentId &&
+            s.semester === student.semester
         );
   const teacherIds = new Set(classSubjects.map((s) => s.teacherId).filter(Boolean));
   const classTeachers = params.teachers.filter((t) => teacherIds.has(t.id));

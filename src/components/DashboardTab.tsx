@@ -35,7 +35,7 @@ import type {
   DayOfWeek,
 } from '../types/timetable';
 import { getSafeExportPrefix } from '../utils/branding';
-import { computeIdleRoomsSnapshot, isSubjectAssignedToDepartment } from '../utils/scheduler';
+import { computeIdleRoomsSnapshot, isBreakLikeSubject, isSubjectAssignedToDepartment } from '../utils/scheduler';
 
 interface DashboardTabProps {
   state: AppState;
@@ -130,11 +130,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
   const scopedSubjects = useMemo(
     () =>
-      isAdmin
+      (isAdmin
         ? subjects.filter((s) =>
             activeScopeIds.some((deptId) => isSubjectAssignedToDepartment(s, deptId))
           )
-        : subjects,
+        : subjects
+      ).filter((s) => !isBreakLikeSubject(s)),
     [isAdmin, subjects, activeScopeIds]
   );
 

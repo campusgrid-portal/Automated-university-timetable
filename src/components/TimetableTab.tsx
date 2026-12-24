@@ -38,7 +38,9 @@ import {
   findAlternativeSlotsForEntry,
   getEffectiveTeacherLimits,
   getParentDepartmentLabel,
+  isBreakLikeSubject,
   isEntryLabSession,
+  isFridayJummahBlockedSlot,
   isSubjectAssignedToDepartment,
   isTeacherAvailableAt,
 } from '../utils/scheduler';
@@ -739,6 +741,12 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     const room = roomMap.get(targetRoomId);
     const sec = (rescheduleEntry.section || 'A').trim() || 'A';
 
+    if (isFridayJummahBlockedSlot(targetDay, targetSlotIndex, effectiveSlots)) {
+      warnings.push(
+        'Jummah Prayer Break (Friday 12:40 PM – 02:00 PM): lectures and labs cannot be scheduled during Jummah prayer time.'
+      );
+    }
+
     const tBusy = timetable.some(
       (e) =>
         e.id !== rescheduleEntry.id &&
@@ -803,7 +811,7 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
     }
 
     return warnings;
-  }, [rescheduleEntry, targetDay, targetSlotIndex, targetRoomId, timetable, subjectMap, teacherMap, roomMap]);
+  }, [rescheduleEntry, targetDay, targetSlotIndex, targetRoomId, timetable, subjectMap, teacherMap, roomMap, effectiveSlots]);
 
   const handlePrint = () => {
     window.print();
@@ -1637,6 +1645,26 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                       {visibleDays.map((day) => {
                         const entry = entryLookup.get(`${day}|${slot.index}`);
                         if (!entry) {
+                          if (isFridayJummahBlockedSlot(day, slot.index, effectiveSlots, slot)) {
+                            return (
+                              <td
+                                key={day}
+                                className="border-r border-slate-200 p-3 last:border-r-0 bg-amber-50/90 border-l-4 border-l-amber-500"
+                              >
+                                <div className="space-y-1 text-center">
+                                  <span className="inline-block rounded bg-amber-100 border border-amber-300 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-900">
+                                    Break
+                                  </span>
+                                  <div className="text-xs font-extrabold text-amber-950">
+                                    JUMMAH BREAK
+                                  </div>
+                                  <div className="text-[10px] font-medium text-amber-700">
+                                    Non-academic prayer break
+                                  </div>
+                                </div>
+                              </td>
+                            );
+                          }
                           return (
                             <td
                               key={day}
@@ -1652,6 +1680,28 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                         }
 
                         const sub = subjectMap.get(entry.subjectId);
+                        const isBreakEntry =
+                          isBreakLikeSubject(sub) || entry.subjectId === 'sub-bsit5e-break';
+                        if (isBreakEntry) {
+                          return (
+                            <td
+                              key={day}
+                              className="border-r border-slate-200 p-3 last:border-r-0 bg-amber-50/90 border-l-4 border-l-amber-500"
+                            >
+                              <div className="space-y-1 text-center">
+                                <span className="inline-block rounded bg-amber-100 border border-amber-300 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-900">
+                                  Break
+                                </span>
+                                <div className="text-xs font-extrabold text-amber-950">
+                                  JUMMAH BREAK
+                                </div>
+                                <div className="text-[10px] font-medium text-amber-700">
+                                  Non-academic prayer break
+                                </div>
+                              </div>
+                            </td>
+                          );
+                        }
                         const teacher = teacherMap.get(entry.teacherId);
                         const room = roomMap.get(entry.roomId);
                         const dept = departmentMap.get(entry.departmentId);

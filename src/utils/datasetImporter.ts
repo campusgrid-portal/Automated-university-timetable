@@ -1002,6 +1002,16 @@ export function applyDatasetBundleToState(params: {
   for (let i = 0; i < bundle.subjects.length; i++) {
     const s = bundle.subjects[i];
     if (!s.code?.trim() || !s.name?.trim()) continue;
+    const rawCodeUpper = normCodeKey(s.code);
+    const rawNameUpper = s.name.trim().toUpperCase();
+    const rawTypeUpper = String((s as { type?: string }).type || '').trim().toUpperCase();
+    if (
+      rawCodeUpper === 'BREAK' ||
+      rawTypeUpper === 'BREAK' ||
+      rawNameUpper.includes('JUMMAH BREAK')
+    ) {
+      continue;
+    }
     const deptId = ensureDept(s.departmentId || s.department);
     const sem = Math.max(1, Math.min(12, Number(s.semester) || 1));
     const shift: ShiftType =
@@ -1029,7 +1039,7 @@ export function applyDatasetBundleToState(params: {
 
     const lectures = Math.max(1, Math.min(6, Number(s.lecturesPerWeek) || 3));
     const isLab = Boolean(s.isLab);
-    const code = normCodeKey(s.code);
+    const code = rawCodeUpper;
     const sk = `${code}|${deptId}|${sem}|${secName}|${shift}`;
     const existingIdx =
       (s.id && subjectIdxById.has(s.id) ? subjectIdxById.get(s.id)! : -1) >= 0
