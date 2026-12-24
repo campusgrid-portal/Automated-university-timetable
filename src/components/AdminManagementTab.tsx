@@ -42,7 +42,11 @@ interface AdminManagementTabProps {
       isActive?: boolean;
     }
   ) => Promise<{ ok: boolean; error?: string }>;
-  onResetAdminPassword: (id: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  onResetAdminPassword: (
+    id: string,
+    newPassword?: string,
+    autoGenerate?: boolean
+  ) => Promise<{ ok: boolean; password?: string; passwordVersion?: number; error?: string }>;
   onOpenAddDepartment?: () => void;
 }
 
@@ -199,25 +203,32 @@ export const AdminManagementTab: React.FC<AdminManagementTabProps> = ({
     }
   };
 
-  const handleConfirmResetPassword = async (e: React.FormEvent) => {
+  const handleConfirmResetPassword = async (e: React.FormEvent, autoGenerate = false) => {
     e.preventDefault();
     if (!resetTarget) return;
     setResetError(null);
-    if (resetPw.length < 4) {
+    if (!autoGenerate && resetPw.length < 4) {
       setResetError('New password must be at least 4 characters.');
       return;
     }
     setResetSaving(true);
-    const res = await onResetAdminPassword(resetTarget.id, resetPw);
+    const res = await onResetAdminPassword(
+      resetTarget.id,
+      autoGenerate ? undefined : resetPw,
+      autoGenerate
+    );
     setResetSaving(false);
     if (!res.ok) {
       setResetError(res.error || 'Failed to reset password.');
       return;
     }
-    setBanner(`Password updated securely for ${resetTarget.fullName}.`);
+    const generatedInfo = res.password
+      ? ` New password (v${res.passwordVersion || 2}): ${res.password}`
+      : '';
+    setBanner(`Password updated securely for ${resetTarget.fullName}.${generatedInfo}`);
     setResetTarget(null);
     setResetPw('');
-    window.setTimeout(() => setBanner(null), 4000);
+    window.setTimeout(() => setBanner(null), 9000);
   };
 
   return (
@@ -366,6 +377,12 @@ export const AdminManagementTab: React.FC<AdminManagementTabProps> = ({
                         >
                           {admin.isActive ? 'Active' : 'Deactivated'}
                         </span>
+                        {admin.generatedPassword && (
+                          <div className="mt-1 font-mono text-[10px] font-bold text-slate-600 select-all">
+                            PW: {admin.generatedPassword}{' '}
+                            <span className="text-slate-400">v{admin.passwordVersion || 1}</span>
+                          </div>
+                        )}
                       </td>
                       <td className="px-3.5 py-3 text-right">
                         <div className="flex flex-wrap items-center justify-end gap-1 min-w-[140px]">
@@ -615,17 +632,24 @@ export const AdminManagementTab: React.FC<AdminManagementTabProps> = ({
             <p className="mt-2 text-xs text-slate-600">
               Setting new hashed credential for <strong>{resetTarget.fullName}</strong> ({resetTarget.email}).
             </p>
-            <form onSubmit={handleConfirmResetPassword} className="mt-4 space-y-3">
+            <form onSubmit={(e) => void handleConfirmResetPassword(e, false)} className="mt-4 space-y-3">
               <input
                 type="password"
-                required
                 minLength={4}
                 value={resetPw}
                 onChange={(e) => setResetPw(e.target.value)}
-                placeholder="New password (min 4 characters)"
+                placeholder="New password (min 4 chars) or auto-generate"
                 className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
               />
               {resetError && <p className="text-xs font-bold text-rose-600">{resetError}</p>}
+              <button
+                type="button"
+                disabled={resetSaving}
+                onClick={(e) => void handleConfirmResetPassword(e, true)}
+                className="w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-extrabold text-amber-900 hover:bg-amber-100 disabled:opacity-60 cursor-pointer"
+              >
+                Auto-Generate &amp; Reset Password (v{(resetTarget.passwordVersion || 1) + 1})
+              </button>
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
@@ -636,10 +660,10 @@ export const AdminManagementTab: React.FC<AdminManagementTabProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={resetSaving}
+                  disabled={resetSaving || resetPw.length < 4}
                   className="rounded-xl bg-[#0F294A] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#1D4ED8] disabled:opacity-60 cursor-pointer"
                 >
-                  {resetSaving ? 'Updating...' : 'Reset Password'}
+                  {resetSaving ? 'Updating...' : 'Save Custom Password'}
                 </button>
               </div>
             </form>

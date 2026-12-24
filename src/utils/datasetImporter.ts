@@ -25,6 +25,7 @@ import {
   runAutomatedMeritSelectionEngine,
 } from './erpEngine.ts';
 import { generateTimetable } from './scheduler.ts';
+import { computeStudentRollPassword } from './credentials.ts';
 
 export type DatasetEntityCategory =
   | 'auto'
@@ -1147,8 +1148,11 @@ export function applyDatasetBundleToState(params: {
     const rollKey = roll.toLowerCase();
     const existingIdx = studentIdxByRoll.has(rollKey) ? studentIdxByRoll.get(rollKey)! : -1;
     const feeStatus = st.feeStatus === 'Paid' ? 'Paid' : 'Unpaid';
+    const existingRec = existingIdx >= 0 ? nextStudents[existingIdx] : undefined;
+    const passVer = Math.max(1, Number(existingRec?.passwordVersion) || 1);
+    const deterministicPass = st.password?.trim() || computeStudentRollPassword(roll, passVer);
     const record: StudentAccount & { passwordHash: string } = {
-      id: existingIdx >= 0 ? nextStudents[existingIdx].id : st.id || `stu-${nowTs}-${i}`,
+      id: existingRec ? existingRec.id : st.id || `stu-${nowTs}-${i}`,
       rollNumber: roll,
       name: (st.name || roll).trim(),
       email: (st.email || `${rollKey}@student.campusgrid.edu`).trim().toLowerCase(),
@@ -1164,8 +1168,10 @@ export function applyDatasetBundleToState(params: {
       feePaidAt: feeStatus === 'Paid' ? nowIso : null,
       challanNumber: st.challanNumber || `CH-2026-${3000 + nextStudents.length + 1}`,
       status: 'Active',
+      passwordVersion: passVer,
+      generatedPassword: deterministicPass,
       createdAt: st.createdAt || nowIso,
-      passwordHash: st.password ? hashPassword(st.password) : defaultStudentHash,
+      passwordHash: hashPassword(deterministicPass),
     };
     if (existingIdx >= 0) {
       nextStudents[existingIdx] = record;

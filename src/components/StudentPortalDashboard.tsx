@@ -27,6 +27,7 @@ import {
   type StudentPortalData,
 } from '../types/timetable';
 import { getSafeExportPrefix } from '../utils/branding';
+import { formatRoomBlockFloor, normalizeQrToken } from '../utils/credentials';
 import {
   downloadExamDatesheetAsPdf,
   downloadTimetableAsImagePng,
@@ -118,11 +119,12 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
 
   const handleQrSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onScanQrToken || !qrTokenInput.trim()) return;
+    const normalizedToken = normalizeQrToken(qrTokenInput);
+    if (!onScanQrToken || !normalizedToken) return;
     setQrBusy(true);
     setQrStatus(null);
     const res = await onScanQrToken({
-      token: qrTokenInput.trim(),
+      token: normalizedToken,
       studentId: student.id,
       rollNumber: student.rollNumber,
     });
@@ -690,8 +692,13 @@ export const StudentPortalDashboard: React.FC<StudentPortalDashboardProps> = ({
                         {sub?.code} {sub?.name}
                       </p>
                     </div>
-                    <span className="font-mono text-[11px] font-bold text-slate-700">
+                    <span className="font-mono text-[11px] font-bold text-slate-700 text-right">
                       {rm?.code || entry.roomId}
+                      {rm ? (
+                        <span className="ml-1 font-sans text-[10px] font-semibold text-slate-500">
+                          • {formatRoomBlockFloor(rm)}
+                        </span>
+                      ) : null}
                     </span>
                   </div>
                 );

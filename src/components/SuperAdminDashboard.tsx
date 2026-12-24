@@ -39,6 +39,7 @@ import {
   type DatasetEntityCategory,
 } from '../utils/datasetImporter';
 import { computeIdleRoomsSnapshot, isSubjectAssignedToDepartment } from '../utils/scheduler';
+import { StudentCredentialsPanel } from './StudentCredentialsPanel';
 
 interface QuickImportCounts {
   departments: number;
@@ -1292,6 +1293,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           </div>
         </section>
       )}
+
+      <StudentCredentialsPanel
+        students={state.students || []}
+        departments={departments}
+        isSuperAdmin={true}
+        title="Global Student Roll-Number Passwords & Reset Controls"
+      />
     </div>
   );
 };

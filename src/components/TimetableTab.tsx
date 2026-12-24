@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { DAYS, getEffectiveTimeSlots, getShiftTimeWindowLabel } from '../types/timetable';
+import { formatRoomBlockFloor } from '../utils/credentials';
 import type {
   AcademicClass,
   AppState,
@@ -1691,11 +1692,16 @@ export const TimetableTab: React.FC<TimetableTabProps> = ({
                                   }
                                   title={
                                     room
-                                      ? `Seats: ${room.capacity} | Students: ${enrolled}`
+                                      ? `${room.code} • ${formatRoomBlockFloor(room)} | Seats: ${room.capacity} | Students: ${enrolled}`
                                       : undefined
                                   }
                                 >
                                   {room?.code}
+                                  {room ? (
+                                    <span className="ml-1 font-sans text-[9px] font-bold text-slate-500">
+                                      • {formatRoomBlockFloor(room)}
+                                    </span>
+                                  ) : null}
                                 </span>
                               </div>
 

@@ -43,6 +43,7 @@ import {
   importAdmissionsPayloadInDb,
   importTimetableEntriesInDb,
   importUniversityDatasetInDb,
+  generateRollPasswordsInDb,
   listAdminUsersInDb,
   listAdmissionsInDb,
   listAttendanceRecordsInDb,
@@ -51,6 +52,7 @@ import {
   listNotificationLogsInDb,
   listNotificationRecipientDirectoryInDb,
   listNoticesInDb,
+  listScopedStudentPasswordsInDb,
   listStudentsFeesInDb,
   listTeacherFeedbackInDb,
   loadFullState,
@@ -700,14 +702,14 @@ async function startServer() {
     try {
       const admin = req.adminContext!;
       const { id } = req.params;
-      const { newPassword } = req.body as { newPassword?: string };
+      const { newPassword, autoGenerate } = (req.body || {}) as { newPassword?: string; autoGenerate?: boolean };
 
-      if (!newPassword || newPassword.length < 4) {
+      if (!autoGenerate && newPassword !== undefined && newPassword.trim().length > 0 && newPassword.trim().length < 4) {
         res.status(400).json({ error: 'New password must be at least 4 characters.' });
         return;
       }
 
-      const result = await resetAdminUserPasswordInDb(id, newPassword);
+      const result = await resetAdminUserPasswordInDb(id, autoGenerate ? undefined : newPassword);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
@@ -717,14 +719,69 @@ async function startServer() {
         admin,
         'RESET_ADMIN_PASSWORD',
         'admin',
-        `Reset login credential for administrator "${result.adminUser.fullName}" (${result.adminUser.email}).`,
+        `Reset login credential (v${result.passwordVersion}) for administrator "${result.adminUser.fullName}" (${result.adminUser.email}).`,
         result.adminUser.id,
         result.adminUser.primaryDepartmentId
       );
 
-      res.json({ ok: true });
+      res.json({
+        ok: true,
+        password: result.password,
+        passwordVersion: result.passwordVersion,
+        adminUser: result.adminUser,
+      });
     } catch (err) {
       handleRouteError(res, err, 'Could not reset administrator password.');
+    }
+  });
+
+  app.get('/api/students/passwords', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const credentials = await listScopedStudentPasswordsInDb({
+        isSuperAdmin: admin.rbacRole === 'SUPER_ADMIN',
+        allowedDepartmentIds: admin.allowedDepartmentIds || [admin.departmentId],
+      });
+      res.json({ credentials });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not load student credentials.');
+    }
+  });
+
+  app.post('/api/students/passwords/generate', requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const admin = req.adminContext!;
+      const body = (req.body || {}) as {
+        departmentId?: string;
+        studentIds?: string[];
+        forceIncrement?: boolean;
+      };
+      const isSuperAdmin = admin.rbacRole === 'SUPER_ADMIN';
+      const allowedDepartmentIds = admin.allowedDepartmentIds || [admin.departmentId];
+      if (!isSuperAdmin && body.departmentId && body.departmentId !== 'all' && !canAccessDepartment(admin, body.departmentId)) {
+        res.status(403).json({
+          error: 'Department Admins can only generate roll-number passwords for their own department.',
+        });
+        return;
+      }
+      const result = await generateRollPasswordsInDb({
+        isSuperAdmin,
+        allowedDepartmentIds,
+        departmentId: isSuperAdmin ? body.departmentId : body.departmentId || admin.departmentId,
+        studentIds: Array.isArray(body.studentIds) ? body.studentIds : undefined,
+        forceIncrement: Boolean(body.forceIncrement),
+      });
+      await logAdminAction(
+        admin,
+        body.forceIncrement ? 'RESET_STUDENT_PASSWORDS' : 'GENERATE_STUDENT_PASSWORDS',
+        'student',
+        `${body.forceIncrement ? 'Reset' : 'Generated/verified'} roll-number passwords for ${result.count} student(s).`,
+        body.studentIds?.[0] || body.departmentId || admin.departmentId,
+        body.departmentId && body.departmentId !== 'all' ? body.departmentId : admin.departmentId
+      );
+      res.json({ ok: true, count: result.count, credentials: result.credentials });
+    } catch (err) {
+      handleRouteError(res, err, 'Could not generate roll-number passwords.');
     }
   });
 
@@ -2946,6 +3003,7 @@ async function startServer() {
           type: body.type || 'Lecture Hall',
           capacity: Math.max(10, Number(body.capacity) || 40),
           building: body.building?.trim() || 'Academic Block A',
+          floor: body.floor?.trim() || 'Ground Floor',
           departmentId: targetDeptId,
           equipment: Array.isArray(body.equipment) ? body.equipment : [],
           unavailableDays: Array.isArray(body.unavailableDays) ? body.unavailableDays : [],
@@ -3013,6 +3071,7 @@ async function startServer() {
           type: body.type || existing.type,
           capacity: body.capacity ? Math.max(10, Number(body.capacity)) : existing.capacity,
           building: body.building?.trim() || existing.building,
+          floor: body.floor?.trim() || existing.floor || 'Ground Floor',
           departmentId: nextDeptId,
           equipment: Array.isArray(body.equipment) ? body.equipment : existing.equipment ?? [],
           unavailableDays: Array.isArray(body.unavailableDays)
@@ -4228,12 +4287,13 @@ async function startServer() {
         authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       const studentCtx = token ? await resolveStudentSessionInDb(token) : null;
       const body = req.body as { token?: string; studentId?: string; rollNumber?: string };
-      if (!body.token?.trim()) {
+      const normalizedToken = String(body.token || '').trim().toUpperCase();
+      if (!normalizedToken) {
         res.status(400).json({ error: 'QR attendance token is required.' });
         return;
       }
       const result = await scanQrAttendanceInDb({
-        token: body.token,
+        token: normalizedToken,
         studentId: studentCtx?.id || body.studentId,
         rollNumber: body.rollNumber || studentCtx?.rollNumber,
       });

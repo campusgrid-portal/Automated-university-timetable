@@ -36,6 +36,13 @@ import {
   computeDynamicTimeSlots,
   getEffectiveTimeSlots,
 } from '../types/timetable';
+import {
+  BUILDING_BLOCK_PRESETS,
+  FLOOR_OPTIONS,
+  inferDefaultRoomBlock,
+  inferDefaultRoomFloor,
+} from '../utils/credentials';
+import { StudentCredentialsPanel } from './StudentCredentialsPanel';
 import type {
   AcademicClass,
   AppState,
@@ -582,6 +589,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
   const [rType, setRType] = useState<RoomType>('Lecture Hall');
   const [rCapacity, setRCapacity] = useState(60);
   const [rBuilding, setRBuilding] = useState('Academic Block A');
+  const [rFloor, setRFloor] = useState('Ground Floor');
   const [rDepartmentId, setRDepartmentId] = useState<string>('');
   const [rEquipmentText, setREquipmentText] = useState('');
   const [rUnavailableDays, setRUnavailableDays] = useState<DayOfWeek[]>([]);
@@ -1202,7 +1210,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setRName(`Lecture Hall ${100 + rooms.length + 1}`);
     setRType('Lecture Hall');
     setRCapacity(65);
-    setRBuilding('Academic Block A');
+    setRBuilding('Computer Science / IT Block');
+    setRFloor('Ground Floor');
     setRDepartmentId(isSuperAdmin ? '' : scopedDeptIds?.[0] || '');
     setREquipmentText('HD Projector, Whiteboard, Audio System');
     setRUnavailableDays([]);
@@ -1215,7 +1224,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
     setRName(r.name);
     setRType(r.type);
     setRCapacity(r.capacity);
-    setRBuilding(r.building);
+    setRBuilding(inferDefaultRoomBlock(r));
+    setRFloor(inferDefaultRoomFloor(r));
     setRDepartmentId(r.departmentId || '');
     setREquipmentText((r.equipment ?? []).join(', '));
     setRUnavailableDays([...(r.unavailableDays ?? [])]);
@@ -1509,7 +1519,8 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
       name: rName.trim(),
       type: rType,
       capacity: Math.max(10, Number(rCapacity) || 40),
-      building: rBuilding.trim() || 'Main Building',
+      building: rBuilding.trim() || 'Main Academic Block',
+      floor: rFloor.trim() || 'Ground Floor',
       departmentId: resolvedDeptId,
       equipment: equipmentList,
       unavailableDays: rUnavailableDays,
@@ -2977,6 +2988,15 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 </div>
               );
             })()}
+            <div className="mt-5">
+              <StudentCredentialsPanel
+                students={state.students || []}
+                departments={state.departments}
+                isSuperAdmin={Boolean(isSuperAdmin)}
+                allowedDepartmentIds={scopedDeptIds || []}
+                compact
+              />
+            </div>
           </div>
         ) : (
           <div className="rounded-2xl border border-[#CBD5E1] bg-white shadow-md shadow-slate-900/5 overflow-hidden">
@@ -3412,7 +3432,7 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                           )}
                         </td>
                         <td className="px-5 py-3 text-xs font-medium text-slate-700">
-                          {room.type} · {room.building}
+                          {room.type} · {inferDefaultRoomBlock(room)} · {inferDefaultRoomFloor(room)}
                         </td>
                         <td className="px-5 py-3 text-xs font-medium text-slate-600 max-w-[260px]">
                           {(room.equipment ?? []).length > 0
@@ -4844,18 +4864,42 @@ export const ManageDataTab: React.FC<ManageDataTabProps> = ({
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Building / Wing
+                    Department / Building Block
                   </label>
                   <input
                     type="text"
                     required
+                    list="room-block-presets"
                     value={rBuilding}
                     onChange={(e) => setRBuilding(e.target.value)}
+                    placeholder="e.g. Computer Science / IT Block"
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                   />
+                  <datalist id="room-block-presets">
+                    {BUILDING_BLOCK_PRESETS.map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Floor
+                  </label>
+                  <select
+                    value={rFloor}
+                    onChange={(e) => setRFloor(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    {FLOOR_OPTIONS.map((fl) => (
+                      <option key={fl} value={fl}>
+                        {fl}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>

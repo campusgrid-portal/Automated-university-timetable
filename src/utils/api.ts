@@ -55,6 +55,17 @@ import {
 } from '../types/timetable';
 import { MOBILE_ADMIN_RESTRICTION_MESSAGE, isMobileInterface } from './device';
 import {
+  QR_GRACE_WINDOW_MS,
+  computeAdminGeneratedPassword,
+  computeStudentRollPassword,
+  inferDefaultRoomBlock,
+  inferDefaultRoomFloor,
+  loadActiveQrSessionsFromStorage,
+  mergeActiveQrSessions,
+  normalizeQrToken,
+  saveActiveQrSessionsToStorage,
+} from './credentials';
+import {
   DEFAULT_STUDENT_PASSWORD_HINT,
   buildStudentPortalSnapshot,
   generateClashFreeExamDatesheetAndSeating,
@@ -121,6 +132,8 @@ interface StoredAdminUser {
   primaryDepartmentId?: string | null;
   permissions: DepartmentAdminPermissions;
   isActive: boolean;
+  passwordVersion?: number;
+  generatedPassword?: string;
   lastLoginAt?: string | null;
   createdAt?: string | null;
   createdBy?: string | null;
@@ -1103,7 +1116,8 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       name: r.name,
       type: (r.type as RoomType) || 'Lecture Hall',
       capacity: r.capacity,
-      building: r.building,
+      building: inferDefaultRoomBlock(r),
+      floor: inferDefaultRoomFloor(r),
       departmentId: r.departmentId ?? null,
       equipment: Array.isArray(r.equipment) ? r.equipment : [],
       unavailableDays: Array.isArray(r.unavailableDays) ? r.unavailableDays : [],
@@ -1190,7 +1204,7 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
 
   // Never expose password hashes or raw examNotifications in public state
   const publicStudents: StudentAccount[] = (dbObj.students || []).map(
-    ({ passwordHash: _ignored, ...rest }) => rest
+    ({ passwordHash: _ignored, generatedPassword: _ignoredGenPw, ...rest }) => rest
   );
 
   return {
@@ -1220,7 +1234,10 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       admissions: Array.isArray(dbObj.admissions) ? [...dbObj.admissions] : [],
       attendanceRecords: Array.isArray(dbObj.attendanceRecords) ? [...dbObj.attendanceRecords] : [],
       courseRegistrations: Array.isArray(dbObj.courseRegistrations) ? [...dbObj.courseRegistrations] : [],
-      qrSessions: Array.isArray(dbObj.qrSessions) ? [...dbObj.qrSessions] : [],
+      qrSessions: mergeActiveQrSessions(
+        Array.isArray(dbObj.qrSessions) ? dbObj.qrSessions : [],
+        loadActiveQrSessionsFromStorage()
+      ),
       examSeatingPlan: Array.isArray(dbObj.examSeatingPlan) ? [...dbObj.examSeatingPlan] : [],
       mobileAlerts: Array.isArray(dbObj.mobileAlerts) ? [...dbObj.mobileAlerts] : [],
       timetableMedia: Array.isArray(dbObj.timetableMedia) ? [...dbObj.timetableMedia] : [],
@@ -1255,6 +1272,8 @@ function toAdminAccountSummary(user: StoredAdminUser): AdminAccountSummary {
     primaryDepartmentId: user.primaryDepartmentId ?? null,
     permissions: normalizePermissions(user.permissions),
     isActive: user.isActive,
+    passwordVersion: user.passwordVersion || 1,
+    generatedPassword: user.generatedPassword,
     lastLoginAt: user.lastLoginAt || null,
     createdAt: user.createdAt || null,
   };
@@ -3192,24 +3211,36 @@ export async function updateAdminUserApi(
 export async function resetAdminUserPasswordApi(
   token: string,
   id: string,
-  newPassword: string
-): Promise<{ ok: boolean }> {
+  newPassword?: string,
+  autoGenerate?: boolean
+): Promise<{
+  ok: boolean;
+  password: string;
+  passwordVersion: number;
+  adminUser: AdminAccountSummary;
+}> {
   const dbObj = getLocalDb();
   const admin = requireSuperAdminCtx(dbObj, token);
-
-  if (!newPassword || newPassword.length < 4) {
-    throw new Error('New password must be at least 4 characters.');
-  }
 
   const target = dbObj.adminUsers.find((a) => a.id === id);
   if (!target) {
     throw new Error('Administrator account not found.');
   }
 
-  const nextHash = hashPasswordLocal(newPassword);
+  const nextVersion = Math.max(1, Number(target.passwordVersion) || 1) + 1;
+  const dept = target.primaryDepartmentId
+    ? dbObj.departments.find((d) => d.id === target.primaryDepartmentId)
+    : undefined;
+  const effectivePassword =
+    !autoGenerate && newPassword && newPassword.trim().length >= 4
+      ? newPassword.trim()
+      : computeAdminGeneratedPassword(target.email || target.id, dept?.code || target.role, nextVersion);
+
+  const nextHash = hashPasswordLocal(effectivePassword);
   target.passwordHash = nextHash;
+  target.passwordVersion = nextVersion;
+  target.generatedPassword = effectivePassword;
   if (target.primaryDepartmentId && target.id === `adm-${target.primaryDepartmentId}`) {
-    const dept = dbObj.departments.find((d) => d.id === target.primaryDepartmentId);
     if (dept) dept.passwordHash = nextHash;
   }
 
@@ -3218,14 +3249,114 @@ export async function resetAdminUserPasswordApi(
     admin,
     'RESET_ADMIN_PASSWORD',
     'admin',
-    `Reset login credential for administrator "${target.fullName}" (${target.email}).`,
+    `Reset login credential (v${nextVersion}) for administrator "${target.fullName}" (${target.email}).`,
     target.id,
     target.primaryDepartmentId
   );
 
   bumpVersion(dbObj);
   saveLocalDb(dbObj, false, { pushCloud: true });
-  return { ok: true };
+  return {
+    ok: true,
+    password: effectivePassword,
+    passwordVersion: nextVersion,
+    adminUser: toAdminAccountSummary(target),
+  };
+}
+
+export async function fetchScopedStudentPasswordsApi(
+  token: string,
+  sessionFallback?: { isSuperAdmin: boolean; allowedDepartmentIds: string[] }
+): Promise<Record<string, { rollNumber: string; password: string; passwordVersion: number; departmentId: string }>> {
+  const dbObj = getLocalDb();
+  let isSuperAdmin = Boolean(sessionFallback?.isSuperAdmin);
+  let allowedDepartmentIds = sessionFallback?.allowedDepartmentIds || [];
+  try {
+    const admin = requireAdminCtx(dbObj, token);
+    isSuperAdmin = admin.rbacRole === 'SUPER_ADMIN' || Boolean(admin.isRegistrar);
+    allowedDepartmentIds = admin.allowedDepartmentIds || [admin.departmentId];
+  } catch {
+    if (!sessionFallback) {
+      throw new Error('Administrator sign-in is required to view student credentials.');
+    }
+  }
+  const allowedSet = new Set(allowedDepartmentIds);
+  const out: Record<string, { rollNumber: string; password: string; passwordVersion: number; departmentId: string }> = {};
+  for (const s of dbObj.students || []) {
+    if (!isSuperAdmin && !allowedSet.has(s.departmentId)) continue;
+    const ver = Math.max(1, Number(s.passwordVersion) || 1);
+    const pw = s.generatedPassword || computeStudentRollPassword(s.rollNumber, ver);
+    out[s.id] = {
+      rollNumber: s.rollNumber,
+      password: pw,
+      passwordVersion: ver,
+      departmentId: s.departmentId,
+    };
+  }
+  return out;
+}
+
+export async function generateStudentRollPasswordsApi(
+  token: string,
+  payload: {
+    departmentId?: string;
+    studentIds?: string[];
+    forceIncrement?: boolean;
+  } = {}
+): Promise<{
+  ok: boolean;
+  count: number;
+  credentials: Record<string, { rollNumber: string; password: string; passwordVersion: number; departmentId: string }>;
+}> {
+  const dbObj = getLocalDb();
+  const admin = requireAdminCtx(dbObj, token);
+  const isSuper = admin.rbacRole === 'SUPER_ADMIN' || Boolean(admin.isRegistrar);
+  const allowedSet = new Set(admin.allowedDepartmentIds || [admin.departmentId]);
+  if (!isSuper && payload.departmentId && payload.departmentId !== 'all' && !allowedSet.has(payload.departmentId)) {
+    throw new Error('Department Admins can only generate roll-number passwords for their own department.');
+  }
+  const targetIdSet = Array.isArray(payload.studentIds) && payload.studentIds.length > 0
+    ? new Set(payload.studentIds)
+    : null;
+  const credentials: Record<string, { rollNumber: string; password: string; passwordVersion: number; departmentId: string }> = {};
+  let count = 0;
+  for (const s of dbObj.students || []) {
+    if (!isSuper && !allowedSet.has(s.departmentId)) continue;
+    if (payload.departmentId && payload.departmentId !== 'all' && s.departmentId !== payload.departmentId) continue;
+    if (targetIdSet && !targetIdSet.has(s.id)) continue;
+    const needsBackfill = !s.generatedPassword || !s.passwordVersion;
+    const nextVer = payload.forceIncrement
+      ? Math.max(1, Number(s.passwordVersion) || 1) + 1
+      : Math.max(1, Number(s.passwordVersion) || 1);
+    const nextPw =
+      !payload.forceIncrement && !needsBackfill && s.generatedPassword
+        ? s.generatedPassword
+        : computeStudentRollPassword(s.rollNumber, nextVer);
+    if (payload.forceIncrement || needsBackfill) {
+      s.passwordVersion = nextVer;
+      s.generatedPassword = nextPw;
+      s.passwordHash = hashPasswordLocal(nextPw);
+      count++;
+    }
+    credentials[s.id] = {
+      rollNumber: s.rollNumber,
+      password: nextPw,
+      passwordVersion: nextVer,
+      departmentId: s.departmentId,
+    };
+  }
+  appendAuditLog(
+    dbObj,
+    admin,
+    payload.forceIncrement ? 'RESET_STUDENT_PASSWORDS' : 'GENERATE_STUDENT_PASSWORDS',
+    'student',
+    `${payload.forceIncrement ? 'Reset' : 'Generated/verified'} roll-number passwords for ${count || Object.keys(credentials).length} student(s).`,
+    payload.studentIds?.[0] || payload.departmentId || admin.departmentId,
+    payload.departmentId && payload.departmentId !== 'all' ? payload.departmentId : admin.departmentId
+  );
+  bumpVersion(dbObj);
+  saveLocalDb(dbObj, 'state');
+  return { ok: true, count: count || Object.keys(credentials).length, credentials };
 }
 
 export async function fetchAuditLogsApi(
@@ -5636,6 +5767,7 @@ export async function addRoomApi(
     type: room.type || 'Lecture Hall',
     capacity: Math.max(10, Number(room.capacity) || 40),
     building: room.building?.trim().replace(/\s+/g, ' ') || 'Academic Block A',
+    floor: room.floor?.trim() || inferDefaultRoomFloor(room),
     departmentId: targetDeptId,
     equipment: Array.isArray(room.equipment) ? room.equipment : [],
     unavailableDays: Array.isArray(room.unavailableDays) ? room.unavailableDays : [],
@@ -5696,6 +5828,7 @@ export async function updateRoomApi(
     type: room.type || existing.type,
     capacity: room.capacity ? Math.max(10, Number(room.capacity)) : existing.capacity,
     building: room.building?.trim().replace(/\s+/g, ' ') || existing.building,
+    floor: room.floor?.trim() || existing.floor || inferDefaultRoomFloor(existing),
     departmentId: nextDeptId,
     equipment: Array.isArray(room.equipment) ? room.equipment : existing.equipment ?? [],
     unavailableDays: Array.isArray(room.unavailableDays)
@@ -6997,13 +7130,17 @@ export async function loginStudentApi(payload: {
     throw new Error('Student Roll Number or Email not found.');
   }
 
-  if (!found.passwordHash || found.passwordHash.startsWith('scrypt:')) {
-    if (payload.password !== DEFAULT_STUDENT_PASSWORD_HINT) {
-      throw new Error(`Invalid password. Demo student password is ${DEFAULT_STUDENT_PASSWORD_HINT}`);
+  const expectedRollPw = computeStudentRollPassword(found.rollNumber, found.passwordVersion || 1);
+  const matchesRollPw = payload.password === expectedRollPw;
+  if (!matchesRollPw) {
+    if (!found.passwordHash || found.passwordHash.startsWith('scrypt:')) {
+      if (payload.password !== DEFAULT_STUDENT_PASSWORD_HINT) {
+        throw new Error(`Invalid password. Use your roll-number password or ${DEFAULT_STUDENT_PASSWORD_HINT}`);
+      }
+      found.passwordHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
+    } else if (!verifyPasswordLocal(payload.password, found.passwordHash)) {
+      throw new Error(`Invalid password. Use your roll-number password or ${DEFAULT_STUDENT_PASSWORD_HINT}`);
     }
-    found.passwordHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
-  } else if (!verifyPasswordLocal(payload.password, found.passwordHash)) {
-    throw new Error(`Invalid password. Demo student password is ${DEFAULT_STUDENT_PASSWORD_HINT}`);
   }
 
   const token = `stu-tok-${randomHex(16)}`;
@@ -8332,8 +8469,10 @@ export async function createStudentApi(
     feePaidAt: feeStatus === 'Paid' ? nowIso : null,
     challanNumber: `CH-2026-${3100 + (dbObj.students?.length || 0) + 1}`,
     status: 'Active',
+    passwordVersion: 1,
+    generatedPassword: payload.password?.trim() || computeStudentRollPassword(rollNumber, 1),
     createdAt: nowIso,
-    passwordHash: hashPasswordLocal(payload.password?.trim() || DEFAULT_STUDENT_PASSWORD_HINT),
+    passwordHash: hashPasswordLocal(payload.password?.trim() || computeStudentRollPassword(rollNumber, 1)),
   };
 
   dbObj.students = [newStudent, ...(dbObj.students || [])];
@@ -8617,13 +8756,25 @@ export async function markAdmissionFeePaidAndOnboardApi(
     a.id === result.application.id ? result.application : a
   );
 
-  const defaultPassHash = hashPasswordLocal(DEFAULT_STUDENT_PASSWORD_HINT);
+  const genPass = computeStudentRollPassword(result.student.rollNumber, 1);
+  const passHash = hashPasswordLocal(genPass);
   if (result.isNewStudent) {
-    dbObj.students = [{ ...result.student, passwordHash: defaultPassHash }, ...(dbObj.students || [])];
+    dbObj.students = [
+      { ...result.student, passwordVersion: 1, generatedPassword: genPass, passwordHash: passHash },
+      ...(dbObj.students || []),
+    ];
   } else {
-    dbObj.students = (dbObj.students || []).map((s) =>
-      s.id === result.student.id ? { ...result.student, passwordHash: s.passwordHash } : s
-    );
+    dbObj.students = (dbObj.students || []).map((s) => {
+      if (s.id !== result.student.id) return s;
+      const ver = Math.max(1, Number(s.passwordVersion) || 1);
+      const pw = s.generatedPassword || computeStudentRollPassword(s.rollNumber, ver);
+      return {
+        ...result.student,
+        passwordVersion: ver,
+        generatedPassword: pw,
+        passwordHash: s.passwordHash || hashPasswordLocal(pw),
+      };
+    });
   }
 
   dbObj.mobileAlerts = [result.mobileAlert, ...(dbObj.mobileAlerts || [])].slice(0, 200);
@@ -8854,7 +9005,9 @@ export async function createQrAttendanceSessionApi(payload: {
 
   const rotationSeconds = Math.max(15, Math.min(60, Math.round(Number(payload.rotationSeconds) || 25)));
   const now = Date.now();
-  const token = `CG-${sub.code.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 6)}-${randomHex(3).toUpperCase()}`;
+  const token = normalizeQrToken(
+    `CG-${sub.code.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 6)}-${randomHex(3).toUpperCase()}`
+  );
 
   const qrSession: QrAttendanceSession = {
     id: `qr-${now}-${randomHex(2)}`,
@@ -8871,7 +9024,7 @@ export async function createQrAttendanceSessionApi(payload: {
     section: payload.section || sub.section || 'A',
     slotIndex: Number(payload.slotIndex) || 0,
     day: payload.day || 'Monday',
-    date: payload.date || new Date().toISOString().slice(0, 10),
+    date: payload.date || new Date(now).toISOString().slice(0, 10),
     roomId: payload.roomId || null,
     createdAt: new Date(now).toISOString(),
     expiresAt: new Date(now + rotationSeconds * 1000).toISOString(),
@@ -8880,7 +9033,8 @@ export async function createQrAttendanceSessionApi(payload: {
   };
 
   // Replace previous active QR token from the same teacher+subject+slot so old tokens invalidate
-  const filtered = (dbObj.qrSessions || [])
+  const existingMerged = mergeActiveQrSessions(dbObj.qrSessions, loadActiveQrSessionsFromStorage());
+  const filtered = existingMerged
     .filter(
       (q) =>
         !(
@@ -8892,6 +9046,7 @@ export async function createQrAttendanceSessionApi(payload: {
     .slice(0, 30);
 
   dbObj.qrSessions = [qrSession, ...filtered];
+  saveActiveQrSessionsToStorage(dbObj.qrSessions);
   bumpVersion(dbObj);
   saveLocalDb(dbObj, 'state');
   return { qrSession, ...buildPublicAppState(dbObj) };
@@ -8908,25 +9063,29 @@ export async function scanQrAttendanceTokenApi(payload: {
   state: AppState;
 }> {
   const dbObj = getLocalDb();
-  const rawToken = (payload.token || '').trim().toUpperCase();
+  const rawToken = normalizeQrToken(payload.token);
   if (!rawToken) {
     throw new Error('Enter or scan a valid QR Attendance token.');
   }
 
-  const qrSession = (dbObj.qrSessions || []).find(
-    (q) => q.token.toUpperCase() === rawToken || q.id.toUpperCase() === rawToken
+  const allSessions = mergeActiveQrSessions(dbObj.qrSessions, loadActiveQrSessionsFromStorage());
+  dbObj.qrSessions = allSessions;
+  const qrSession = allSessions.find(
+    (q) => normalizeQrToken(q.token) === rawToken || normalizeQrToken(q.id) === rawToken
   );
   if (!qrSession) {
     throw new Error('Invalid or superseded QR attendance code. Ask your teacher for the live QR code.');
   }
-  if (Date.now() > Date.parse(qrSession.expiresAt)) {
+  const expiresMs = Date.parse(qrSession.expiresAt);
+  if (!Number.isFinite(expiresMs) || Date.now() > expiresMs + QR_GRACE_WINDOW_MS) {
     throw new Error('Anti-Proxy Block: This QR code has expired! Scan the newly refreshed QR code in class.');
   }
 
+  const rollNorm = String(payload.rollNumber || '').trim().toLowerCase();
   const stu = (dbObj.students || []).find(
     (s) =>
       (payload.studentId && s.id === payload.studentId) ||
-      (payload.rollNumber && s.rollNumber.toLowerCase() === payload.rollNumber.toLowerCase())
+      (rollNorm && s.rollNumber.trim().toLowerCase() === rollNorm)
   );
   if (!stu) {
     throw new Error('Student identity not found.');
@@ -8938,7 +9097,8 @@ export async function scanQrAttendanceTokenApi(payload: {
     (qrSession.sectionId && stu.sectionId === qrSession.sectionId) ||
     (stu.departmentId === qrSession.departmentId &&
       stu.semester === qrSession.semester &&
-      stu.section === qrSession.section);
+      String(stu.section || '').trim().toUpperCase() === String(qrSession.section || '').trim().toUpperCase()) ||
+    Boolean(stu.admissionApplicationId && stu.departmentId === qrSession.departmentId);
 
   if (!matchesCohort && !enrolledInSubject) {
     throw new Error(
@@ -8949,6 +9109,7 @@ export async function scanQrAttendanceTokenApi(payload: {
   if (!qrSession.verifiedStudentIds.includes(stu.id)) {
     qrSession.verifiedStudentIds = [...qrSession.verifiedStudentIds, stu.id];
   }
+  saveActiveQrSessionsToStorage(dbObj.qrSessions);
 
   // Upsert student Present status in attendanceRecords
   const existingIdx = (dbObj.attendanceRecords || []).findIndex(

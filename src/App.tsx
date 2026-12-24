@@ -1797,14 +1797,15 @@ export default function App() {
 
   const handleResetAdminPassword = async (
     id: string,
-    nextPassword: string
-  ): Promise<{ ok: boolean; error?: string }> => {
+    nextPassword?: string,
+    autoGenerate?: boolean
+  ): Promise<{ ok: boolean; password?: string; passwordVersion?: number; error?: string }> => {
     const token = await getFreshAdminToken(true);
     if (!token) return { ok: false, error: 'Super Admin sign-in is required.' };
     try {
-      await resetAdminUserPasswordApi(token, id, nextPassword);
+      const res = await resetAdminUserPasswordApi(token, id, nextPassword, autoGenerate);
       await loadAdminSecurityData(sessionRef.current);
-      return { ok: true };
+      return { ok: true, password: res.password, passwordVersion: res.passwordVersion };
     } catch (err) {
       return {
         ok: false,

@@ -66,6 +66,14 @@ import {
   validateTimeBoundUniqueFeedback,
 } from '../utils/erpEngine.ts';
 import {
+  QR_GRACE_WINDOW_MS,
+  computeAdminGeneratedPassword,
+  computeStudentRollPassword,
+  inferDefaultRoomBlock,
+  inferDefaultRoomFloor,
+  normalizeQrToken,
+} from '../utils/credentials.ts';
+import {
   findAlternativeSlotsForEntry,
   generateTimetable,
   isSubjectAssignedToDepartment,
@@ -156,6 +164,8 @@ interface StoredAdminUser {
   primaryDepartmentId?: string | null;
   permissions: DepartmentAdminPermissions;
   isActive: boolean;
+  passwordVersion?: number;
+  generatedPassword?: string;
   lastLoginAt?: string | null;
   createdAt?: string | null;
   createdBy?: string | null;
@@ -868,7 +878,8 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
       name: r.name,
       type: (r.type as RoomType) || 'Lecture Hall',
       capacity: r.capacity,
-      building: r.building,
+      building: inferDefaultRoomBlock(r),
+      floor: inferDefaultRoomFloor(r),
       departmentId: r.departmentId ?? null,
       equipment: Array.isArray(r.equipment) ? r.equipment : [],
       unavailableDays: Array.isArray(r.unavailableDays) ? r.unavailableDays : [],
@@ -937,7 +948,7 @@ function buildPublicAppState(dbObj: CampusGridDatabase): { version: number; stat
   });
 
   const publicStudents: StudentAccount[] = (dbObj.students || []).map(
-    ({ passwordHash: _ignoredHash, ...rest }) => rest
+    ({ passwordHash: _ignoredHash, generatedPassword: _ignoredGenPw, ...rest }) => rest
   );
 
   return {
@@ -1002,6 +1013,8 @@ function toAdminAccountSummary(user: StoredAdminUser): AdminAccountSummary {
     primaryDepartmentId: user.primaryDepartmentId ?? null,
     permissions: normalizePermissions(user.permissions),
     isActive: user.isActive,
+    passwordVersion: user.passwordVersion || 1,
+    generatedPassword: user.generatedPassword,
     lastLoginAt: user.lastLoginAt || null,
     createdAt: user.createdAt || null,
   };
@@ -1561,23 +1574,37 @@ export async function updateDepartmentAdminUserInDb(
   };
 }
 
-export async function resetAdminUserPasswordInDb(id: string, newPassword: string) {
+export async function resetAdminUserPasswordInDb(id: string, newPassword?: string) {
   const dbObj = await getDb();
   const target = dbObj.adminUsers.find((a) => a.id === id);
   if (!target) {
     return { ok: false as const, status: 404, error: 'Administrator account not found.' };
   }
 
-  const newHash = hashPasswordScrypt(newPassword);
+  const nextVersion = Math.max(1, Number(target.passwordVersion) || 1) + 1;
+  const dept = target.primaryDepartmentId
+    ? dbObj.departments.find((d) => d.id === target.primaryDepartmentId)
+    : undefined;
+  const effectivePassword =
+    newPassword && newPassword.trim().length >= 4
+      ? newPassword.trim()
+      : computeAdminGeneratedPassword(target.email || target.id, dept?.code || target.role, nextVersion);
+  const newHash = hashPasswordScrypt(effectivePassword);
   target.passwordHash = newHash;
+  target.passwordVersion = nextVersion;
+  target.generatedPassword = effectivePassword;
 
   if (target.primaryDepartmentId && target.id === `adm-${target.primaryDepartmentId}`) {
-    const dept = dbObj.departments.find((d) => d.id === target.primaryDepartmentId);
     if (dept) dept.passwordHash = newHash;
   }
 
   await persistDatabase(dbObj);
-  return { ok: true as const, adminUser: toAdminAccountSummary(target) };
+  return {
+    ok: true as const,
+    password: effectivePassword,
+    passwordVersion: nextVersion,
+    adminUser: toAdminAccountSummary(target),
+  };
 }
 
 export async function logoutSessionInDb(token: string) {
@@ -2675,6 +2702,7 @@ export async function updateRoomInDb(id: string, updated: Room) {
       type: updated.type,
       capacity: updated.capacity,
       building: updated.building,
+      floor: updated.floor?.trim() || inferDefaultRoomFloor(updated),
       departmentId: updated.departmentId ?? null,
       equipment: updated.equipment ?? [],
       unavailableDays: updated.unavailableDays ?? [],
@@ -3491,11 +3519,16 @@ export async function runMeritSelectionInDb(options?: {
     maxSectionCapacity: dbObj.settings.maxSectionCapacity ?? 40,
   });
 
-  const defaultPassHash = hashPasswordScrypt(DEFAULT_STUDENT_PASSWORD_HINT);
-  const newStoredStudents: StoredStudentRecord[] = result.createdStudents.map((stu) => ({
-    ...stu,
-    passwordHash: defaultPassHash,
-  }));
+  const newStoredStudents: StoredStudentRecord[] = result.createdStudents.map((stu) => {
+    const ver = Math.max(1, Number(stu.passwordVersion) || 1);
+    const genPw = computeStudentRollPassword(stu.rollNumber, ver);
+    return {
+      ...stu,
+      passwordVersion: ver,
+      generatedPassword: genPw,
+      passwordHash: hashPasswordScrypt(genPw),
+    };
+  });
 
   dbObj.admissions = result.admissions;
   dbObj.sections = result.sections;
@@ -3540,7 +3573,11 @@ export async function loginStudentInDb(params: {
   if (!found) {
     return { ok: false, status: 401, error: 'Student Roll Number or Email not found.' };
   }
-  if (!verifyPasswordHash(params.password, found.passwordHash)) {
+  const expectedRollPw = computeStudentRollPassword(found.rollNumber, found.passwordVersion || 1);
+  const passwordMatches =
+    verifyPasswordHash(params.password, found.passwordHash) ||
+    params.password === expectedRollPw;
+  if (!passwordMatches) {
     return { ok: false, status: 401, error: 'Invalid student password.' };
   }
 
@@ -3556,7 +3593,7 @@ export async function loginStudentInDb(params: {
   ];
   await persistDatabase(dbObj);
 
-  const { passwordHash: _ignored, ...safeStudent } = found;
+  const { passwordHash: _ignored, generatedPassword: _ignoredGenPw, ...safeStudent } = found;
   const dept = dbObj.departments.find((d) => d.id === found.departmentId);
   return {
     ok: true,
@@ -3564,6 +3601,77 @@ export async function loginStudentInDb(params: {
     student: safeStudent,
     departmentName: dept?.name || found.departmentId,
   };
+}
+
+export async function listScopedStudentPasswordsInDb(scope: {
+  isSuperAdmin: boolean;
+  allowedDepartmentIds: string[];
+}): Promise<Record<string, { rollNumber: string; password: string; passwordVersion: number; departmentId: string }>> {
+  const dbObj = await getDb();
+  const out: Record<string, { rollNumber: string; password: string; passwordVersion: number; departmentId: string }> = {};
+  const allowedSet = new Set(scope.allowedDepartmentIds || []);
+  for (const s of dbObj.students || []) {
+    if (!scope.isSuperAdmin && !allowedSet.has(s.departmentId)) continue;
+    const ver = Math.max(1, Number(s.passwordVersion) || 1);
+    const pw = s.generatedPassword || computeStudentRollPassword(s.rollNumber, ver);
+    out[s.id] = {
+      rollNumber: s.rollNumber,
+      password: pw,
+      passwordVersion: ver,
+      departmentId: s.departmentId,
+    };
+  }
+  return out;
+}
+
+export async function generateRollPasswordsInDb(params: {
+  isSuperAdmin: boolean;
+  allowedDepartmentIds: string[];
+  departmentId?: string;
+  studentIds?: string[];
+  forceIncrement?: boolean;
+}) {
+  const dbObj = await getDb();
+  const allowedSet = new Set(params.allowedDepartmentIds || []);
+  const targetIdSet = Array.isArray(params.studentIds) && params.studentIds.length > 0
+    ? new Set(params.studentIds)
+    : null;
+  const updated: Array<{ id: string; rollNumber: string; departmentId: string; password: string; passwordVersion: number }> = [];
+  for (const s of dbObj.students || []) {
+    if (!params.isSuperAdmin && !allowedSet.has(s.departmentId)) continue;
+    if (params.departmentId && params.departmentId !== 'all' && s.departmentId !== params.departmentId) continue;
+    if (targetIdSet && !targetIdSet.has(s.id)) continue;
+    const needsBackfill = !s.generatedPassword || !s.passwordVersion;
+    if (!params.forceIncrement && !needsBackfill) {
+      updated.push({
+        id: s.id,
+        rollNumber: s.rollNumber,
+        departmentId: s.departmentId,
+        password: s.generatedPassword!,
+        passwordVersion: s.passwordVersion || 1,
+      });
+      continue;
+    }
+    const nextVer = params.forceIncrement
+      ? Math.max(1, Number(s.passwordVersion) || 1) + 1
+      : Math.max(1, Number(s.passwordVersion) || 1);
+    const nextPw = computeStudentRollPassword(s.rollNumber, nextVer);
+    s.passwordVersion = nextVer;
+    s.generatedPassword = nextPw;
+    s.passwordHash = hashPasswordScrypt(nextPw);
+    updated.push({
+      id: s.id,
+      rollNumber: s.rollNumber,
+      departmentId: s.departmentId,
+      password: nextPw,
+      passwordVersion: nextVer,
+    });
+  }
+  if (updated.length > 0) {
+    bumpVersion(dbObj);
+    await persistDatabase(dbObj);
+  }
+  return { count: updated.length, credentials: updated };
 }
 
 export async function resolveStudentSessionInDb(token: string): Promise<StudentAccount | null> {
@@ -4140,8 +4248,10 @@ export async function createStudentInDb(payload: {
     feePaidAt: feeStatus === 'Paid' ? nowIso : null,
     challanNumber: `CH-2026-${3100 + (dbObj.students?.length || 0) + 1}`,
     status: 'Active',
+    passwordVersion: 1,
+    generatedPassword: payload.password?.trim() || computeStudentRollPassword(rollNumber, 1),
     createdAt: nowIso,
-    passwordHash: hashPasswordScrypt(payload.password?.trim() || DEFAULT_STUDENT_PASSWORD_HINT),
+    passwordHash: hashPasswordScrypt(payload.password?.trim() || computeStudentRollPassword(rollNumber, 1)),
   };
 
   dbObj.students = [record, ...(dbObj.students || [])];
@@ -4298,13 +4408,25 @@ export async function markAdmissionPaidAndOnboardInDb(applicationId: string, act
   dbObj.admissions = (dbObj.admissions || []).map((a) =>
     a.id === result.application.id ? result.application : a
   );
-  const defaultPassHash = hashPasswordScrypt(DEFAULT_STUDENT_PASSWORD_HINT);
+  const genPass = computeStudentRollPassword(result.student.rollNumber, 1);
+  const passHash = hashPasswordScrypt(genPass);
   if (result.isNewStudent) {
-    dbObj.students = [{ ...result.student, passwordHash: defaultPassHash }, ...(dbObj.students || [])];
+    dbObj.students = [
+      { ...result.student, passwordVersion: 1, generatedPassword: genPass, passwordHash: passHash },
+      ...(dbObj.students || []),
+    ];
   } else {
-    dbObj.students = (dbObj.students || []).map((s) =>
-      s.id === result.student.id ? { ...result.student, passwordHash: s.passwordHash } : s
-    );
+    dbObj.students = (dbObj.students || []).map((s) => {
+      if (s.id !== result.student.id) return s;
+      const ver = Math.max(1, Number(s.passwordVersion) || 1);
+      const pw = s.generatedPassword || computeStudentRollPassword(s.rollNumber, ver);
+      return {
+        ...result.student,
+        passwordVersion: ver,
+        generatedPassword: pw,
+        passwordHash: s.passwordHash || hashPasswordScrypt(pw),
+      };
+    });
   }
   dbObj.mobileAlerts = [result.mobileAlert, ...(dbObj.mobileAlerts || [])].slice(0, 200);
   bumpVersion(dbObj);
@@ -4427,7 +4549,9 @@ export async function createQrSessionInDb(payload: {
   if (!sub) return { ok: false as const, status: 400, error: 'Valid subject is required.' };
   const rotationSeconds = Math.max(15, Math.min(60, Math.round(Number(payload.rotationSeconds) || 25)));
   const now = Date.now();
-  const token = `CG-${sub.code.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 6)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const token = normalizeQrToken(
+    `CG-${sub.code.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 6)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`
+  );
   const qrSession: QrAttendanceSession = {
     id: `qr-${now}-${crypto.randomBytes(2).toString('hex')}`,
     token,
@@ -4443,7 +4567,7 @@ export async function createQrSessionInDb(payload: {
     section: payload.section || sub.section || 'A',
     slotIndex: Number(payload.slotIndex) || 0,
     day: payload.day || 'Monday',
-    date: payload.date || new Date().toISOString().slice(0, 10),
+    date: payload.date || new Date(now).toISOString().slice(0, 10),
     roomId: payload.roomId || null,
     createdAt: new Date(now).toISOString(),
     expiresAt: new Date(now + rotationSeconds * 1000).toISOString(),
@@ -4472,18 +4596,20 @@ export async function scanQrAttendanceInDb(payload: {
   rollNumber?: string;
 }) {
   const dbObj = await getDb();
-  const rawToken = (payload.token || '').trim().toUpperCase();
+  const rawToken = normalizeQrToken(payload.token);
   const qrSession = (dbObj.qrSessions || []).find(
-    (q) => q.token.toUpperCase() === rawToken || q.id.toUpperCase() === rawToken
+    (q) => normalizeQrToken(q.token) === rawToken || normalizeQrToken(q.id) === rawToken
   );
   if (!qrSession) return { ok: false as const, status: 404, error: 'Invalid QR attendance code.' };
-  if (Date.now() > Date.parse(qrSession.expiresAt)) {
+  const expiresMs = Date.parse(qrSession.expiresAt);
+  if (!Number.isFinite(expiresMs) || Date.now() > expiresMs + QR_GRACE_WINDOW_MS) {
     return { ok: false as const, status: 410, error: 'Anti-Proxy Block: QR code has expired.' };
   }
+  const stuQuery = String(payload.rollNumber || '').trim().toLowerCase();
   const stu = (dbObj.students || []).find(
     (s) =>
       (payload.studentId && s.id === payload.studentId) ||
-      (payload.rollNumber && s.rollNumber.toLowerCase() === payload.rollNumber.toLowerCase())
+      (stuQuery && s.rollNumber.trim().toLowerCase() === stuQuery)
   );
   if (!stu) return { ok: false as const, status: 404, error: 'Student identity not found.' };
   if (!qrSession.verifiedStudentIds.includes(stu.id)) {

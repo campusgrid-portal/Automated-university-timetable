@@ -10,6 +10,13 @@ import type {
   DayOfWeek,
   QrAttendanceSession,
 } from '../types/timetable';
+import {
+  QR_GRACE_WINDOW_MS,
+  loadActiveQrSessionsFromStorage,
+  mergeActiveQrSessions,
+  normalizeQrToken,
+  saveActiveQrSessionsToStorage,
+} from '../utils/credentials';
 
 interface AttendanceTabProps {
   state: AppState;
@@ -191,19 +198,22 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
     null
   );
 
+  const [qrCopied, setQrCopied] = useState<boolean>(false);
+
   const syncedQrSession = useMemo(() => {
+    const merged = mergeActiveQrSessions(state.qrSessions, loadActiveQrSessionsFromStorage());
     if (activeQrSession) {
-      const fresh = (state.qrSessions ?? []).find((q) => q.id === activeQrSession.id);
+      const fresh = merged.find((q) => q.id === activeQrSession.id);
       if (fresh) return fresh;
       return activeQrSession;
     }
     if (!activeSubject) return null;
     return (
-      (state.qrSessions ?? []).find(
+      merged.find(
         (q) =>
           q.subjectId === activeSubject.id &&
           q.section === (activeSubject.section || 'A') &&
-          Date.parse(q.expiresAt) > Date.now()
+          Date.parse(q.expiresAt) + QR_GRACE_WINDOW_MS > Date.now()
       ) || null
     );
   }, [activeQrSession, state.qrSessions, activeSubject]);
@@ -211,6 +221,11 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
   const qrRemainingSeconds = useMemo(() => {
     if (!syncedQrSession) return 0;
     return Math.max(0, Math.ceil((Date.parse(syncedQrSession.expiresAt) - qrNowMs) / 1000));
+  }, [syncedQrSession, qrNowMs]);
+
+  const qrGraceRemainingSeconds = useMemo(() => {
+    if (!syncedQrSession) return 0;
+    return Math.max(0, Math.ceil((Date.parse(syncedQrSession.expiresAt) + QR_GRACE_WINDOW_MS - qrNowMs) / 1000));
   }, [syncedQrSession, qrNowMs]);
 
   useEffect(() => {
@@ -256,7 +271,14 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
       setQrAutoRotate(false);
       return;
     }
-    setActiveQrSession(res.qrSession);
+    const normalizedSession: QrAttendanceSession = {
+      ...res.qrSession,
+      token: normalizeQrToken(res.qrSession.token),
+    };
+    saveActiveQrSessionsToStorage(
+      mergeActiveQrSessions([normalizedSession], loadActiveQrSessionsFromStorage())
+    );
+    setActiveQrSession(normalizedSession);
     setQrNowMs(Date.now());
   }, [
     onCreateQrSession,
@@ -287,11 +309,12 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
 
   const handleStudentQrScan = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onScanQrToken || !studentQrToken.trim()) return;
+    const normalizedToken = normalizeQrToken(studentQrToken);
+    if (!onScanQrToken || !normalizedToken) return;
     setQrScanBusy(true);
     setQrScanFeedback(null);
     const res = await onScanQrToken({
-      token: studentQrToken.trim(),
+      token: normalizedToken,
       studentId: session.studentId,
       rollNumber: session.rollNumber || studentRollInput.trim() || undefined,
     });
@@ -658,16 +681,36 @@ export const AttendanceTab: React.FC<AttendanceTabProps> = ({
                   <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     Live Token
                   </p>
-                  <p className="font-mono text-sm font-extrabold text-[#0F294A] select-all">
-                    {syncedQrSession.token}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    <p className="font-mono text-sm font-extrabold text-[#0F294A] select-all">
+                      {normalizeQrToken(syncedQrSession.token)}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const tok = normalizeQrToken(syncedQrSession.token);
+                        void navigator.clipboard?.writeText(tok).catch(() => {});
+                        setQrCopied(true);
+                        window.setTimeout(() => setQrCopied(false), 1800);
+                      }}
+                      className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold text-[#0F294A] hover:bg-slate-100 cursor-pointer"
+                    >
+                      {qrCopied ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
                   <p
                     className={`font-mono text-xs font-extrabold tabular-nums ${
-                      qrRemainingSeconds > 0 ? 'text-emerald-700' : 'text-rose-700'
+                      qrRemainingSeconds > 0
+                        ? 'text-emerald-700'
+                        : qrGraceRemainingSeconds > 0
+                        ? 'text-amber-700'
+                        : 'text-rose-700'
                     }`}
                   >
                     {qrRemainingSeconds > 0
                       ? `Expires in ${qrRemainingSeconds}s`
+                      : qrGraceRemainingSeconds > 0
+                      ? `Grace window: ${qrGraceRemainingSeconds}s left`
                       : 'Expired — Rotate QR'}
                   </p>
                   <p className="text-[11px] font-bold text-[#1D4ED8] tabular-nums">

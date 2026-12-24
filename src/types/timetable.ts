@@ -208,6 +208,7 @@ export interface Room {
   type: RoomType;
   capacity: number;
   building: string;
+  floor?: string;
   campusId?: string | null;
   departmentId?: string | null;
   equipment?: string[];
@@ -472,6 +473,9 @@ export interface StudentAccount {
   academicTag?: CourseRegistrationTag;
   retakeSubjectIds?: string[];
   status: 'Active' | 'Inactive' | 'Graduated';
+  passwordVersion?: number;
+  /** Only populated on authorized Department Admin (own dept) / Super Admin responses */
+  generatedPassword?: string;
   createdAt: string;
 }
 
@@ -810,6 +814,9 @@ export interface AdminAccountSummary {
   primaryDepartmentId?: string | null;
   permissions: DepartmentAdminPermissions;
   isActive: boolean;
+  passwordVersion?: number;
+  /** Only populated for authorized Super Admin credential views */
+  generatedPassword?: string;
   lastLoginAt?: string | null;
   createdAt?: string | null;
 }
